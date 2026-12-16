@@ -1,0 +1,133 @@
+/*
+ * The design system's button: a pill. The four types, and what each looks like pressed and disabled,
+ * are its Figma component's. Hover is this app's own: the design system's screens are for touch.
+ */
+.button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  height: var(--control-height);
+  padding: 0 var(--space-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  font: var(--type-control-medium);
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast),
+    border-color var(--duration-fast);
+}
+
+.button:hover {
+  text-decoration: none;
+}
+
+.button .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+/* The agent's spark, on a button that starts its work, takes the label's colour, so it shows on primary too. */
+.button .spark {
+  fill: currentColor;
+}
+
+.button[data-size="compact"] {
+  height: var(--control-height-compact);
+  padding: 0 var(--space-12);
+  font: var(--type-caption-medium);
+}
+
+.button[data-size="medium"] {
+  height: var(--control-height-medium);
+  padding: 0 var(--space-md);
+}
+
+.button[data-size="large"] {
+  gap: var(--space-6);
+  height: var(--control-height-large);
+}
+
+/* Primary is the main colour. Pressed, it is the dark one. */
+.button[data-variant="primary"] {
+  background: var(--primary);
+  color: var(--text-inverse);
+}
+
+.button[data-variant="primary"]:hover {
+  background: color-mix(in srgb, var(--primary) 85%, var(--primary-dark));
+}
+
+.button[data-variant="primary"]:active {
+  background: var(--primary-dark);
+}
+
+/* Secondary is the main colour as text, on its lightest tint. */
+.button[data-variant="secondary"] {
+  background: var(--primary-extra-light);
+  color: var(--primary);
+}
+
+.button[data-variant="secondary"]:hover,
+.button[data-variant="secondary"]:active {
+  background: color-mix(in srgb, var(--primary-extra-light) 80%, var(--primary-light));
+}
+
+/* Tertiary is white with a border. */
+.button[data-variant="tertiary"] {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
+/* Ghost is this app's own. It shows nothing until the pointer is over it. */
+.button[data-variant="ghost"] {
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.button[data-variant="tertiary"]:hover,
+.button[data-variant="ghost"]:hover {
+  background: var(--surface-muted);
+}
+
+.button[data-variant="tertiary"]:active,
+.button[data-variant="ghost"]:active {
+  background: var(--surface-disabled);
+}
+
+/* Destructive is the error colour as text, on its lightest tint. */
+.button[data-variant="destructive"] {
+  background: var(--error-ground);
+  color: var(--error);
+}
+
+.button[data-variant="destructive"]:hover,
+.button[data-variant="destructive"]:active {
+  background: var(--error-strong);
+}
+
+/*
+ * A disabled button is grey on grey, whatever its type. These come last, so hover does
+ * nothing. One that keeps the focus while it waits says so with aria-disabled instead.
+ */
+.button[data-variant]:disabled,
+.button[data-variant][aria-disabled="true"] {
+  background: var(--surface-disabled);
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.button[data-variant="tertiary"]:disabled,
+.button[data-variant="tertiary"][aria-disabled="true"] {
+  border-color: var(--surface-muted);
+  background: var(--surface);
+}
+
+.button[data-variant="ghost"]:disabled,
+.button[data-variant="ghost"][aria-disabled="true"] {
+  background: transparent;
+}

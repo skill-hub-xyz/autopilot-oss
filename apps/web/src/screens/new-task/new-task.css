@@ -1,0 +1,365 @@
+/* New task: the composer and the draft, side by side where there is room. */
+.new-task {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.new-task__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.new-task__intro {
+  color: var(--text-nav);
+  font: var(--type-body);
+}
+
+.new-task__steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-lg);
+}
+
+.new-task__steps > * {
+  flex: 1 1 calc(var(--panel-width) + var(--space-xxl));
+  min-width: 0;
+}
+
+/* The draft is what the person is asked to look at: its border is the main colour's tint. */
+.new-task__draft > .ui-card {
+  border-color: var(--primary-light);
+  box-shadow: 0 0 0 var(--hairline) var(--primary-light);
+}
+
+/* A field: its label over it, a hint or an error under it. */
+.new-task__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.new-task__label {
+  padding: 0;
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+.new-task__input {
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-sm) var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text-primary);
+  font: var(--type-control);
+}
+
+textarea.new-task__input {
+  resize: vertical;
+}
+
+.new-task__input:focus-visible {
+  border-color: var(--primary-light);
+  outline-offset: 0;
+}
+
+.new-task__input[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.new-task__hint {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.new-task__error {
+  color: var(--text-primary);
+  font: var(--type-caption-medium);
+}
+
+.new-task__words {
+  font: var(--type-body);
+}
+
+.new-task__title {
+  font: var(--type-control-medium);
+}
+
+/* "Start from a Linear ticket", "Add a Figma link": links that act on the page. */
+.new-task__more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
+}
+
+.new-task__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: var(--type-control-medium);
+  cursor: pointer;
+}
+
+.new-task__link:hover {
+  text-decoration: underline;
+}
+
+.new-task__picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.new-task__picker > .new-task__input {
+  flex: 1 1 calc(var(--panel-width) / 2);
+  width: auto;
+}
+
+/* The repository choice: one pill each, the chosen one on the tint. */
+.new-task__repos {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.new-task__repos > legend {
+  margin-bottom: var(--space-sm);
+}
+
+.new-task__repo-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.new-task__repo-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: var(--control-height-compact);
+  padding: 0 var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  font: var(--type-control);
+  cursor: pointer;
+}
+
+.new-task__repo-choice:has(input:checked) {
+  border-color: var(--primary-light);
+  background: var(--tint);
+  color: var(--primary-dark);
+  font: var(--type-control-medium);
+}
+
+.new-task__repo-choice > input {
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.new-task__draft-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+
+/* The ticket a Fix starts from. */
+.new-task__ticket {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-12) var(--space-md);
+  border-radius: var(--radius-control);
+  background: var(--tint);
+}
+
+.new-task__ticket-head,
+.new-task__ticket-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-12);
+}
+
+.new-task__ticket-state {
+  color: var(--text-secondary);
+}
+
+.new-task__ticket-key {
+  font: var(--type-control-medium);
+}
+
+.new-task__ticket-head > .button {
+  margin-inline-start: auto;
+}
+
+/* While the draft is written. */
+.new-task__drafting {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  font: var(--type-body);
+}
+
+.new-task__now {
+  min-height: var(--target-min);
+  color: var(--text-secondary);
+}
+
+.new-task__waiting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.new-task__waiting .skeleton:first-child {
+  width: 100%;
+}
+
+/* The repositories the draft names, each one kept or left out. */
+.new-task__picked {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.new-task__picked > legend {
+  margin-bottom: var(--space-sm);
+}
+
+.new-task__picked-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.new-task__picked-repo {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  min-height: var(--target-min);
+  cursor: pointer;
+}
+
+.new-task__picked-repo > input {
+  flex: none;
+  margin: var(--space-xs) 0 0;
+  accent-color: var(--primary);
+}
+
+.new-task__picked-repo strong {
+  font-weight: var(--weight-semibold);
+}
+
+.new-task__reason {
+  color: var(--text-nav);
+}
+
+.new-task__figma {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  overflow-wrap: anywhere;
+}
+
+/* What the ticket still lacks: one line each, behind the brief's amber dot. */
+.new-task__gaps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.new-task__gap {
+  display: flex;
+  gap: var(--space-sm);
+  padding: var(--space-12) var(--space-md);
+  border-radius: var(--radius-control);
+  background: var(--pending-ground);
+}
+
+.new-task__gap-dot {
+  flex: none;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  margin-top: var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--attention);
+}
+
+.new-task__save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+}
+
+.new-task__blocked {
+  font: var(--type-control-medium);
+}
+
+.new-task__locked {
+  font: var(--type-control-medium);
+}
+
+.new-task__linear {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.new-task__linear .data-age {
+  font: inherit;
+}
+
+/* What saving made. */
+.new-task__saved {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.new-task__saved-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font: var(--type-section-title);
+}
+
+.new-task__saved-line > .icon {
+  color: var(--primary);
+}
+
+.new-task__made {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.new-task__made > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-12);
+}

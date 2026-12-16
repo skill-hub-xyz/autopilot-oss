@@ -1,0 +1,38 @@
+/* The design system's empty state: the icon in a tinted circle, a line, a reason, and the buttons. */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-lg);
+  padding: var(--space-lg) var(--space-lg) var(--space-xl);
+  text-align: center;
+}
+
+.empty-state__icon {
+  display: flex;
+  padding: var(--space-12);
+  border-radius: var(--radius-pill);
+  background: var(--icon-ground);
+  color: var(--primary);
+}
+
+.empty-state__icon .icon {
+  width: var(--icon-size-large);
+  height: var(--icon-size-large);
+}
+
+.empty-state__words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.empty-state__line {
+  font: var(--type-heading);
+  text-wrap: balance;
+}
+
+.empty-state__detail {
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}

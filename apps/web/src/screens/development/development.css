@@ -1,0 +1,117 @@
+/* Development and Feature detail. */
+.development {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.dev-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.dev-filter {
+  display: flex;
+  flex: 0 1 var(--panel-width);
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  height: var(--control-height-compact);
+  padding: 0 var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+
+.dev-filter:focus-within {
+  outline: var(--focus-ring-width) solid var(--primary);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.dev-filter__input,
+.dev-filter__input:focus-visible {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--type-control);
+}
+
+/* A filter that is on or off. */
+.filter-toggle {
+  height: var(--control-height-compact);
+  padding: 0 var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-primary);
+  font: var(--type-control-medium);
+  cursor: pointer;
+}
+
+.filter-toggle[aria-pressed="true"] {
+  border-color: var(--tint-strong);
+  background: var(--tint-strong);
+  color: var(--primary-dark);
+}
+
+.dev-panel {
+  min-width: 0;
+}
+
+/* A table runs to the card's edges. In a narrow window it scrolls sideways in its own box. */
+.dev-table {
+  margin: 0 calc(-1 * var(--space-lg));
+}
+
+.dev-note {
+  padding: var(--space-sm) var(--space-lg);
+}
+
+.dev-stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* A held or conflicting ticket's line wraps under its title, rather than running off the column. */
+.dev-stack > .caption {
+  white-space: normal;
+}
+
+.dev-key {
+  font: var(--type-caption-medium);
+}
+
+.dev-title {
+  overflow: hidden;
+  font: var(--type-control-medium);
+  text-overflow: ellipsis;
+}
+
+.dev-sha {
+  font: var(--type-code);
+}
+
+/* The agent at work: the spark before the words. */
+.dev-working {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.dev-working .spark {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.dev-action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}

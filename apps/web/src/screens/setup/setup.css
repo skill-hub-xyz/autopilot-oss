@@ -1,0 +1,174 @@
+/*
+ * First-run setup: the brand over one white card on the glow, as the other screens outside the
+ * app shell, a little wider, for the list of steps. A step that is done shows a green tick; the
+ * next one is ringed in the main colour and opens what it asks for; the rest wait in grey.
+ */
+.setup-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-xl);
+  min-height: 100vh;
+  padding: var(--space-xxl) var(--space-md);
+}
+
+.setup-page__column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  width: min(calc(var(--panel-width) * 1.6), 100%);
+}
+
+.setup-page__waiting {
+  text-align: center;
+}
+
+.setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  padding: var(--space-lg);
+  border: 1px solid var(--surface-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.setup-card__words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.setup-card__title {
+  font: var(--type-page-title);
+}
+
+.setup-card__lead {
+  color: var(--text-secondary);
+  font: var(--type-body);
+}
+
+.setup-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  padding-top: var(--space-xs);
+}
+
+.setup-card__done-mark {
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-height-large);
+  height: var(--control-height-large);
+  border-radius: var(--radius-pill);
+  background: var(--success-ground);
+  color: var(--success-ink);
+}
+
+.setup-card__done-mark .icon {
+  width: var(--icon-size-large);
+  height: var(--icon-size-large);
+}
+
+/* The code, as the log prints it: in groups, easy to check letter by letter. */
+.setup-code {
+  font: var(--type-code);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.setup-steps {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.setup-step {
+  display: grid;
+  grid-template-columns: var(--avatar-size) minmax(0, 1fr);
+  gap: var(--space-12);
+  padding: var(--space-md) 0;
+  border-top: 1px solid var(--border);
+}
+
+.setup-step__mark {
+  display: inline-grid;
+  place-items: center;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--text-disabled);
+  font: var(--type-caption-medium);
+}
+
+.setup-step__mark .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.setup-step[data-state="done"] .setup-step__mark {
+  border-color: var(--success-ground);
+  background: var(--success-ground);
+  color: var(--success-ink);
+}
+
+.setup-step[data-state="next"] .setup-step__mark {
+  border: var(--focus-ring-width) solid var(--primary);
+  color: var(--primary);
+}
+
+.setup-step__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.setup-step__name {
+  padding-top: var(--space-xs);
+  font: var(--type-card-title);
+}
+
+.setup-step[data-state="waiting"] .setup-step__name {
+  color: var(--text-secondary);
+}
+
+.setup-step__line {
+  color: var(--text-secondary);
+  font: var(--type-control);
+  overflow-wrap: anywhere;
+}
+
+.setup-step[data-state="done"] .setup-step__line {
+  color: var(--text-primary);
+}
+
+.setup-step__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+}
+
+.setup-step__field {
+  padding-top: var(--space-xs);
+}
+
+/* Who owns the App: what goes with a choice sits under its words, past the radio. */
+.setup-owner__detail {
+  padding-left: calc(var(--space-md) + var(--space-6));
+}
+
+/* Settings' form, inside a step: the step is its card. */
+.setup-step__form .tool-form {
+  padding: 0;
+  border: 0;
+}
+
+.setup-step__form .connector-form {
+  max-width: none;
+}

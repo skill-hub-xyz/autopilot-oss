@@ -1,0 +1,404 @@
+/* Feature detail's Files changed: the file tree beside the diffs, as GitHub's Files changed tab. */
+
+/* The Repositories card's links lead here: it comes to rest under the top bar. */
+.files-anchor {
+  container-type: inline-size;
+  scroll-margin-top: calc(var(--topbar-height) + var(--space-md));
+}
+
+/* It takes focus when a link leads to it. It shows no ring for that, as the page's main region. */
+.files-anchor:focus {
+  outline: none;
+}
+
+.files__totals {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+.files {
+  display: grid;
+  grid-template-columns: var(--files-tree-width) minmax(0, 1fr);
+  gap: var(--space-md);
+  align-items: start;
+}
+
+/* The tree and the diffs scroll each in a frame of their own, no taller than most windows. */
+.files__side,
+.files__diffs {
+  max-height: var(--files-height);
+  overflow: auto;
+}
+
+.files__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.files__filter {
+  position: sticky;
+  top: 0;
+  z-index: var(--layer-raised);
+  width: 100%;
+  min-height: var(--control-height-compact);
+  padding: 0 var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  font: var(--type-control);
+  color: var(--text-primary);
+}
+
+/* Inside a frame that scrolls, a ring outside the box would be cut off. */
+.files__filter:focus-visible,
+.files-tree__row:focus-visible {
+  outline-offset: calc(-1 * var(--focus-ring-width));
+}
+
+.files__none {
+  padding: var(--space-sm);
+}
+
+.files-tree,
+.files-tree__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* What a folder holds sits one step in from it. */
+.files-tree__list {
+  padding-inline-start: var(--space-md);
+}
+
+.files-tree__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  width: 100%;
+  min-height: var(--target-min);
+  padding: var(--space-xs) var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  font: var(--type-control);
+  color: var(--text-primary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.files-tree__row:hover {
+  background: var(--surface-muted);
+}
+
+.files-tree__row[aria-current="true"] {
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+}
+
+.files-tree__row > .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  color: var(--text-secondary);
+}
+
+/* A file's row leaves the room of a folder's chevron, so its icon lines up with a folder's. */
+.files-tree__spacer {
+  flex: none;
+  width: var(--icon-size-small);
+}
+
+.files-tree__row[data-pull] .files-tree__name {
+  font-weight: 600;
+}
+
+.files-tree__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A file's mark: + added, ± changed, − deleted, → renamed. */
+.files-tree__status {
+  flex: none;
+  width: var(--icon-size-small);
+  font: var(--type-code);
+  font-weight: 600;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.files-tree__status[data-status="added"] {
+  color: var(--success-text);
+}
+
+.files-tree__status[data-status="deleted"] {
+  color: var(--error-text);
+}
+
+.files__diffs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.files__loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.diff-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.diff-pull {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+}
+
+.diff-pull__name {
+  font: var(--type-card-title);
+}
+
+.diff-pull__note {
+  font: var(--type-caption);
+  color: var(--text-secondary);
+}
+
+.diff-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font: var(--type-code);
+  white-space: nowrap;
+}
+
+.diff-count[data-sign="add"] {
+  color: var(--success-text);
+}
+
+.diff-count[data-sign="del"] {
+  color: var(--error-text);
+}
+
+/* GitHub's five squares: the share of lines added, then of lines removed, then the rest. */
+.diff-squares {
+  display: inline-flex;
+  gap: var(--hairline);
+}
+
+.diff-square {
+  width: var(--diff-square);
+  height: var(--diff-square);
+  border-radius: var(--hairline);
+  background: var(--surface-disabled);
+}
+
+.diff-square[data-kind="add"] {
+  background: var(--success);
+}
+
+.diff-square[data-kind="del"] {
+  background: var(--error);
+}
+
+.diff-file {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  scroll-margin-top: var(--space-xs);
+}
+
+/* The file last picked in the tree. */
+.diff-file[data-selected] {
+  border-color: var(--primary-light);
+}
+
+/* A file's header stays in sight while its lines scroll by. */
+.diff-file__head {
+  position: sticky;
+  top: 0;
+  z-index: var(--layer-raised);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+}
+
+/* Where the path leaves no room, its counts and Viewed go under it, on the right. */
+.diff-file__head > .diff-counts,
+.diff-file__binary {
+  margin-inline-start: auto;
+}
+
+.diff-file__head:has(+ *) {
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+}
+
+.diff-file__toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--target-min);
+  height: var(--target-min);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.diff-file__toggle:hover {
+  background: var(--surface-muted);
+}
+
+.diff-file__toggle > .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.diff-file__path {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--type-code);
+  font-weight: 600;
+}
+
+.diff-file__viewed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: var(--target-min);
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  font: var(--type-caption-medium);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.diff-file__viewed:has(input:checked) {
+  border-color: var(--primary-light);
+  background: var(--tint);
+  color: var(--tint-ink);
+}
+
+.diff-file__viewed input {
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.diff-file__note {
+  padding: var(--space-sm) var(--space-md);
+  font: var(--type-caption);
+  color: var(--text-secondary);
+}
+
+/* Long lines scroll sideways inside their file; they never wrap. */
+.diff-scroll {
+  overflow-x: auto;
+}
+
+.diff-table {
+  min-width: 100%;
+  border-collapse: collapse;
+  font: var(--type-code);
+}
+
+.diff-num {
+  width: 1%;
+  min-width: 5ch;
+  padding: 0 var(--space-sm);
+  text-align: end;
+  vertical-align: top;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.diff-code {
+  padding: 0 var(--space-md) 0 var(--space-xs);
+  white-space: pre;
+  color: var(--text-primary);
+}
+
+.diff-mark {
+  display: inline-block;
+  width: 2ch;
+  user-select: none;
+}
+
+.diff-hunk > td {
+  background: var(--tint);
+  color: var(--text-secondary);
+}
+
+.diff-line[data-kind="add"] > .diff-code {
+  background: color-mix(in srgb, var(--success-ground) 45%, var(--surface));
+}
+
+.diff-line[data-kind="add"] > .diff-num {
+  background: var(--success-ground);
+}
+
+.diff-line[data-kind="add"] .diff-mark {
+  color: var(--success-text);
+}
+
+.diff-line[data-kind="del"] > .diff-code {
+  background: var(--error-ground);
+}
+
+.diff-line[data-kind="del"] > .diff-num {
+  background: var(--error-strong);
+}
+
+.diff-line[data-kind="del"] .diff-mark {
+  color: var(--error-text);
+}
+
+.diff-line[data-kind="note"] > .diff-code {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+/* A narrow card: the tree goes above the diffs. */
+@container (width < 48rem) {
+  .files {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .files__side {
+    max-height: var(--files-tree-height-stacked);
+  }
+
+  /*
+   * The path has the line beside its chevron to itself, and breaks rather than lose its end;
+   * the counts and Viewed go under it.
+   */
+  .diff-file__path {
+    flex-basis: calc(100% - var(--target-min) - var(--space-sm));
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}

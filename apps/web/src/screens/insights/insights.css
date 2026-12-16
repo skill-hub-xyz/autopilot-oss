@@ -1,0 +1,633 @@
+/* Insights: a design, in the sample app only. */
+.insights {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gutter);
+  min-width: 0;
+  container-type: inline-size;
+}
+
+/* The filters: one row over everything they cut. */
+.ins-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.ins-periods {
+  display: inline-flex;
+  padding: var(--hairline);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+}
+
+.ins-period {
+  min-height: var(--control-height-compact);
+  padding: 0 var(--space-md);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font: var(--type-control-medium);
+  cursor: pointer;
+}
+
+.ins-period[aria-checked="true"] {
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+}
+
+.ins-loading {
+  padding: var(--space-xl);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+}
+
+/* The period in one line. */
+.ins-headline {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--hairline);
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--border);
+  overflow: clip;
+}
+
+.ins-headline__tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: var(--space-12) var(--space-md);
+  background: var(--surface);
+}
+
+.ins-headline dd {
+  margin: 0;
+}
+
+.ins-headline__value {
+  font: var(--type-display);
+  letter-spacing: var(--tracking);
+}
+
+.ins-sub {
+  margin: 0 0 var(--space-sm);
+  font: var(--type-card-title);
+}
+
+/* The five things a ticket's time goes to. */
+.chart-part[data-kind="claude"],
+.chart-swatch[data-kind="claude"] {
+  fill: var(--ball-claude);
+  background: var(--ball-claude);
+}
+
+.chart-part[data-kind="codex"],
+.chart-swatch[data-kind="codex"] {
+  fill: var(--ball-codex);
+  background: var(--ball-codex);
+}
+
+.chart-part[data-kind="checks"],
+.chart-swatch[data-kind="checks"] {
+  fill: var(--ball-checks);
+  background: var(--ball-checks);
+}
+
+.chart-part[data-kind="person"],
+.chart-swatch[data-kind="person"] {
+  fill: var(--ball-person);
+  background: var(--ball-person);
+}
+
+.chart-part[data-kind="limit"],
+.chart-swatch[data-kind="limit"] {
+  fill: var(--ball-limit);
+  background: var(--ball-limit);
+}
+
+/* The two plain parts of a run from before steps were recorded, and a wait that is nobody's turn. */
+.chart-part[data-kind="working"],
+.chart-swatch[data-kind="working"] {
+  fill: var(--ball-working);
+  background: var(--ball-working);
+}
+
+.chart-part[data-kind="waiting"],
+.chart-swatch[data-kind="waiting"] {
+  fill: var(--ball-waiting);
+  background: var(--ball-waiting);
+}
+
+.chart-part__text:is([data-kind="checks"], [data-kind="limit"], [data-kind="codex"]) {
+  fill: var(--text-primary);
+}
+
+.ins-tip {
+  position: absolute;
+  z-index: var(--layer-raised);
+  width: max-content;
+  max-width: 18rem;
+  padding: var(--space-sm) var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  font: var(--type-caption);
+  pointer-events: none;
+}
+
+.ins-tip p {
+  margin: 0;
+}
+
+.ins-tip__head {
+  font: var(--type-caption-medium);
+}
+
+.ins-tip__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ins-tip__list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--text-secondary);
+}
+
+.ins-tip__list li[data-on="true"],
+.ins-tip__list strong {
+  color: var(--text-primary);
+}
+
+.ins-tip__list strong {
+  margin-inline-start: auto;
+  padding-inline-start: var(--space-sm);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Who had the ball. */
+.ball {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.ball__sentence {
+  margin: 0;
+  font: var(--type-section-title);
+}
+
+.ball__legend,
+.ball__turns ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-lg);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-secondary);
+  font: var(--type-control);
+}
+
+.ball__legend li,
+.ball__turns li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.ball__legend strong,
+.ball__turns strong {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.ball__turns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  padding: var(--space-12) var(--space-md);
+  border-radius: var(--radius-control);
+  background: var(--attention-ground);
+}
+
+.ball__chart {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-top: var(--space-sm);
+}
+
+.ball__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ball__row {
+  display: grid;
+  grid-template-columns: 17rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-md);
+  border-radius: var(--radius-control);
+}
+
+.ball__row:not(.ball__row--axis):hover,
+.ball__row:focus-visible {
+  background: var(--surface-subtle);
+}
+
+.ball__row:focus-visible {
+  outline: var(--focus-ring-width) solid var(--primary);
+  outline-offset: 0;
+}
+
+.ball__label {
+  display: flex;
+  gap: var(--space-sm);
+  min-width: 0;
+  padding-inline-start: var(--space-xs);
+  font: var(--type-control);
+}
+
+.ball__key {
+  flex: none;
+  font: var(--type-control-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.ball__label:has(.ball__plain-tag) {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.ball__plain-tag {
+  flex-basis: 100%;
+  padding-bottom: var(--space-xs);
+}
+
+.ball__title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ball__plot {
+  position: relative;
+  min-width: 0;
+}
+
+.ball__plot svg {
+  display: block;
+  overflow: visible;
+}
+
+.ball__total {
+  fill: var(--text-primary);
+  font: var(--type-caption-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.ball__now {
+  fill: var(--ball-person);
+  stroke: var(--surface);
+  stroke-width: var(--ring-stroke);
+}
+
+.ball__cut {
+  stroke: var(--surface);
+  stroke-width: var(--ring-stroke);
+}
+
+.ball__tip {
+  top: calc(100% - var(--space-xs));
+  left: 0;
+}
+
+.ball__more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  padding-top: var(--space-sm);
+}
+
+/* Flow. */
+.ins-flow {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ins-flow__step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: var(--space-12) var(--space-md);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+}
+
+.ins-flow__step:last-child {
+  background: var(--tint);
+}
+
+.ins-flow__value {
+  font: var(--type-count);
+}
+
+.ins-stuck__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ins-stuck__row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1fr) 5rem;
+  align-items: center;
+  gap: var(--space-md);
+  min-height: var(--row-height);
+  border-bottom: 1px solid var(--surface-muted);
+  font: var(--type-control);
+}
+
+.ins-stuck__row:last-child {
+  border-bottom: 0;
+}
+
+.ins-stuck__ticket,
+.ins-stuck__why {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-stuck__title,
+.ins-stuck__why {
+  color: var(--text-secondary);
+}
+
+.ins-stuck__who {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.ins-stuck__days {
+  font: var(--type-control-medium);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+/* Quality, cost and the limit, side by side on a wide page. */
+.ins-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--card-gutter);
+}
+
+.ins-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gutter);
+  min-width: 0;
+}
+
+.ins-quality {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.ins-ranked {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: var(--type-control);
+}
+
+.ins-ranked li {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr) 3.5rem;
+  align-items: center;
+  gap: var(--space-12);
+}
+
+.ins-ranked strong {
+  font: var(--type-control-medium);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.ins-ranked--stops li {
+  grid-template-columns: 12rem minmax(0, 1fr) 2rem;
+}
+
+.ins-ranked__tickets {
+  grid-column: 1 / -1;
+  margin-top: calc(-1 * var(--space-xs));
+}
+
+.ins-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-md);
+  margin: var(--space-md) 0 0;
+}
+
+.ins-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.ins-facts dd {
+  margin: 0;
+  font: var(--type-count);
+}
+
+.ins-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: var(--space-md);
+}
+
+.ins-model {
+  padding: var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.ins-model .ins-facts {
+  margin: 0;
+}
+
+.ins-compare {
+  margin: 0;
+  font: var(--type-control);
+}
+
+/* Tables: the ball chart's twin, and People. */
+.ins-table-box {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.ins-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--type-control);
+}
+
+.ins-table th,
+.ins-table td {
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: 1px solid var(--surface-muted);
+  text-align: start;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-table thead th {
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+.ins-table tbody th {
+  font-weight: 500;
+}
+
+.ins-person {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* A narrower page: the headline wraps, the pairs stack. */
+@container (width < 70rem) {
+  .ins-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (width < 56rem) {
+  .ins-headline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ins-headline__tile:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .ins-flow {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .ball__row:not(.ball__row--axis) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-top: var(--space-xs);
+  }
+
+  .ball__row--axis {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-xs);
+  }
+
+  .ins-stuck__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-xs) var(--space-md);
+    padding: var(--space-sm) 0;
+  }
+
+  .ins-stuck__ticket {
+    grid-column: 1 / -1;
+    white-space: normal;
+  }
+
+  .ins-stuck__days {
+    grid-row: 2;
+    grid-column: 2;
+  }
+
+  .ins-ranked--stops li {
+    grid-template-columns: minmax(0, 1fr) 3rem 2rem;
+  }
+
+  .ins-facts:not(.ins-facts--grid) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ins-ranked li {
+    grid-template-columns: 5.5rem minmax(0, 1fr) 3.5rem;
+  }
+}
+
+/* On a phone each person is one stack: their name, then each number under its own words. The same for an admin's table of each person. */
+@container (width < 40rem) {
+  :is(.ins-table--people, .ins-table--team) thead {
+    display: none;
+  }
+
+  :is(.ins-table--people, .ins-table--team) tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-xs) var(--space-md);
+    padding: var(--space-12) 0;
+    border-bottom: 1px solid var(--surface-muted);
+  }
+
+  :is(.ins-table--people, .ins-table--team) :is(th, td) {
+    padding: 0;
+    border: 0;
+    white-space: normal;
+  }
+
+  :is(.ins-table--people, .ins-table--team) tbody th {
+    grid-column: 1 / -1;
+  }
+
+  :is(.ins-table--people, .ins-table--team) td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--text-secondary);
+    font: var(--type-caption);
+  }
+}
+
+@container (width < 30rem) {
+  .ins-flow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -1,0 +1,33 @@
+/* A box that keeps what is pasted, and counts near its limit: see CountedText.tsx. */
+.counted {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.counted__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-sm);
+}
+
+.counted__count {
+  margin-inline-start: auto;
+  font: var(--type-caption);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.counted__count[data-over],
+.counted__problem {
+  color: var(--error-text);
+  font: var(--type-caption-medium);
+}
+
+.counted textarea[aria-invalid="true"],
+.counted input[aria-invalid="true"] {
+  border-color: var(--error);
+}

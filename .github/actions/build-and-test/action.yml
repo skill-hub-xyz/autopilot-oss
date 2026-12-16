@@ -1,0 +1,92 @@
+name: Build and test
+description: >
+  Installs, type-checks, tests and builds everything, builds the worker image, and runs the
+  worker's tests again inside that image as its real users.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version-file: .nvmrc
+
+    - name: Install
+      shell: bash
+      run: |
+        npm install --global pnpm@10.34.5
+        pnpm install --frozen-lockfile
+
+    - name: Type-check
+      shell: bash
+      run: pnpm typecheck
+
+    - name: Test
+      shell: bash
+      run: pnpm test
+
+    - name: Build the control function, the worker's runner and the web app
+      shell: bash
+      run: pnpm build
+
+    - name: Build the worker image
+      shell: bash
+      run: docker build --platform linux/amd64 --file apps/worker/Dockerfile --tag autopilot-worker:ci .
+
+    # Trivy's database of the day, for the one base-images test that matches against real data.
+    # Kept for the day; fetched by the image's own Trivy, with a time limit and three tries. A
+    # mirror that refuses does not fail the job: that one test is skipped, and the summary says so.
+    - name: Today, for the cache of Trivy's database
+      id: day
+      shell: bash
+      run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .trivy-db/db.tar.gz
+        key: trivy-db-${{ steps.day.outputs.day }}
+
+    - name: Fetch Trivy's database for the base images' test
+      shell: bash
+      run: |
+        set +e
+        mkdir -p .trivy-db
+        for try in 1 2 3; do
+          [ -s .trivy-db/db.tar.gz ] && break
+          timeout 300 docker run --rm --volume "$PWD/.trivy-db:/db" --entrypoint sh autopilot-worker:ci -c \
+            'rm -rf /db/cache && trivy image --download-db-only --cache-dir /db/cache --no-progress --quiet && tar -czf /db/db.part -C /db/cache/db trivy.db metadata.json && chmod 0644 /db/db.part && mv /db/db.part /db/db.tar.gz'
+          [ -s .trivy-db/db.tar.gz ] || sleep 30
+        done
+        if [ ! -s .trivy-db/db.tar.gz ]; then
+          echo "Trivy's database could not be downloaded today: the test \"matches it against Trivy's real database of the day\" (apps/worker/test/security-images-real.test.ts) was skipped." >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit 0
+
+    # The same tests as above, now as root inside the image with the agent and the reviewer
+    # as separate users. This is the only place the separation between them is exercised
+    # before a real run.
+    # The runner's tests go second, on their own: after each run the runner ends every process
+    # of the agent's user (pkill -U), and that would also end the agent's processes of a test
+    # file running beside them, the Postgres tests' among them (seen 2026-12-09).
+    - name: Test the worker inside its image
+      shell: bash
+      run: |
+        in_image() {
+          docker run --rm --volume "$PWD:/src" --workdir /src --entrypoint node \
+            --env AUTOPILOT_TEST_AGENT_UID=1001 --env AUTOPILOT_TEST_REVIEWER_UID=1002 \
+            ${NETWORK:+--network "$NETWORK"} ${TRIVY_DB:+--env AUTOPILOT_TEST_TRIVY_DB="$TRIVY_DB"} \
+            autopilot-worker:ci node_modules/vitest/vitest.mjs run "$@"
+        }
+        in_image apps/worker --exclude '**/runner.test.ts' --exclude '**/security-real.test.ts' --exclude '**/security-images-real.test.ts' --exclude '**/codex-no-tools-real.test.ts'
+        in_image apps/worker/test/runner.test.ts
+        # The real Codex, started as a skill's reading starts it, against a stand-in for its API on
+        # 127.0.0.1, with no network at all: offered no tool that can act, and running nothing a
+        # fooled model asks for (apps/worker/test/codex-no-tools-real.test.ts).
+        NETWORK=none in_image apps/worker/test/codex-no-tools-real.test.ts
+        # The real scanners on a repository the test writes itself, with no network at all:
+        # the one place they run before production (apps/worker/test/security-real.test.ts).
+        NETWORK=none in_image apps/worker/test/security-real.test.ts
+        # The base images: the real Trivy reads an image the test builds on disk, as the scanners'
+        # user, with no network (apps/worker/test/security-images-real.test.ts). Its one test
+        # against real data uses Trivy's database of the day, when the step before could get it.
+        if [ -s .trivy-db/db.tar.gz ]; then TRIVY_DB=/src/.trivy-db/db.tar.gz; else TRIVY_DB=; fi
+        NETWORK=none TRIVY_DB="$TRIVY_DB" in_image apps/worker/test/security-images-real.test.ts

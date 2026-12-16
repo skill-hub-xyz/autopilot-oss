@@ -1,0 +1,63 @@
+.phase-bar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-6);
+  font: var(--type-caption);
+}
+
+.phase-bar__phase {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.phase-bar__bar {
+  height: var(--bar-height);
+  border-radius: var(--radius-pill);
+  background: var(--border);
+}
+
+.phase-bar__name {
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phase-bar__phase[data-state="done"] .phase-bar__bar {
+  background: var(--success);
+}
+
+.phase-bar__phase[data-state="done"] .phase-bar__name {
+  color: var(--text-primary);
+}
+
+.phase-bar__phase[data-state="active"] .phase-bar__bar {
+  background: var(--primary);
+}
+
+.phase-bar__phase[data-state="active"] .phase-bar__name {
+  color: var(--primary-dark);
+  font: var(--type-caption-medium);
+}
+
+/* Where a run that is over ended without finishing, in the secondary text colour: neither done nor going. */
+.phase-bar__phase[data-state="stopped"] .phase-bar__bar {
+  background: var(--text-secondary);
+}
+
+.phase-bar__phase[data-state="stopped"] .phase-bar__name {
+  color: var(--text-primary);
+  font: var(--type-caption-medium);
+}
+
+/* Where a session waits on the person: the brief's amber, and the words say it too. */
+.phase-bar__phase[data-state="waiting"] .phase-bar__bar {
+  background: var(--attention);
+}
+
+.phase-bar__phase[data-state="waiting"] .phase-bar__name {
+  color: var(--text-primary);
+  font: var(--type-caption-medium);
+}

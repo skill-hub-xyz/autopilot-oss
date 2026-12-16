@@ -1,0 +1,22 @@
+/* A line above the page that a newer build is out: the agent's tint, as a notice has the error's. */
+.new-version {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-lg);
+  padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md);
+  border: 1px solid var(--primary-light);
+  border-radius: var(--radius-card-inner);
+  background: var(--primary-extra-light);
+  text-align: start;
+}
+
+.new-version > .icon {
+  color: var(--primary-dark);
+}
+
+.new-version__text {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-xs) 0;
+}

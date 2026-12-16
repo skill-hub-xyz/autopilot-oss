@@ -1,0 +1,282 @@
+name: Release
+
+# Publishes a release of Autopilot to GitHub's container registry, ghcr.io, and nowhere else:
+#
+# - the images ghcr.io/<owner>/autopilot-web, -api and -worker, each for linux/amd64 and
+#   linux/arm64, tagged with the version and, unless it is a pre-release (0.2.0-rc.1), latest;
+# - the Helm chart, oci://ghcr.io/<owner>/charts/autopilot, at the version;
+# - a GitHub release with short notes: how to run it, the images and the chart.
+#
+# <owner> is this repository's owner, so a fork publishes to its own namespace. Each package is
+# linked to this repository by its org.opencontainers.image.source, and takes its visibility.
+#
+# Started by a pushed tag v<version>, which must be the version docker-compose.yml and the chart
+# (deploy/helm/autopilot/Chart.yaml) already name:
+#   git tag v0.2.0 && git push origin v0.2.0
+# or by hand from the default branch (Actions, Release, Run workflow) with the version; the
+# GitHub release then makes the tag. Never on a pull request.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, such as 0.2.0, as docker-compose.yml and the chart name it
+        required: true
+        type: string
+
+# Nothing by default: each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check the version
+    # Only from a public repository: each package takes its repository's visibility, and a release
+    # is for anyone to pull. By hand, only from the default branch: what it publishes becomes latest.
+    if: >-
+      !github.event.repository.private &&
+      (github.event_name == 'push' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      owner: ${{ steps.check.outputs.owner }}
+      latest: ${{ steps.check.outputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The version is one value: the tag (or the one typed), the chart's version and appVersion,
+      # and the tag docker-compose.yml runs by default. A release that disagrees stops here,
+      # before anything is published.
+      - name: Check the version
+        id: check
+        env:
+          ASKED: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          version="${ASKED#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$ASKED is not a version such as v0.2.0"
+            exit 1
+          fi
+          chart="$(sed -n 's/^version: *//p' deploy/helm/autopilot/Chart.yaml)"
+          app="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' deploy/helm/autopilot/Chart.yaml)"
+          # shellcheck disable=SC2016 # the compose file's own ${...}, read as written
+          compose="$(grep -o 'autopilot-worker:${AUTOPILOT_VERSION:-[^}]*}' docker-compose.yml | head -n 1 | sed 's/.*:-\(.*\)}$/\1/')"
+          for pair in "Chart.yaml's version:$chart" "Chart.yaml's appVersion:$app" "docker-compose.yml's default tag:$compose"; do
+            if [ "${pair##*:}" != "$version" ]; then
+              echo "::error::${pair%:*} is ${pair##*:}, not $version: change it to $version (a pull request), then release again"
+              exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # The registry takes lower case names only.
+          echo "owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then echo "latest=false" >> "$GITHUB_OUTPUT"; else echo "latest=true" >> "$GITHUB_OUTPUT"; fi
+
+  # Each platform on a runner of its own kind, so nothing is emulated: the worker's build starts
+  # Chromium and every scanner to check them.
+  images-amd64:
+    name: Images for linux/amd64
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      web: ${{ steps.images.outputs.web }}
+      api: ${{ steps.images.outputs.api }}
+      worker: ${{ steps.images.outputs.worker }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: images
+        uses: ./.github/actions/release-images
+        with:
+          platform: linux/amd64
+          version: ${{ needs.version.outputs.version }}
+          owner: ${{ needs.version.outputs.owner }}
+
+  images-arm64:
+    name: Images for linux/arm64
+    needs: version
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      web: ${{ steps.images.outputs.web }}
+      api: ${{ steps.images.outputs.api }}
+      worker: ${{ steps.images.outputs.worker }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: images
+        uses: ./.github/actions/release-images
+        with:
+          platform: linux/arm64
+          version: ${{ needs.version.outputs.version }}
+          owner: ${{ needs.version.outputs.owner }}
+
+  # Each image's two platforms under one name: the version's tag, and latest.
+  images:
+    name: Tag the images
+    needs: [version, images-amd64, images-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Sign in to GitHub's container registry
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      - name: Tag web, api and worker
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          OWNER: ${{ needs.version.outputs.owner }}
+          LATEST: ${{ needs.version.outputs.latest }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          WEB: ${{ needs.images-amd64.outputs.web }} ${{ needs.images-arm64.outputs.web }}
+          API: ${{ needs.images-amd64.outputs.api }} ${{ needs.images-arm64.outputs.api }}
+          WORKER: ${{ needs.images-amd64.outputs.worker }} ${{ needs.images-arm64.outputs.worker }}
+        run: |
+          set -euo pipefail
+          for name in web api worker; do
+            case "$name" in web) digests="$WEB" ;; api) digests="$API" ;; worker) digests="$WORKER" ;; esac
+            image="ghcr.io/$OWNER/autopilot-$name"
+            sources=()
+            for digest in $digests; do sources+=("$image@$digest"); done
+            [ "${#sources[@]}" -eq 2 ] || { echo "::error::autopilot-$name was not built for both platforms"; exit 1; }
+            tags=(--tag "$image:$VERSION")
+            [ "$LATEST" = true ] && tags+=(--tag "$image:latest")
+            docker buildx imagetools create "${tags[@]}" \
+              --annotation "index:org.opencontainers.image.source=$SOURCE" \
+              --annotation "index:org.opencontainers.image.description=Autopilot's $name image, for linux/amd64 and linux/arm64" \
+              --annotation "index:org.opencontainers.image.version=$VERSION" \
+              --annotation "index:org.opencontainers.image.licenses=MIT" \
+              "${sources[@]}"
+            docker buildx imagetools inspect "$image:$VERSION"
+          done
+
+  chart:
+    name: Publish the chart
+    needs: [version, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The chart runs this namespace's images, and names this repository as its source: Helm
+      # writes the first of its sources into the package as org.opencontainers.image.source.
+      - name: Package the chart
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          OWNER: ${{ needs.version.outputs.owner }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          helm version
+          chart=deploy/helm/autopilot
+          sed -i -E "s#ghcr\.io/[^/]+/autopilot-(web|api|worker)#ghcr.io/$OWNER/autopilot-\1#" "$chart/values.yaml"
+          sed -i -E "s#^home: .*#home: $SOURCE#; s#^  - https://github\.com/.*#  - $SOURCE#" "$chart/Chart.yaml"
+          helm lint "$chart"
+          helm package "$chart" --version "$VERSION" --app-version "$VERSION" --destination "$RUNNER_TEMP"
+
+      - name: Push the chart
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          OWNER: ${{ needs.version.outputs.owner }}
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+          helm push "$RUNNER_TEMP/autopilot-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
+          helm show chart "oci://ghcr.io/$OWNER/charts/autopilot" --version "$VERSION"
+
+  release:
+    name: Make the GitHub release
+    needs: [version, images, chart]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Write the notes and make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          OWNER: ${{ needs.version.outputs.owner }}
+          LATEST: ${{ needs.version.outputs.latest }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          raw="https://raw.githubusercontent.com/$REPO/$tag"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          ## Run it
+
+          **Docker Compose**, on one machine:
+
+          \`\`\`sh
+          mkdir autopilot && cd autopilot
+          curl -fsSLO $raw/docker-compose.yml
+          curl -fsSL $raw/.env.example -o .env
+          docker compose up -d
+          docker compose logs api | grep setup
+          \`\`\`
+
+          Then open http://localhost:8080 and enter the setup code.
+
+          **Kubernetes**, with Helm:
+
+          \`\`\`sh
+          helm install autopilot oci://ghcr.io/$OWNER/charts/autopilot --version $VERSION -n autopilot --create-namespace
+          \`\`\`
+
+          The [install guide](https://github.com/$REPO/blob/$tag/docs/install.md) has the rest: what to prepare, each step and its check, backups and upgrades.
+
+          ## Images
+
+          Each for linux/amd64 and linux/arm64:
+
+          - \`ghcr.io/$OWNER/autopilot-web:$VERSION\`
+          - \`ghcr.io/$OWNER/autopilot-api:$VERSION\`
+          - \`ghcr.io/$OWNER/autopilot-worker:$VERSION\`
+
+          ## Chart
+
+          \`oci://ghcr.io/$OWNER/charts/autopilot\`, version $VERSION.
+          EOF
+          flags=(--title "Autopilot $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
+          [ "$LATEST" = true ] || flags+=(--prerelease)
+          if gh release view "$tag" --repo "$REPO" > /dev/null 2>&1; then
+            gh release edit "$tag" --repo "$REPO" --title "Autopilot $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          elif [ "$EVENT" = push ]; then
+            gh release create "$tag" --repo "$REPO" --verify-tag "${flags[@]}"
+          else
+            gh release create "$tag" --repo "$REPO" --target "$GITHUB_SHA" "${flags[@]}"
+          fi

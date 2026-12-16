@@ -1,0 +1,131 @@
+/* Feature detail's The fix, explained: Claude's account of each pull request, read before the diff. */
+.explained {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.explained__pull {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+/* With several pull requests, a line between them, as between the Evidence's repositories. */
+.explained__pull + .explained__pull {
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--surface-muted);
+}
+
+.explained__repo {
+  font: var(--type-card-title);
+}
+
+/* Where the explanation stands, in words, and the one thing to do about it. */
+.explained__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+}
+
+.explained__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.explained__part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.explained__title {
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+.explained__files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+/* Each file's path beside its line: the paths in a column of their own, as a list of changes. */
+.explained__file {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--space-md);
+  align-items: baseline;
+}
+
+/* A path breaks anywhere rather than lose its end. One that leads to its diff is a target of its own. */
+.explained__path {
+  justify-self: start;
+  min-height: var(--target-min);
+  overflow-wrap: anywhere;
+  font: var(--type-code);
+}
+
+/* The spark stays by the first line when the words wrap. */
+.explained__by {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-xs);
+}
+
+.explained__by .spark {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.explained__loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+/* A narrow card: each file's line goes under its path. */
+@container (width < 40rem) {
+  .explained__file {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
+/* In one line: the first thing read, a little stronger than the rest. */
+.explained__lead {
+  font: var(--type-control-medium);
+}
+
+/* How it flows: a small picture in plain text. It wraps inside its box, and never widens the card. */
+.explained__flow {
+  max-width: 100%;
+  margin: 0;
+  padding: var(--space-sm) var(--space-12);
+  overflow-x: auto;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  font: var(--type-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* By file: folded away until it is asked for. */
+.explained__more > summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--target-min);
+  color: var(--primary-dark);
+  font: var(--type-control-medium);
+  cursor: pointer;
+}
+
+.explained__more[open] > summary {
+  margin-bottom: var(--space-sm);
+}
+

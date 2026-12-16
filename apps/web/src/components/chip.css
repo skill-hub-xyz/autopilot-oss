@@ -1,0 +1,17 @@
+/* The design system's tag: a pill on the light grey. */
+.chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: var(--chip-height);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+  white-space: nowrap;
+}
+
+.chip-none {
+  color: var(--text-secondary);
+}

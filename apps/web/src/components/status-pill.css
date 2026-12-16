@@ -1,0 +1,100 @@
+/*
+ * A state has three colours: one for its dot, and for the pill a ground and the text on it.
+ * The pending and the completed colours are those of the design system's tags.
+ */
+.status {
+  --tone: var(--text-disabled);
+  --tone-ground: var(--surface-disabled);
+  --tone-ink: var(--text-secondary);
+
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  color: var(--text-primary);
+  font: var(--type-control);
+  white-space: nowrap;
+}
+
+.status[data-tone="primary"] {
+  --tone: var(--primary);
+  --tone-ground: var(--primary-extra-light);
+  --tone-ink: var(--primary-dark);
+}
+
+.status[data-tone="pending"] {
+  --tone: var(--pending-ink);
+  --tone-ground: var(--pending-ground);
+  --tone-ink: var(--pending-ink);
+}
+
+/* The brief's green is for the dot; the text on a pill stays the tag's dark green. */
+.status[data-tone="success"],
+.status[data-tone="completed"] {
+  --tone: var(--success);
+  --tone-ground: var(--success-ground);
+  --tone-ink: var(--success-ink);
+}
+
+/* Needs input: the brief's amber dot, with the text dark. */
+.status[data-tone="attention"] {
+  --tone: var(--attention);
+  --tone-ground: var(--pending-ground);
+  --tone-ink: var(--text-primary);
+}
+
+/* The error colour is too light to read as small text, so the text stays dark. */
+.status[data-tone="error"] {
+  --tone: var(--error);
+  --tone-ground: var(--error-ground);
+  --tone-ink: var(--text-primary);
+}
+
+/* Archived is the grey a state has before any tone is set. */
+.status[data-tone="archived"] {
+  --tone: var(--text-disabled);
+}
+
+.status[data-variant="pill"] {
+  height: var(--pill-height);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--tone-ground);
+  color: var(--tone-ink);
+  font: var(--type-caption-medium);
+}
+
+.status__dot {
+  flex: none;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--radius-pill);
+  background: var(--tone);
+}
+
+.status__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status__count {
+  font-weight: var(--weight-semibold);
+}
+
+/* The pulse is for a person who has not asked for less motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .status__dot[data-pulse] {
+    animation: status-pulse var(--duration-pulse) ease-out infinite;
+  }
+}
+
+@keyframes status-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone) 60%, transparent);
+  }
+
+  70%,
+  100% {
+    box-shadow: 0 0 0 var(--space-xs) transparent;
+  }
+}

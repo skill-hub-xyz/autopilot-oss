@@ -1,0 +1,1158 @@
+/* Security: its two tabs, a finding's page, and Settings' Security tab. */
+.security {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+/*
+ * A tab is a container: what stands side by side in it changes at the tab's own width, not the
+ * window's. A container query cannot read a token, so those widths are written here, in rem.
+ */
+.sec-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+  container-type: inline-size;
+}
+
+/* Over the list: what is open now, and beside it how that has moved. */
+.sec-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: var(--card-gutter);
+}
+
+.sec-totals {
+  display: flex;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+  overflow: clip;
+}
+
+.sec-tiles {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--hairline);
+  margin: 0;
+  background: var(--surface-muted);
+}
+
+.sec-tile {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-width: 0;
+  padding: var(--space-sm) var(--space-lg);
+  background: var(--surface);
+}
+
+.sec-tile__value {
+  margin: 0;
+  font: var(--type-count);
+  white-space: nowrap;
+}
+
+/* The trend. Its marks follow the chart rules: thin lines, a light wash, a quiet grid. */
+.sec-trend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+/* The legend, which is also the readout: each line's key, its number on the day read, its name. */
+.sec-trend__legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-lg);
+  color: var(--text-secondary);
+  font: var(--type-control);
+}
+
+.sec-trend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.sec-trend__value {
+  color: var(--text-primary);
+  font: var(--type-control-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-trend__day {
+  margin-inline-start: auto;
+  font: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-trend__key {
+  flex: none;
+  width: var(--space-md);
+  height: var(--tab-underline);
+  border-radius: var(--radius-pill);
+  background: var(--text-disabled);
+}
+
+.sec-trend__key[data-series="urgent"] {
+  background: var(--primary);
+}
+
+.sec-trend__plot {
+  height: calc(4 * var(--row-height));
+  min-width: 0;
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  touch-action: pan-y;
+}
+
+.sec-trend__svg {
+  width: 100%;
+  height: 100%;
+}
+
+.sec-trend__grid {
+  stroke: var(--surface-disabled);
+  stroke-width: var(--hairline);
+}
+
+/* Words on the chart are in the text colours, never a line's. */
+.sec-trend__tick {
+  fill: var(--text-secondary);
+  font: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-trend__end {
+  fill: var(--text-primary);
+  font: var(--type-caption-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-trend__line {
+  fill: none;
+  stroke: var(--text-disabled);
+  stroke-width: var(--tab-underline);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sec-trend__line[data-series="urgent"] {
+  stroke: var(--primary);
+}
+
+.sec-trend__wash {
+  fill: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+/* A marker has a ring of the surface, so it reads where it crosses a line. */
+.sec-trend__dot {
+  fill: var(--text-disabled);
+  stroke: var(--surface);
+  stroke-width: var(--tab-underline);
+}
+
+.sec-trend__dot[data-series="urgent"] {
+  fill: var(--primary);
+}
+
+.sec-trend__cross {
+  stroke: var(--text-secondary);
+  stroke-width: var(--hairline);
+}
+
+/* The whole plot takes the pointer: a day is aimed at, never a line. */
+.sec-trend__hit {
+  fill: transparent;
+  pointer-events: all;
+  cursor: crosshair;
+}
+
+.sec-trend__table-box {
+  max-height: calc(5 * var(--row-height));
+  overflow: auto;
+}
+
+.sec-trend__table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--type-control);
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-trend__table :is(th, td) {
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: 1px solid var(--surface-muted);
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.sec-trend__table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+/*
+ * The State filter, in the list's header: every choice in sight, as Insights' periods are drawn,
+ * with how many need you and how many were sent beside those two. On a narrow page the choices
+ * wrap, each keeping its pill.
+ */
+.sec-states {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: var(--hairline);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+}
+
+.sec-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: var(--control-height-compact);
+  padding: 0 var(--space-md);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font: var(--type-control-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sec-state[aria-checked="true"] {
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+}
+
+.sec-state__count {
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font: var(--type-caption-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-state[aria-checked="true"] .sec-state__count {
+  background: var(--surface);
+  color: var(--tint-ink);
+}
+
+/* Too narrow for the choices in one line: each is a pill of its own, as the filters over it are. */
+@container (width < 42rem) {
+  .sec-states {
+    gap: var(--space-sm);
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .sec-state {
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .sec-state[aria-checked="true"] {
+    border-color: var(--tint-strong);
+  }
+}
+
+/* The filters: one row over the list they cut down. */
+.sec-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.sec-search {
+  display: flex;
+  flex: 0 1 var(--panel-width);
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  height: var(--control-height-compact);
+  padding: 0 var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+
+.sec-search:focus-within {
+  outline: var(--focus-ring-width) solid var(--primary);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.sec-search__input,
+.sec-search__input:focus-visible {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--type-control);
+  /* On a phone the field is shorter than its hint, which then ends in "…". */
+  text-overflow: ellipsis;
+}
+
+/* A table runs to the card's edges. */
+.sec-table {
+  margin: 0 calc(-1 * var(--space-lg));
+}
+
+.sec-note {
+  padding: var(--space-sm) var(--space-lg);
+}
+
+/* What a cell holds. */
+.sec-stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sec-strong {
+  font: var(--type-control-medium);
+}
+
+.sec-severity {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.sec-score {
+  font: var(--type-control-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+/* On CISA's list. The words are in the error colour, and they say it: never the colour alone. */
+.sec-exploited {
+  color: var(--error-text);
+  font: var(--type-caption-medium);
+}
+
+.sec-none,
+.sec-zero {
+  color: var(--text-secondary);
+}
+
+/* A column that keeps to its width: a long package name or path ends in "…", and shows whole on hover. */
+.sec-cut {
+  max-width: 11rem;
+}
+
+.sec-cut > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sec-versions {
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-path,
+.sec-sha,
+.sec-path-full,
+.sec-vector {
+  font-family: var(--font-code);
+}
+
+.sec-path-full {
+  overflow-wrap: anywhere;
+}
+
+.sec-vector {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+/* Who reported it: as wide as the names, up to two to a line. A name is never broken. */
+.sec-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-xs);
+  width: max-content;
+  max-width: 11rem;
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.sec-source-name {
+  white-space: nowrap;
+}
+
+.sec-wrap {
+  max-width: 16rem;
+  white-space: normal;
+}
+
+.sec-row__name {
+  overflow: hidden;
+  font: var(--type-control-medium);
+  text-overflow: ellipsis;
+}
+
+.sec-row__more.sec-row__sources {
+  column-gap: var(--space-xs);
+}
+
+.sec-row__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* What the columns that no longer fit say, under the title. Shown only where they do not fit. */
+.sec-row__more,
+.sec-row__urgency {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  min-width: 0;
+}
+
+/* A repository's name, and beside it the way out to where it is kept. */
+.sec-repo__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.sec-repo__out {
+  display: inline-flex;
+  flex: none;
+}
+
+.sec-repo__out .text-link {
+  color: var(--text-secondary);
+}
+
+.sec-repo__out svg {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+/* The numbers go one over the other, then the trend under them. */
+@container (width < 56rem) {
+  .sec-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sec-tiles {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .sec-tile {
+    flex: 1 1 30%;
+    flex-direction: column;
+    align-items: flex-start;
+    padding: var(--space-12) var(--space-md);
+  }
+}
+
+/* Findings: who reported it and its age no longer fit beside the rest. */
+@container (width < 66rem) {
+  .sec-findings:not(.sec-findings--ticks) .data-table :is(th, td):is(:nth-child(5), :nth-child(6)),
+  .sec-findings--ticks .data-table :is(th, td):is(:nth-child(6), :nth-child(7)) {
+    display: none;
+  }
+
+  .sec-row__sources {
+    display: flex;
+  }
+}
+
+/* The package goes under the title too. */
+@container (width < 54rem) {
+  .sec-findings:not(.sec-findings--ticks) .data-table :is(th, td):nth-child(3),
+  .sec-findings--ticks .data-table :is(th, td):nth-child(4) {
+    display: none;
+  }
+
+  .sec-row__package {
+    display: flex;
+  }
+}
+
+/*
+ * A phone: only the finding's own column stays, and what the others say goes under its title.
+ * A phone has no pointer to hover a cut title with, so the words wrap.
+ */
+@container (width < 42rem) {
+  .sec-findings:not(.sec-findings--ticks) .data-table :is(th, td):not(:nth-child(2)),
+  .sec-findings--ticks .data-table :is(th, td):not(:nth-child(1), :nth-child(3)) {
+    display: none;
+  }
+
+  /* The tick box keeps its thumb's room; the finding takes the rest. */
+  .sec-findings--ticks .data-table :is(th, td):first-child {
+    padding-inline: var(--space-xs) 0;
+    vertical-align: top;
+  }
+
+  .sec-findings .data-table :is(th, td),
+  .sec-repos .data-table :is(th, td) {
+    padding-inline: var(--space-md);
+    white-space: normal;
+  }
+
+  .sec-findings .data-table td {
+    padding-block: var(--space-12);
+  }
+
+  .sec-row {
+    gap: var(--space-xs);
+  }
+
+  .sec-row__urgency,
+  .sec-row__where,
+  .sec-row__state {
+    display: flex;
+  }
+
+  .sec-row__name,
+  .sec-row__title,
+  .sec-row__more {
+    overflow-wrap: anywhere;
+  }
+
+  .sec-row .sec-path {
+    min-width: 0;
+  }
+
+  .sec-search {
+    flex-basis: 100%;
+  }
+}
+
+/* Repositories: the counts by kind and the next scan no longer fit; a line under the name says them. */
+@container (width < 60rem) {
+  .sec-repos .data-table :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(5), :nth-child(6), :nth-child(7), :nth-child(8)) {
+    display: none;
+  }
+
+  .sec-repos .sec-repo__counts {
+    display: block;
+  }
+
+  /* No column with a dash is left to explain. */
+  .sec-repos__dash {
+    display: none;
+  }
+}
+
+/* A phone: the repository and its Scan now stay. */
+@container (width < 40rem) {
+  .sec-repos .data-table :is(th, td):nth-child(2) {
+    display: none;
+  }
+
+  .sec-repos .sec-row__more {
+    display: flex;
+  }
+
+  /* The counts are a sentence, not a row of parts. */
+  .sec-repos .sec-repo__counts {
+    display: block;
+  }
+
+  .sec-repo {
+    gap: var(--space-xs);
+  }
+
+  /* The words get the room between them and Scan now. */
+  .sec-repos .data-table td:first-child {
+    padding-inline-end: 0;
+  }
+
+  .sec-repos .data-table td:last-child {
+    padding-inline-start: var(--space-sm);
+  }
+}
+
+/* A finding's page. */
+.sec-back {
+  display: inline-flex;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-sm);
+}
+
+.sec-finding {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.sec-finding__columns {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-lg) var(--card-gutter);
+  align-items: start;
+}
+
+.sec-finding__main,
+.sec-finding__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  min-width: 0;
+}
+
+.sec-finding__main {
+  grid-column: var(--home-main-columns);
+}
+
+.sec-finding__side {
+  grid-column: var(--home-side-columns);
+}
+
+.sec-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+/* The four steps, drawn as a run's phases are. Four names fit a phone only if they may wrap. */
+.phase-bar.sec-steps {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.sec-steps .phase-bar__name {
+  white-space: normal;
+}
+
+.sec-standing {
+  font: var(--type-body);
+}
+
+.sec-reason,
+.sec-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.sec-refs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.sec-refs__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-12);
+}
+
+.sec-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+/* The form under Accept the risk and Not a problem. It is on the surface colour, so it reads on the tint too. */
+.sec-aside {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-md) var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+}
+
+.sec-aside__title {
+  font: var(--type-card-title);
+}
+
+.sec-aside__day .field__input {
+  max-width: calc(var(--panel-width) / 2);
+}
+
+.sec-aside__reason {
+  height: auto;
+  min-height: calc(2 * var(--row-height));
+  padding: var(--space-sm) var(--space-12);
+  resize: vertical;
+}
+
+.sec-aside__error {
+  color: var(--error-text);
+}
+
+/* Evidence: each place, then the file's lines as the scan read them. */
+.sec-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.sec-evidence + .sec-evidence {
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--surface-muted);
+}
+
+.sec-evidence__place {
+  font: var(--type-control-medium);
+}
+
+.sec-lines {
+  margin: 0;
+  padding: var(--space-12) 0;
+  border-radius: var(--radius-control);
+  background: var(--code-ground);
+  color: var(--code-ink);
+  font: var(--type-code);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.sec-lines code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  font: inherit;
+}
+
+.sec-lines__line {
+  display: block;
+  padding-inline: var(--space-md);
+}
+
+/* The line the finding is on: raised, with the amber of needs input at its edge. */
+.sec-lines__line[data-hit] {
+  background: var(--code-raised);
+  box-shadow: inset var(--log-mark-width) 0 0 var(--attention);
+}
+
+.sec-lines__n {
+  display: inline-block;
+  min-width: 4ch;
+  margin-inline-end: var(--space-md);
+  color: var(--code-muted);
+  text-align: end;
+  user-select: none;
+}
+
+/* The steps that fix it, each with its number and, where there is one, its command. */
+.sec-fix {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.sec-fix__step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-12);
+}
+
+.sec-fix__n {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--mark-size);
+  height: var(--mark-size);
+  border-radius: var(--radius-pill);
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+  font: var(--type-caption-medium);
+}
+
+.sec-fix__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.sec-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-sm) var(--space-md);
+  margin: 0;
+}
+
+.sec-facts dt {
+  color: var(--text-secondary);
+}
+
+.sec-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A name stays in one piece while a line can hold it. */
+.sec-name {
+  display: inline-block;
+  max-width: 100%;
+}
+
+/*
+ * In a narrow column a fact's name goes over it, so the fact has the whole width and a CVE id
+ * stays in one piece. The column is the container: beside the main column it is narrow on a
+ * small desktop too.
+ */
+.sec-finding__side {
+  container-type: inline-size;
+}
+
+@container (width < 24rem) {
+  .sec-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .sec-facts dt {
+    font: var(--type-caption);
+  }
+
+  .sec-facts dd {
+    margin-bottom: var(--space-sm);
+  }
+
+  .sec-facts dd:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.sec-reports,
+.sec-links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.sec-reports__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space-sm);
+}
+
+.sec-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.sec-history__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+
+/* The first line is as tall as a link in it, and the dot sits in its middle. It keeps its width beside long words. */
+.sec-history__item > .status {
+  flex: none;
+  margin-top: var(--space-sm);
+}
+
+.sec-history__text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: var(--target-min);
+}
+
+.sec-history__body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Settings, the Security tab. */
+.sec-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  max-width: calc(var(--panel-width) * 2);
+  container-type: inline-size;
+}
+
+.sec-settings__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sec-settings__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+  padding: var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.sec-when {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.sec-when__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* A word of the sentence and the pill it leads to stay on one line. */
+.sec-when__pair {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* The last line of a setting: the choice, and at its end what takes the setting away. */
+.sec-when__last {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 var(--space-md);
+}
+
+.sec-when__last > .button {
+  margin-inline-start: auto;
+}
+
+/* A choice's note goes under its words where they do not fit side by side. */
+.sec-choice__words {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-sm);
+}
+
+/* One repository's own setting. */
+.sec-each {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-12) var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.sec-each__name {
+  padding: 0 var(--space-xs);
+  font: var(--type-card-title);
+}
+
+.sec-sources-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.sec-source {
+  display: grid;
+  grid-template-columns: minmax(0, 12rem) minmax(0, 1fr);
+  gap: var(--space-xs) var(--space-md);
+  align-items: start;
+  padding: var(--space-12) 0;
+  border-top: 1px solid var(--surface-muted);
+}
+
+.sec-source__about {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.sec-source__kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+/* A source's name goes over what it does. */
+@container (width < 36rem) {
+  .sec-source {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A repository's base images, under its name: each on its own line, with what it brought or why it was not read. */
+.sec-images {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin: var(--space-xs) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sec-images__item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sec-images__name,
+.sec-images__said {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.sec-images__name {
+  font: var(--type-caption-medium);
+  font-family: var(--font-code);
+}
+
+/*
+ * Send to Autopilot. A tick box at the start of each row that can be sent: the whole cell around
+ * it ticks it, so a thumb finds it on a phone.
+ */
+.sec-findings--ticks .data-table :is(th, td):first-child {
+  width: 1%;
+  padding-inline-end: 0;
+}
+
+.sec-tick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  margin-block: calc(-1 * var(--space-sm));
+  cursor: pointer;
+}
+
+.sec-tick input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
+
+.sec-tick input:disabled {
+  cursor: default;
+}
+
+/* The bar of what is ticked: under the list, and held at the bottom of the screen while the list goes on below it. */
+.sec-send-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding-bottom: max(var(--space-md), env(safe-area-inset-bottom));
+}
+
+.sec-send {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12) var(--space-md);
+  padding: var(--space-12) var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.sec-send--asking {
+  align-items: flex-start;
+  background: var(--tint);
+}
+
+.sec-send__count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-12);
+}
+
+.sec-send__over {
+  color: var(--error-text);
+}
+
+.sec-send__plan {
+  display: flex;
+  flex: 1 1 24rem;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.sec-send__lines {
+  margin: 0;
+  padding-left: var(--space-lg);
+  overflow-wrap: anywhere;
+}
+
+.sec-send__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+/* What came of it: a line for each repository. */
+.sec-send__result {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.sec-send__result + .sec-send__result {
+  margin-top: var(--space-xs);
+}
+
+.sec-send__start {
+  display: inline-flex;
+  margin-left: var(--space-sm);
+  vertical-align: middle;
+}
+
+/* A phone: the bar's buttons share its width, each easy to reach with a thumb. */
+@container (width < 42rem) {
+  .sec-send {
+    padding: var(--space-12) var(--space-md);
+  }
+
+  .sec-send__actions {
+    width: 100%;
+  }
+
+  .sec-send__actions .button {
+    flex: 1 1 0;
+  }
+}

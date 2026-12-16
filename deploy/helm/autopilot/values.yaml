@@ -1,0 +1,156 @@
+# Autopilot on Kubernetes:
+#   helm install autopilot oci://ghcr.io/skill-hub-xyz/charts/autopilot -n autopilot --create-namespace
+# (or deploy/helm/autopilot in place of the oci:// address, from a clone). docs/install.md has each step.
+# Everything comes up in the release's namespace: the web app, the API, a volume claim for its data,
+# and, for each run, a Job of its own that the API makes. Nothing outside the namespace is needed.
+#
+# Every setting below is shown with its default. Change one with --set, or with a file of your own
+# passed with -f.
+#
+# No secret goes in this file. GitHub, Linear, Claude and Codex are connected in Autopilot itself:
+# at /setup the first time (the API's log prints the one-time setup code), then in Settings. They
+# are kept on the data volume, encrypted with the install's key (secretKey below).
+
+# -- The address people open Autopilot at: a scheme and a host, no path, such as
+# https://autopilot.example.com. GitHub's sign-in comes back to it. Left empty: the ingress's host
+# when the ingress is on (https when it has TLS), else http://localhost:8080, the address of
+# `kubectl port-forward` as NOTES.txt gives it. Browsers allow signing in on https only, or on
+# localhost.
+url: ""
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  # -- The tag of all three images: the web app's, the API's and the worker's. Empty: the
+  # chart's appVersion, the release the chart was published with. Each image below may name its
+  # own instead.
+  tag: ""
+  # -- IfNotPresent, Always, or Never (the images are already on every node, as when they are
+  # built into minikube). The workers' Jobs use it too.
+  pullPolicy: IfNotPresent
+  # -- Secrets that hold a registry's sign-in, for images from a private registry, such as
+  # [{name: my-registry}]. Made by you in the namespace. The workers' pods get them too.
+  pullSecrets: []
+
+api:
+  image:
+    repository: ghcr.io/skill-hub-xyz/autopilot-api
+    # -- Empty: image.tag.
+    tag: ""
+  # -- The API: Linear's webhook, the web app's calls, the workers' calls, and the tick each
+  # minute. One copy only: it is the only writer of its volume (its Deployment is Recreate).
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+  service:
+    port: 8080
+  # -- More settings for the API, as environment variables, such as
+  # [{name: LINEAR_TEAM_KEY, value: ENG}]. The README's Docker Compose section and .env.example
+  # list them. Secret values do not belong here: Settings keeps those.
+  extraEnv: []
+  podSecurityContext: {}
+  securityContext: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+web:
+  image:
+    repository: ghcr.io/skill-hub-xyz/autopilot-web
+    # -- Empty: image.tag.
+    tag: ""
+  # -- The web app's pages, served by nginx, which hands the API's paths to the API: one address,
+  # the web app's, for people, webhooks and workers alike.
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  service:
+    # -- ClusterIP: reached through the ingress or a port-forward. LoadBalancer or NodePort to
+    # publish it without an ingress.
+    type: ClusterIP
+    port: 8080
+  extraEnv: []
+  podSecurityContext: {}
+  securityContext: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+worker:
+  image:
+    repository: ghcr.io/skill-hub-xyz/autopilot-worker
+    # -- Empty: image.tag.
+    tag: ""
+  # -- One worker per run: Claude Code, Codex, git, Node, Go, Python, Postgres and a headless
+  # Chromium. On AWS a run gets 2 vCPU and 8 GB. Runs have no time limit.
+  resources:
+    requests:
+      cpu: "1"
+      memory: 4Gi
+    limits:
+      memory: 8Gi
+  # -- Where workers may run, such as {kubernetes.io/arch: arm64}. The images are built for amd64
+  # and arm64 nodes alike.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+  # -- How long Kubernetes keeps a finished worker's Job the API has not tidied away. The API
+  # keeps each worker's log and removes its Job within a minute of its end; this is for when the
+  # API is not running.
+  ttlSecondsAfterFinished: 3600
+
+persistence:
+  # -- The API's data: Autopilot's files, its secrets (encrypted), and the workers' logs. One
+  # ReadWriteOnce claim, mounted by the API alone.
+  size: 10Gi
+  # -- Empty: the cluster's default storage class.
+  storageClass: ""
+  # -- A claim you made yourself, used instead of making one.
+  existingClaim: ""
+  # -- Keep the data claim and the install's key when the release is uninstalled, so that
+  # installing again under the same name finds everything as it was. The key is kept with the
+  # data: without it, the saved secrets cannot be read. Set false to remove both on uninstall.
+  keep: true
+
+saves:
+  # -- Runs save their work as they go, so that a run whose worker is lost (its node gone, out of
+  # memory) goes on from where it was, on any node. That needs a volume every worker can write at
+  # once: a ReadWriteMany storage class, such as Amazon EFS, Google Filestore, Azure Files, NFS,
+  # CephFS or Longhorn. Most clusters' default class (a block disk) cannot do that, so saves are
+  # off by default: runs work the same, and one whose worker is lost starts its work again.
+  # Runners, Test the runner says which.
+  enabled: false
+  size: 20Gi
+  # -- A storage class that offers ReadWriteMany. Empty: the cluster's default.
+  storageClass: ""
+  accessMode: ReadWriteMany
+  # -- A ReadWriteMany claim you made yourself, used instead of making one.
+  existingClaim: ""
+
+secretKey:
+  # -- The install's key, which Autopilot encrypts its secrets with: 32 random bytes in base64.
+  # Left empty, the chart makes one at install, keeps it in a Secret, and keeps the same one on
+  # every upgrade. To bring your own, make a Secret with the key AUTOPILOT_SECRET_KEY in the
+  # namespace and name it here.
+  existingSecret: ""
+
+ingress:
+  # -- Off: open Autopilot with `kubectl port-forward` (NOTES.txt says how), or with the web
+  # app's service published (web.service.type).
+  enabled: false
+  className: ""
+  annotations: {}
+  host: autopilot.example.com
+  tls:
+    enabled: false
+    # -- The Secret that holds the certificate for the host. Empty: <release>-tls.
+    secretName: ""

@@ -1,0 +1,449 @@
+/* Add a skill from outside, and an imported skill's page. Settings → Skills' cards and tokens, nothing new in look. */
+
+.skill-import {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.skill-import .skills-card {
+  max-width: none;
+}
+
+.skill-import > .skills-card,
+.skill-import > .runs-form__error {
+  max-width: calc(var(--panel-width) * 2);
+}
+
+.skill-import__back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  align-self: flex-start;
+}
+
+.skill-import__back svg {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.skill-import__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-lg);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: var(--type-control);
+  color: var(--text-secondary);
+}
+
+.skill-import__steps li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.skill-import__steps li[data-at] {
+  font: var(--type-control-medium);
+  color: var(--text-primary);
+}
+
+.skill-import__step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-size-large);
+  height: var(--icon-size-large);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  font: var(--type-caption-medium);
+}
+
+.skill-import__steps li[data-at] .skill-import__step-num {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--text-inverse);
+}
+
+.skill-import__steps li[data-done] .skill-import__step-num {
+  border-color: var(--tint-strong);
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+}
+
+.skill-import__step-num svg {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+/* Two columns on a wide window: what it is and the decision beside every file; one on a phone. */
+.skill-import__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-md);
+  align-items: start;
+}
+
+@media (width >= 70em) {
+  .skill-import__layout {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  }
+}
+
+.skill-import__side,
+.skill-import__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.skill-import__name {
+  margin: 0;
+  font: var(--type-heading);
+}
+
+.skill-import__name code {
+  font: inherit;
+  font-family: var(--font-code);
+}
+
+.skill-import__sub {
+  margin: 0;
+  font: var(--type-card-title);
+}
+
+.skill-import__path {
+  color: var(--text-secondary);
+}
+
+.skill-import__facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-sm) var(--space-md);
+  margin: 0;
+  font: var(--type-control);
+}
+
+.skill-import__facts dt {
+  color: var(--text-secondary);
+}
+
+.skill-import__facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skill-import__facts code,
+.skill-import code {
+  font: var(--type-code);
+}
+
+.skill-import__chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.skill-import__warn {
+  color: var(--attention-ink);
+  font: var(--type-control);
+}
+
+/* Codex's verdict: calm when nothing reaches out; the amber callout when something does. */
+.skill-import__verdict {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  padding: var(--space-12) var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  font: var(--type-control-medium);
+}
+
+.skill-import__verdict p {
+  margin: 0;
+}
+
+.skill-import__verdict svg {
+  flex: none;
+  width: var(--icon-size);
+  height: var(--icon-size);
+  color: var(--success-text);
+}
+
+.skill-import__verdict[data-outside] {
+  border-color: var(--attention-line);
+  background: var(--attention-ground);
+  color: var(--attention-ink);
+}
+
+.skill-import__verdict[data-outside] svg {
+  color: var(--attention);
+}
+
+.skill-import__reaches,
+.skill-import__does {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding-left: var(--space-lg);
+  font: var(--type-control);
+}
+
+.skill-import__reaches li {
+  display: flex;
+  flex-direction: column;
+}
+
+.skill-import__reaches li::marker {
+  color: var(--attention);
+}
+
+/* Each way outside: its kind, Codex's sentence, and where, with the line itself from Autopilot's copy. */
+.skill-import__kind {
+  color: var(--attention-ink);
+}
+
+.skill-import__place {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  margin-top: var(--space-xs);
+  min-width: 0;
+}
+
+.skill-import__quote {
+  display: block;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  /* The line is the evidence: shown whole, its spaces kept, wrapping inside its box. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skill-import__files {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skill-import__files > li {
+  padding: var(--space-12) 0;
+  border-top: 1px solid var(--border);
+}
+
+.skill-import__file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  margin: 0;
+  font: var(--type-control);
+  cursor: pointer;
+}
+
+.skill-import__size {
+  margin-left: auto;
+}
+
+.skill-import__program {
+  display: inline-flex;
+  align-items: center;
+  height: var(--chip-height);
+  padding: 0 var(--space-sm);
+  border: 1px solid var(--attention-line);
+  border-radius: var(--radius-pill);
+  background: var(--attention-ground);
+  color: var(--attention-ink);
+  font: var(--type-caption-medium);
+  white-space: nowrap;
+}
+
+.skill-import__text {
+  display: flex;
+  flex-direction: column;
+  margin: var(--space-sm) 0 0;
+  padding: var(--space-12) var(--space-md);
+  overflow-x: auto;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font: var(--type-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skill-import__line {
+  display: grid;
+  grid-template-columns: 2.5ch minmax(0, 1fr) 0;
+  column-gap: var(--space-12);
+}
+
+.skill-import__line-num {
+  color: var(--text-disabled);
+  text-align: right;
+  user-select: none;
+}
+
+.skill-import__places {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+}
+
+.skill-import__places ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: var(--type-control);
+}
+
+.skill-import__places li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-sm);
+}
+
+.skill-import__look {
+  display: flex;
+  gap: var(--space-sm);
+}
+
+.skill-import__look .field__input {
+  flex: 1;
+  min-width: 0;
+  font: var(--type-code);
+}
+
+.skill-import__actions {
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-sm) var(--space-md);
+}
+
+/* In Settings → Skills: the imported rows and switches. */
+.skill-import__row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.skill-import__imported {
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+}
+
+.skill-import__row p {
+  margin: 0;
+}
+
+.skill-import__group {
+  margin-top: var(--space-sm);
+}
+
+.skill-import__source {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-sm);
+}
+
+@media (width < 40em) {
+  .skill-import__facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .skill-import__facts dd {
+    margin-bottom: var(--space-12);
+  }
+}
+
+
+.skill-import__confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-12);
+  border-radius: var(--radius-control);
+  background: var(--error-ground);
+}
+
+.skill-import__confirm p {
+  margin: 0;
+}
+
+/* A folder of several skills: one row each, greyed when its folder breaks a rule. */
+.skill-import__found {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skill-import__found > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-md);
+  padding: var(--space-12) 0;
+  border-top: 1px solid var(--border);
+}
+
+.skill-import__found > li[data-greyed] .skill-import__found-words {
+  color: var(--text-secondary);
+}
+
+.skill-import__found-words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  flex: 1 1 20rem;
+  font: var(--type-control);
+  overflow-wrap: anywhere;
+}
+
+.skill-import__found-end {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* A newer version (step 4): the mark on the library's row and the skill's page, and its page's changes. */
+.skill-import__newer {
+  margin: 0;
+  color: var(--attention-ink);
+  font: var(--type-control-medium);
+}
+
+.skill-import__change {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.skill-import__lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}

@@ -1,0 +1,75 @@
+/* The table's own box. It scrolls sideways only when the table is wider than it. */
+.data-table-box {
+  min-width: 0;
+}
+
+.data-table-box[data-sideways] {
+  overflow-x: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font: var(--type-control);
+}
+
+/* The header stays under the top bar while the page scrolls. */
+.data-table th {
+  position: sticky;
+  top: var(--topbar-height);
+  z-index: var(--layer-raised);
+  padding: var(--space-12) var(--space-md) var(--space-sm);
+  border-bottom: 1px solid var(--surface-disabled);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+  text-align: start;
+  white-space: nowrap;
+}
+
+/*
+ * In a box that scrolls, a header that follows the page would be held a top bar's height down,
+ * over the first rows. There it stays at the table's top.
+ */
+.data-table-box[data-sideways] .data-table th {
+  position: static;
+}
+
+.data-table td {
+  height: var(--row-height);
+  padding: var(--space-sm) var(--space-md);
+  border-bottom: 1px solid var(--surface-muted);
+  white-space: nowrap;
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.data-table__row:hover td {
+  background: var(--surface-subtle);
+}
+
+/* A row that opens a page opens it wherever it is pressed. */
+.data-table__row[data-link] {
+  cursor: pointer;
+}
+
+/* The one column that gives way: it takes what is left and ends long text with an ellipsis. */
+.data-table [data-width="fill"] {
+  width: 100%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* When the table scrolls sideways anyway, the column that gives way keeps enough room to read. */
+.data-table-box[data-sideways] [data-width="fill"] {
+  min-width: var(--table-fill-min);
+}
+
+.data-table__empty {
+  color: var(--text-secondary);
+  text-align: center;
+}

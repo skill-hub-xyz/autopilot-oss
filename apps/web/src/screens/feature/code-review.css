@@ -1,0 +1,4 @@
+/* The ticket page's Code review: its rows take the part's whole width. */
+.code-review .review-findings {
+  margin-top: var(--space-xs);
+}

@@ -1,0 +1,129 @@
+/* Releases: what ships on the next merge, then the log of deploys. */
+.releases {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  min-width: 0;
+}
+
+.releases__loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.releases__next {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.releases__next-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  padding: var(--space-12) var(--space-md);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.releases__next-words {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.releases__next-title {
+  font: var(--type-control-medium);
+  overflow-wrap: anywhere;
+}
+
+.releases__key {
+  color: var(--text-secondary);
+}
+
+/* One repository at a time, or all of them. */
+.releases__filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.releases__choice {
+  min-height: var(--chip-height);
+  padding: 0 var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-primary);
+  font: var(--type-control);
+  cursor: pointer;
+}
+
+.releases__choice[aria-pressed="true"] {
+  border-color: var(--tint-strong);
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+}
+
+.releases__ships {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
+}
+
+.releases__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.releases__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+}
+
+.releases__item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.releases__repo {
+  font: var(--type-card-title);
+}
+
+.releases__sha {
+  font: var(--type-code);
+}
+
+.releases__outcome {
+  font: var(--type-control);
+}
+
+.releases__pulls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--surface-muted);
+}
+
+.releases__pull {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  overflow-wrap: anywhere;
+}
+
+.releases__notes {
+  font: var(--type-control);
+}

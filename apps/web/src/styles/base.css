@@ -1,0 +1,186 @@
+/* Element defaults and the few rules every screen shares. Every size and colour is a token. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/*
+ * The tracking is a share of the text's size. It is set on every element, so that
+ * each works it out from its own size. Handed down, it would keep the size it had on the body.
+ */
+* {
+  letter-spacing: var(--tracking);
+}
+
+html {
+  color-scheme: light;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--app-background);
+  color: var(--text-primary);
+  font: var(--type-control);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  font: inherit;
+}
+
+ul,
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* A link in running text. Its line is short, so it is made as tall as the smallest target. */
+.text-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min);
+}
+
+/* A browser gives a button its own font. Here it takes the page's. */
+button {
+  font: inherit;
+  color: inherit;
+}
+
+img,
+svg {
+  display: block;
+}
+
+/* The focus ring: the same on every control. */
+:focus-visible {
+  outline: var(--focus-ring-width) solid var(--primary);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* The page's main region takes focus when the page changes. It shows no ring for that. */
+main:focus {
+  outline: none;
+}
+
+/* Nothing moves for a person who asked for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Text for screen readers only. */
+.visually-hidden {
+  position: absolute;
+  width: var(--hairline);
+  height: var(--hairline);
+  margin: calc(-1 * var(--hairline));
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.page-title {
+  font: var(--type-page-title);
+}
+
+.section-title {
+  font: var(--type-section-title);
+}
+
+.caption {
+  font: var(--type-caption);
+  color: var(--text-secondary);
+}
+
+/*
+ * Card, as the design system draws it: a grey shell that carries the title, and the content on white
+ * inside it. A card with no title is white all through.
+ */
+.card {
+  border: 1px solid var(--surface-muted);
+  border-radius: var(--radius-card);
+  background: var(--surface-muted);
+  box-shadow: var(--shadow-card);
+  overflow: clip;
+}
+
+.card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: var(--card-head-height);
+  padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-12);
+}
+
+.card__head .section-title {
+  font: var(--type-card-title);
+}
+
+.card__head-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-inline-start: auto;
+}
+
+.card__body {
+  border-radius: var(--radius-card-inner) var(--radius-card-inner) 0 0;
+  background: var(--surface);
+  overflow: clip;
+}
+
+.card__body:first-child {
+  border-radius: 0;
+}
+
+/*
+ * The glow, behind the small screens outside the app shell. It is white a little above the
+ * middle of the window and lavender towards the edges. It is sized by the window, so every
+ * window shows the same part of it.
+ */
+.glow {
+  background:
+    linear-gradient(170deg, var(--veil-top) 6%, var(--veil-bottom) 97%),
+    radial-gradient(ellipse 109vw 174vh at 50% 44%, var(--glow-stops)),
+    var(--surface);
+}
+
+/* A grey bar that stands where text will be while it loads. */
+.skeleton {
+  display: block;
+  width: 60%;
+  height: var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--surface-disabled);
+}

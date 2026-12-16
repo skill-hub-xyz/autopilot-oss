@@ -1,0 +1,9 @@
+.data-age {
+  color: var(--text-secondary);
+  font: var(--type-control);
+  white-space: nowrap;
+}
+
+.data-age[data-failed] {
+  color: var(--text-primary);
+}

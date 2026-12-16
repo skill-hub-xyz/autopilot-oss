@@ -1,0 +1,147 @@
+/* Settings → Skills: the library and one repository's settings, each a card as Runs has. Every size and colour is a token. */
+
+.skills-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+  max-width: calc(var(--panel-width) * 1.5);
+  padding: var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.skills-library {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skills-library__skill {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+  font: var(--type-control);
+}
+
+.skills-library__name,
+.skills-card .choice code {
+  font: var(--type-code);
+}
+
+/* Every switch row of a skills card: the note or the chip goes under the name when the two do
+   not fit one line; a name stays whole when it fits a line by itself, and breaks only when it
+   alone is wider than the row. */
+.skills-card .choice {
+  flex-wrap: wrap;
+}
+
+.skills-card .choice code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skills-library__suits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+}
+
+.skills-repo__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.skills-repo__fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.skills-role {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.skills-choice__words {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  /* A sentence wraps within itself, beside its switch, rather than going under it. */
+  min-width: 0;
+}
+
+.skills-invariants__label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.skills-invariants__label [data-over] {
+  color: var(--error);
+}
+
+.skills-invariants__input {
+  max-width: 48ch;
+  font: var(--type-code);
+}
+
+/* The repository's own skills: a row's name and its chip on one line, wrapping when narrow; a
+   path breaks anywhere rather than widening the card. */
+.skills-own__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* A path or a file's name in a line of words: the words' size, in the code face. */
+.skills-own .caption code {
+  font-family: var(--font-code);
+  overflow-wrap: anywhere;
+}
+
+/* What else the repository gives a run: one plain line each, under the skills' last row. Each
+   line is as tall as the link some of them start with, so they sit evenly, and the words beside
+   a link wrap beside it. */
+.skills-own__files {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: var(--space-md) 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+}
+
+.skills-own__files li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--target-min);
+}
+
+/* Beside a link, the words' first line sits on the link's line. */
+.skills-own__files li:has(.text-link) {
+  align-items: baseline;
+}
+
+/* A file's name stays whole beside its words. */
+.skills-own__files .text-link {
+  flex: none;
+}

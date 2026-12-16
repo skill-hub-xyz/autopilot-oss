@@ -1,0 +1,6 @@
+.actor-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  vertical-align: middle;
+}

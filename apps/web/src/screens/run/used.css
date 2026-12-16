@@ -1,0 +1,23 @@
+/* What a run or a ticket used, one row per company and model (Used.tsx): its name, then its figures. */
+.used-table {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--surface-muted);
+}
+
+.used-table__row {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-xs) 0;
+  border-bottom: 1px solid var(--surface-muted);
+}
+
+.used-table__figures {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}

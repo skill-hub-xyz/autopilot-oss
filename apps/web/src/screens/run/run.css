@@ -1,0 +1,575 @@
+/* Live run. Every size and colour is a token. */
+
+.run-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  min-width: 0;
+}
+
+/* The top of the page is the ticket's, shared with its ticket page: screens/ticket/ticket-top.css. */
+
+.run-page__repo {
+  color: var(--text-secondary);
+}
+
+.run-page__news {
+  color: var(--text-primary);
+}
+
+.run-page__phases {
+  padding: var(--space-md) var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+}
+
+.run-quiet {
+  color: var(--text-secondary);
+}
+
+/* What a ticket with no run under way waits for, and the way to it (NextStep.tsx). */
+.run-next {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.run-next__questions {
+  margin-bottom: 0;
+}
+
+.run-next__action {
+  display: flex;
+}
+
+/* The clock: figures of one width, so it does not jitter as it counts. */
+.run-clock {
+  font: var(--type-code);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.run-stop {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.run-stop__ask {
+  font: var(--type-control-medium);
+}
+
+/*
+ * The stream takes 8 of 12 columns and the side column 4, as Home's tables and side cards
+ * do. In a narrow window the side column moves under the stream.
+ */
+.run-body {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--card-gutter);
+}
+
+.run-body__main {
+  display: flex;
+  grid-column: var(--home-main-columns);
+  flex-direction: column;
+  gap: var(--card-gutter);
+  min-width: 0;
+}
+
+.run-body__side {
+  display: flex;
+  grid-column: var(--home-side-columns);
+  flex-direction: column;
+  gap: var(--card-gutter);
+  min-width: 0;
+}
+
+/* The activity stream: newest at the bottom, in a box that scrolls once it is long. */
+.run-events {
+  display: flex;
+  flex-direction: column;
+  max-height: 70vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.run-event {
+  display: flex;
+  gap: var(--space-12);
+  padding: var(--space-12) 0;
+  border-bottom: 1px solid var(--surface-muted);
+}
+
+.run-event:last-child {
+  border-bottom: 0;
+}
+
+.run-event__icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+  color: var(--text-primary);
+}
+
+.run-event[data-kind="edit"] .run-event__icon,
+.run-event[data-kind="note"] .run-event__icon,
+.run-event[data-kind="plan"] .run-event__icon {
+  background: var(--tint);
+  color: var(--primary);
+}
+
+.run-event[data-kind="gate"] .run-event__icon {
+  background: var(--pending-ground);
+  color: var(--pending-ink);
+}
+
+.run-event[data-kind="review"] .run-event__icon {
+  background: var(--success-ground);
+  color: var(--success-ink);
+}
+
+/* A step that went wrong: the error colour behind its mark, its words stay dark. */
+.run-event[data-bad] .run-event__icon {
+  background: var(--error-ground);
+  color: var(--text-primary);
+}
+
+.run-event__svg {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--icon-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.run-event__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.run-event__body > .code-block {
+  align-self: stretch;
+}
+
+.run-event__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-sm);
+  min-width: 0;
+}
+
+.run-event__title {
+  font: var(--type-control-medium);
+  overflow-wrap: anywhere;
+}
+
+.run-event__meta {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+/* What went wrong, beside the title of a step that did: in red, as words say it too. */
+.run-event[data-bad] .run-event__meta {
+  color: var(--error-text);
+}
+
+/* LIVE beside the stream's title while the run goes, in red. */
+.run-live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin-inline-start: var(--space-12);
+  color: var(--error-text);
+  font: var(--type-caption-medium);
+  font-weight: var(--weight-semibold);
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
+.run-live__dot {
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--radius-pill);
+  background: var(--error);
+}
+
+/*
+ * The now bar: what the run does this moment, across the foot of the stream's card, edge to
+ * edge, in the violet of a run under way.
+ */
+.run-now {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-width: 0;
+  margin: 0 calc(-1 * var(--space-lg)) calc(-1 * var(--space-md));
+  padding: var(--space-12) var(--space-lg);
+  border-top: 1px solid var(--tint-strong);
+  border-radius: 0 0 var(--radius-card-inner) var(--radius-card-inner);
+  background: var(--tint);
+  color: var(--primary-dark);
+  font: var(--type-control-medium);
+}
+
+.run-now__dot {
+  flex: none;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+}
+
+.run-now__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .run-live__dot,
+  .run-now__dot {
+    animation: run-breathe var(--duration-pulse) ease-in-out infinite;
+  }
+}
+
+.run-event__note {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.run-event__time {
+  flex: none;
+  padding-top: var(--space-xs);
+  color: var(--text-secondary);
+  font: var(--type-caption);
+  font-family: var(--font-code);
+  font-variant-numeric: tabular-nums;
+}
+
+.run-transcript {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  padding-top: var(--space-12);
+  border-top: 1px solid var(--surface-muted);
+}
+
+.run-transcript__line {
+  color: var(--text-secondary);
+}
+
+.run-transcript__link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.run-transcript__failed {
+  flex-basis: 100%;
+}
+
+/*
+ * The run's screenshots: the top of each page as a thumbnail, its page and width under it.
+ * The whole picture opens in a new tab.
+ */
+.run-shots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--shot-width), 1fr));
+  gap: var(--space-md);
+}
+
+.run-shots__item,
+.run-shots__open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.run-shots__open {
+  color: inherit;
+  text-decoration: none;
+}
+
+.run-shots__picture,
+.run-shots__missing {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+}
+
+.run-shots__picture {
+  object-fit: cover;
+  object-position: top;
+}
+
+.run-shots__missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-sm);
+  color: var(--text-secondary);
+  font: var(--type-caption);
+  text-align: center;
+}
+
+.run-shots__label {
+  font: var(--type-caption-medium);
+  overflow-wrap: anywhere;
+}
+
+.run-shots__open:hover .run-shots__label {
+  text-decoration: underline;
+}
+
+/* The plan's checklist. */
+.run-plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.run-plan__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-12);
+  color: var(--text-secondary);
+}
+
+.run-plan__item[data-status="done"] {
+  color: var(--text-primary);
+}
+
+.run-plan__item[data-status="active"] {
+  color: var(--primary-dark);
+  font: var(--type-control-medium);
+}
+
+.run-plan__mark {
+  flex: none;
+  width: var(--icon-size);
+  height: var(--icon-size);
+}
+
+.run-plan__fill {
+  fill: var(--success);
+}
+
+.run-plan__tick {
+  fill: none;
+  stroke: var(--text-inverse);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.run-plan__ring {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 2.5;
+}
+
+.run-plan__ring[data-todo] {
+  stroke: var(--border);
+  stroke-width: 2;
+}
+
+/* A step that was under way when the run ended, in the secondary text colour: neither done nor going. */
+.run-plan__ring[data-stopped] {
+  stroke: var(--text-secondary);
+  stroke-width: 2;
+}
+
+.run-plan__dash {
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.run-plan__dot {
+  fill: var(--primary);
+}
+
+.run-plan__review {
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--surface-muted);
+  color: var(--tint-ink);
+  font: var(--type-control-medium);
+}
+
+/* The step in progress breathes, for a person who has not asked for less motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .run-plan__mark[data-status="active"] {
+    animation: run-breathe var(--duration-pulse) ease-in-out infinite;
+  }
+}
+
+@keyframes run-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* The changes so far. */
+.run-changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.run-changes__total,
+.run-change {
+  font: var(--type-code);
+}
+
+.run-change {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.run-change__file {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-change__count {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+/* Lines added in green, lines taken out in red. */
+.run-count[data-sign="add"] {
+  color: var(--success-text);
+}
+
+.run-count[data-sign="del"] {
+  color: var(--error-text);
+}
+
+/* What the run works from: what it read, then the facts. */
+.run-sources {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.run-sources__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  overflow-wrap: anywhere;
+}
+
+.run-sources__item[data-quiet] {
+  color: var(--text-secondary);
+  font: var(--type-control);
+}
+
+.run-sources__item[data-bad] {
+  color: var(--error-text);
+}
+
+.run-sources__aside {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.run-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-sm) var(--space-md);
+  margin: 0;
+}
+
+.run-facts dt {
+  color: var(--text-secondary);
+}
+
+.run-facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-sm);
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.run-facts__note {
+  margin: var(--space-sm) 0 0;
+}
+
+.run-facts__code {
+  font: var(--type-code);
+}
+
+/* A second line under a fact: what the run used, by kind, and what its cost is. */
+.run-facts__aside {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+/* The earlier runs. */
+.run-earlier {
+  display: flex;
+  flex-direction: column;
+}
+
+.run-earlier__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+  padding: var(--space-sm) 0;
+  border-bottom: 1px solid var(--surface-muted);
+}
+
+.run-earlier__row:last-child {
+  border-bottom: 0;
+}
+
+/* Under the title: which skill the run uses, and who writes and reviews (SkillLine.tsx). */
+.run-skill-line {
+  color: var(--text-secondary);
+  font: var(--type-control);
+}
+
+.run-skill-line__missed {
+  color: var(--text-primary);
+  font-weight: 500;
+}

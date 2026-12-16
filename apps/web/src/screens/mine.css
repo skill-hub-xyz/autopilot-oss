@@ -1,0 +1,99 @@
+/* Team, step 4: an admin's person dropdown, a pill as the period pickers draw it, its list as the account menu's panel. */
+.view-pick {
+  position: relative;
+  flex: none;
+}
+
+.view-pick__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--control-height-compact);
+  max-width: 16rem;
+  padding: 0 var(--space-sm) 0 var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-primary);
+  font: var(--type-control-medium);
+  cursor: pointer;
+}
+
+.view-pick__trigger:hover,
+.view-pick__trigger[aria-expanded="true"] {
+  background: var(--surface-muted);
+}
+
+.view-pick__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-pick__trigger .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  color: var(--text-secondary);
+}
+
+.view-pick__list {
+  position: absolute;
+  top: calc(100% + var(--space-xs));
+  right: 0;
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  width: var(--menu-width);
+  max-height: 22rem;
+  margin: 0;
+  padding: var(--space-xs);
+  overflow-y: auto;
+  border: 1px solid var(--surface-muted);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  list-style: none;
+}
+
+.view-pick__list:focus {
+  outline: none;
+}
+
+.view-pick__first-person {
+  margin-top: var(--space-xs);
+  padding-top: var(--space-xs);
+  border-top: 1px solid var(--surface-disabled);
+}
+
+.view-pick__option {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-height: var(--control-height-compact);
+  padding: var(--space-6) var(--space-12);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--type-control);
+  text-align: left;
+  cursor: pointer;
+}
+
+.view-pick__option:hover {
+  background: var(--surface-muted);
+}
+
+.view-pick__option[aria-selected="true"] {
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+}
+
+/* One calm line for a person with no Linear account linked. */
+.no-link-line {
+  margin: 0;
+  color: var(--text-secondary);
+  font: var(--type-control);
+}

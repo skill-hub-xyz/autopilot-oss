@@ -1,0 +1,87 @@
+name: Release images for one platform
+description: >
+  Builds Autopilot's three images (web, api, worker) for one platform, on a runner of that
+  platform, and pushes each to GitHub's container registry by its digest alone, with no tag. The
+  release's publish job joins each image's two platforms under the version's tag
+  (.github/workflows/release.yml).
+
+inputs:
+  platform:
+    description: linux/amd64 or linux/arm64, the runner's own
+    required: true
+  version:
+    description: The release's version, such as 0.2.0
+    required: true
+  owner:
+    description: The registry's namespace, ghcr.io/<owner>, in lower case
+    required: true
+
+outputs:
+  web:
+    description: The web image's digest for this platform
+    value: ${{ steps.push.outputs.web }}
+  api:
+    description: The API image's digest for this platform
+    value: ${{ steps.push.outputs.api }}
+  worker:
+    description: The worker image's digest for this platform
+    value: ${{ steps.push.outputs.worker }}
+
+runs:
+  using: composite
+  steps:
+    - name: Sign in to GitHub's container registry
+      shell: bash
+      env:
+        TOKEN: ${{ github.token }}
+        ACTOR: ${{ github.actor }}
+      run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+    # A builder of its own (BuildKit in a container): the runner's default one cannot push by digest.
+    - name: Start a builder
+      shell: bash
+      run: |
+        docker buildx create --name release --driver docker-container --use
+        docker buildx inspect --bootstrap
+
+    # Each image's labels say what it is and where it comes from: org.opencontainers.image.source
+    # links the package to this repository, which it takes its visibility from.
+    - name: Build and push web, api and worker
+      id: push
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        VERSION: ${{ inputs.version }}
+        OWNER: ${{ inputs.owner }}
+        SOURCE: ${{ github.server_url }}/${{ github.repository }}
+      run: |
+        set -euo pipefail
+        for name in web api worker; do
+          case "$name" in
+            web) what="The web app" ;;
+            api) what="The API: Linear's webhook, the web app's calls, the runner" ;;
+            worker) what="One run's worker: Claude Code, Codex and the tools a repository's checks need" ;;
+          esac
+          # The worker's bundles are built inside the build, as Docker Compose builds them.
+          extra=()
+          [ "$name" = worker ] && extra=(--build-arg WORKER_DIST=source)
+          docker buildx build \
+            --platform "$PLATFORM" \
+            --file "apps/$name/Dockerfile" \
+            --build-arg "AUTOPILOT_BUILD=$VERSION" \
+            "${extra[@]}" \
+            --label "org.opencontainers.image.title=autopilot-$name" \
+            --label "org.opencontainers.image.description=Autopilot. $what." \
+            --label "org.opencontainers.image.source=$SOURCE" \
+            --label "org.opencontainers.image.url=$SOURCE" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            --output "type=image,name=ghcr.io/$OWNER/autopilot-$name,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/$name.json" \
+            .
+          digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/$name.json")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No digest for autopilot-$name ($PLATFORM)"; exit 1; }
+          echo "$name=$digest" >> "$GITHUB_OUTPUT"
+          echo "autopilot-$name ($PLATFORM): $digest"
+        done

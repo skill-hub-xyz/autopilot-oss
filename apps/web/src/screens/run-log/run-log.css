@@ -1,0 +1,707 @@
+/*
+ * Run log: the run's header, then its jobs beside the chosen job's steps, as GitHub shows a
+ * run's logs. The steps are on the dark ground a log is shown on; the rest is the app's own.
+ * The page is a container: what stands side by side changes at its own width, written in rem,
+ * which a container query can read where it cannot read a token.
+ */
+.run-log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.run-log__back {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--target-min);
+  font: var(--type-control-medium);
+}
+
+.run-log__back .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.run-log__loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--space-md) 0;
+}
+
+/* The header: the run's name and how it went, then what it ran, then where else to see it. */
+.run-log__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.run-log__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+  min-width: 0;
+}
+
+.run-log__spark {
+  display: flex;
+  flex: none;
+}
+
+.run-log__title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.run-log__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-lg);
+  margin: 0;
+}
+
+.run-log__fact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.run-log__fact dd {
+  min-width: 0;
+  margin: 0;
+  font: var(--type-control-medium);
+}
+
+.run-log__code {
+  font: var(--type-code);
+}
+
+/* A long branch name ends in "…" and shows whole on hover. */
+.run-log__branch {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.run-log__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-lg);
+}
+
+/* A failed Actions run, under its jobs: Claude's diagnosis, and what can be done about it. */
+.run-log__failed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+}
+
+.run-log__failed-loading {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-md);
+  min-height: calc(4 * var(--control-height));
+  padding: var(--space-12);
+  border-radius: var(--radius-control);
+  background: var(--tint);
+}
+
+.run-log__diagnosis {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-12);
+  border-radius: var(--radius-control);
+  background: var(--tint);
+  overflow-wrap: anywhere;
+}
+
+.run-log__diagnosis-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font: var(--type-card-title);
+}
+
+.run-log__diagnosis-title .spark {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.run-log__failed-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+/* The jobs on the left, the chosen job's steps beside them. */
+.run-log__body {
+  display: grid;
+  grid-template-columns: var(--jobs-width) minmax(0, 1fr);
+  gap: var(--space-md);
+  align-items: start;
+}
+
+/* Beside the steps: the jobs, and for a failed run what went wrong and what can be done. */
+.run-log__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.run-log__jobs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.run-log__jobs-title {
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+.run-log__job-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.run-log__job {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: var(--control-height-compact);
+  padding: var(--space-6) var(--space-sm);
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+}
+
+.run-log__job:hover {
+  background: var(--surface-subtle);
+  text-decoration: none;
+}
+
+/* The job shown, as the sidebar marks the open page. */
+.run-log__job[aria-current="page"] {
+  background: var(--tint-strong);
+  color: var(--primary-dark);
+  font: var(--type-control-medium);
+}
+
+.run-log__job-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.run-log__job-took {
+  flex: none;
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+/*
+ * A job, its head on white and its steps on the log's dark ground. A long log scrolls inside
+ * it: opened at the page's top, it ends in the window, the run's header over it.
+ */
+.log-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: max(calc(16 * var(--log-line-height)), calc(100dvh - var(--log-above)));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+  overflow: clip;
+}
+
+.log-pane__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-12) var(--space-md);
+  border-bottom: 1px solid var(--border);
+}
+
+.log-pane__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  min-width: 0;
+}
+
+.log-pane__title {
+  min-width: 0;
+  font: var(--type-section-title);
+  overflow-wrap: anywhere;
+}
+
+.log-pane__took {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.log-pane__link {
+  margin-inline-start: auto;
+}
+
+.log-pane__notice {
+  padding: var(--space-12) var(--space-md);
+}
+
+.log-pane__state {
+  padding: var(--space-12) var(--space-md);
+  color: var(--text-secondary);
+}
+
+/* Search and the times, over the steps. */
+.log-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.log-search {
+  display: flex;
+  flex: 1 1 14rem;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  height: var(--control-height-compact);
+  padding: 0 var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+
+.log-search:focus-within {
+  outline: var(--focus-ring-width) solid var(--primary);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.log-search .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.log-search__field,
+.log-search__field:focus-visible {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--type-control);
+}
+
+.log-search__count {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+  white-space: nowrap;
+}
+
+.log-search__count:empty {
+  display: none;
+}
+
+.log-search__moves {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+/* Show times, on: as the app's other toggles show it. */
+.log-tools .button[aria-pressed="true"] {
+  border-color: var(--tint-strong);
+  background: var(--tint-strong);
+  color: var(--primary-dark);
+}
+
+/* Previous points up. */
+.log-search__moves .button:first-child .icon {
+  transform: rotate(180deg);
+}
+
+/* The steps, on the log's dark ground. They scroll in their own box. */
+.log-steps {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--code-ground);
+  color: var(--code-ink);
+  font: var(--type-code);
+}
+
+/* On the dark ground the focus ring is the light violet, drawn inside what it rings. */
+.log-steps:focus-visible,
+.log-steps :focus-visible {
+  outline-color: var(--primary-light);
+  outline-offset: calc(-1 * var(--focus-ring-width));
+}
+
+.log-steps .text-link {
+  color: var(--primary-light);
+}
+
+/* A step's row stays at the top while its lines scroll under it. */
+.log-step__head {
+  position: sticky;
+  top: 0;
+  z-index: var(--layer-raised);
+  background: var(--code-ground);
+}
+
+.log-step__head:has(> [aria-expanded="true"]) {
+  border-bottom: 1px solid var(--code-line);
+}
+
+.log-step__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  min-height: var(--control-height-compact);
+  padding: var(--space-xs) var(--space-md) var(--space-xs) var(--space-sm);
+  border: 0;
+  background: none;
+  color: var(--code-ink);
+  font: var(--type-control);
+  text-align: start;
+}
+
+button.log-step__row {
+  cursor: pointer;
+}
+
+button.log-step__row:hover {
+  background: var(--code-raised);
+}
+
+.log-step__row > .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  color: var(--code-muted);
+  transition: transform var(--duration-fast);
+}
+
+.log-step__row[aria-expanded="false"] > .icon {
+  transform: rotate(-90deg);
+}
+
+/* Where the arrow is on a step that has no lines to open. */
+.log-step__gap {
+  flex: none;
+  width: var(--icon-size-small);
+}
+
+.log-step__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.log-step__took {
+  flex: none;
+  color: var(--code-muted);
+  font: var(--type-caption);
+}
+
+.log-step__lines {
+  padding: var(--space-xs) 0 var(--space-sm);
+}
+
+/* A step cut to its last lines says so over them. */
+.log-step__cut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
+  color: var(--code-muted);
+  font: var(--type-caption);
+}
+
+/* A part of a long step not drawn yet: as tall as its lines will be. */
+.log-chunk[data-waiting] {
+  height: calc(var(--log-chunk-lines) * var(--log-line-height));
+}
+
+/* A line: its number, its time when asked for, its words, and a few words at its end. */
+.log-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-12);
+  min-height: var(--log-line-height);
+  padding-inline-end: var(--space-md);
+}
+
+.log-line:hover {
+  background: var(--code-raised);
+}
+
+.log-line__n {
+  flex: none;
+  min-width: 7ch;
+  color: var(--code-muted);
+  text-align: end;
+  user-select: none;
+}
+
+.log-line__n:hover {
+  color: var(--code-ink);
+  text-decoration: underline;
+}
+
+.log-line__time {
+  flex: none;
+  min-width: 8ch;
+  color: var(--code-muted);
+  user-select: none;
+}
+
+.log-line__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A line inside a fold sits under its title's words, not under the arrow. */
+.log-line[data-folded] > .log-line__text {
+  padding-inline-start: calc(var(--icon-size-small) + var(--space-xs));
+}
+
+.log-line__fold {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.log-line__fold > .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  margin-block-start: calc((var(--log-line-height) - var(--icon-size-small)) / 2);
+  color: var(--code-muted);
+  transition: transform var(--duration-fast);
+}
+
+.log-line__fold[aria-expanded="false"] > .icon {
+  transform: rotate(-90deg);
+}
+
+.log-line__label {
+  font-weight: var(--weight-semibold);
+}
+
+.log-line__meta {
+  flex: none;
+  margin-inline-start: auto;
+  padding-inline-start: var(--space-md);
+  color: var(--code-muted);
+  white-space: nowrap;
+}
+
+/* Errors, warnings and notices stand out: a bar at the start, a ground of their colour. */
+.log-line[data-mark="error"] {
+  background: color-mix(in srgb, var(--log-red) 14%, var(--code-ground));
+  box-shadow: inset var(--log-mark-width) 0 0 var(--log-red);
+}
+
+.log-line[data-mark="error"] .log-line__label {
+  color: var(--log-red);
+}
+
+.log-line[data-mark="warning"] {
+  background: color-mix(in srgb, var(--log-yellow) 12%, var(--code-ground));
+  box-shadow: inset var(--log-mark-width) 0 0 var(--log-yellow);
+}
+
+.log-line[data-mark="warning"] .log-line__label {
+  color: var(--log-yellow);
+}
+
+.log-line[data-mark="notice"] {
+  background: color-mix(in srgb, var(--log-blue) 12%, var(--code-ground));
+  box-shadow: inset var(--log-mark-width) 0 0 var(--log-blue);
+}
+
+.log-line[data-mark="notice"] .log-line__label {
+  color: var(--log-blue);
+}
+
+/* A command the runner ran, as GitHub shows it: in blue. Debug lines in violet. */
+.log-line[data-mark="command"] .log-line__text {
+  color: var(--log-bright-blue);
+}
+
+.log-line[data-mark="debug"] .log-line__text {
+  color: var(--log-magenta);
+}
+
+/* The line a link names, in the app's violet: no line of a log is marked so. */
+.log-line[data-target] {
+  background: color-mix(in srgb, var(--primary-light) 24%, var(--code-ground));
+  box-shadow: inset var(--log-mark-width) 0 0 var(--primary-light);
+}
+
+.log-line[data-target] .log-line__n {
+  color: var(--primary-light);
+}
+
+/*
+ * How a job or a step went: a tick, a cross, a turning ring. On white they take the status
+ * colours that read as text; on the log's dark ground, the log's own.
+ */
+.status-icon {
+  --tone: var(--text-secondary);
+
+  display: inline-flex;
+  flex: none;
+}
+
+.status-icon svg {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.status-icon[data-status="passed"],
+.status-icon[data-status="fixed"] {
+  --tone: var(--success-text);
+}
+
+.status-icon[data-status="failed"] {
+  --tone: var(--error-text);
+}
+
+.status-icon[data-status="running"] {
+  --tone: var(--primary);
+}
+
+.status-icon[data-status="needs_input"] {
+  --tone: var(--attention);
+}
+
+.log-steps .status-icon {
+  --tone: var(--code-muted);
+}
+
+.log-steps .status-icon[data-status="passed"],
+.log-steps .status-icon[data-status="fixed"] {
+  --tone: var(--log-green);
+}
+
+.log-steps .status-icon[data-status="failed"] {
+  --tone: var(--log-red);
+}
+
+.log-steps .status-icon[data-status="running"] {
+  --tone: var(--primary-light);
+}
+
+.log-steps .status-icon[data-status="needs_input"] {
+  --tone: var(--log-yellow);
+}
+
+.status-icon__ground {
+  fill: var(--tone);
+}
+
+.status-icon__mark {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.log-steps .status-icon__mark {
+  stroke: var(--code-ground);
+}
+
+.status-icon__ring,
+.status-icon__track {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 1.5;
+}
+
+.status-icon__track {
+  opacity: 0.35;
+}
+
+.status-icon__arc,
+.status-icon__line {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.status-icon__line {
+  stroke-width: 1.5;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .status-icon[data-status="running"] svg {
+    animation: status-icon-turn var(--duration-pulse) linear infinite;
+  }
+
+  @keyframes status-icon-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+
+/* A narrow page: the jobs go over the steps, side by side as far as they fit. */
+@container (width < 48rem) {
+  .run-log__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .run-log__job-list {
+    flex-flow: row wrap;
+  }
+
+  .run-log__job {
+    border: 1px solid var(--border);
+  }
+
+  .log-line__n {
+    min-width: 5ch;
+  }
+
+  .log-line {
+    gap: var(--space-sm);
+  }
+}

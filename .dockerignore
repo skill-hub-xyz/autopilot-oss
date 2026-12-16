@@ -1,0 +1,33 @@
+# What the images are built from, and nothing else: everything is left out, then let back in.
+**
+
+# The worker image (apps/worker/Dockerfile) as CI builds it: its two bundles, built beforehand,
+# four files of its own, and Autopilot's skills.
+!apps/worker/dist/worker.js
+!apps/worker/dist/autopilot-browser.cjs
+!apps/worker/managed-settings.json
+!apps/worker/no-network.c
+!skills
+!skills/**
+
+# Docker Compose builds the three images from source (docker-compose.yml): the workspace, the
+# packages and the apps' sources, without their tests, builds or installed modules.
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!packages/*/package.json
+!packages/*/tsconfig.json
+!packages/*/src/**
+!apps/*/package.json
+!apps/*/tsconfig*.json
+!apps/*/build.mjs
+!apps/api/src/**
+!apps/worker/src/**
+!apps/web/src/**
+!apps/web/public/**
+!apps/web/index.html
+!apps/web/vite.config.ts
+!apps/web/csp.ts
+!apps/web/nginx/**
+**/node_modules

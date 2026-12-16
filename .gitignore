@@ -1,0 +1,21 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.DS_Store
+
+# never commit local secrets or keys
+.env*
+# The settings Docker Compose takes, with their defaults and no values of anyone's.
+!.env.example
+*.pem
+*.key
+
+# local tools and worktrees
+.claude/
+.worktrees/
+*.zip
+.trivy-db/
+
+# the launch video's voice track, made by scripts/launch-video/voice.mjs
+scripts/launch-video/.voice/

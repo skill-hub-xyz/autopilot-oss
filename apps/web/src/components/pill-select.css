@@ -1,0 +1,54 @@
+/*
+ * A small pill-shaped choice: a native select, styled as the design system's controls are. The
+ * browser's arrow is off; the app's chevron sits inside the right padding, clear of the
+ * pill's curve. Focus is the app's own ring, as on every other control.
+ */
+.pill-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.pill-select__control {
+  appearance: none;
+  /* As wide as what is picked, not as its longest choice, where the browser can. */
+  field-sizing: content;
+  min-height: var(--control-height-compact);
+  max-width: 100%;
+  padding: var(--space-xs) calc(var(--space-12) + var(--icon-size-small) + var(--space-sm)) var(--space-xs) var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-primary);
+  font: var(--type-control-medium);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.pill-select__control:hover:not(:disabled) {
+  border-color: var(--primary-light);
+}
+
+.pill-select__chevron {
+  position: absolute;
+  inset-inline-end: var(--space-12);
+  display: inline-flex;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.pill-select__chevron svg {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.pill-select__control:disabled {
+  background: var(--surface-disabled);
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.pill-select__control:disabled + .pill-select__chevron {
+  color: var(--text-disabled);
+}

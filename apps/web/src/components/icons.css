@@ -1,0 +1,58 @@
+/* Lucide's look: 20 px with a 1.5 px stroke, whatever the icon's own grid. */
+.icon {
+  flex: none;
+  width: var(--icon-size);
+  height: var(--icon-size);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--icon-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon * {
+  vector-effect: non-scaling-stroke;
+}
+
+/* The one violet thing that is not an action. */
+.spark {
+  flex: none;
+  width: var(--mark-size);
+  height: var(--mark-size);
+  fill: var(--primary);
+}
+
+/*
+ * SkillHub's mark. Its three squares are the main colour at three strengths, and the
+ * numbers are the drawing's own. Whoever shows it sets its width.
+ */
+.skillhub-mark {
+  flex: none;
+  width: var(--brand-mark-size);
+  height: auto;
+  fill: none;
+  overflow: visible;
+}
+
+.skillhub-mark__back {
+  fill: var(--primary);
+  opacity: 0.15;
+}
+
+.skillhub-mark__middle {
+  stroke: var(--primary);
+  stroke-width: 4.39758;
+  opacity: 0.45;
+}
+
+.skillhub-mark__front {
+  fill: var(--primary);
+}
+
+/* The mark of the service people sign in with, beside the button's label. */
+.provider-mark {
+  flex: none;
+  width: var(--icon-size);
+  height: var(--icon-size);
+  fill: currentColor;
+}

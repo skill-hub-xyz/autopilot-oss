@@ -1,0 +1,17 @@
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  color: var(--text-primary);
+  font: var(--type-brand);
+  white-space: nowrap;
+}
+
+.brand[data-size="large"] {
+  gap: var(--space-12);
+  font: var(--type-page-title);
+}
+
+.brand[data-size="large"] .skillhub-mark {
+  width: var(--space-xxl);
+}

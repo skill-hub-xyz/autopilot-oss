@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Runners</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Work+Sans:wght@500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F9FAFB}
+a{color:#6D28D9;text-decoration:none}a:hover{color:#2A0075}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #0B0B0B; background: #F9FAFB; display: flex; flex-wrap: wrap; min-height: 900px">
+
+<nav aria-label="Main" style="flex: 1 1 232px; box-sizing: border-box; background: #FFFFFF; border-right: 1px solid #E5E7EB; padding: 20px 14px; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 4px 10px 20px">
+<svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="2" width="16" height="16" rx="6" fill="none" stroke="#C0AAE6" stroke-width="2"></rect><rect x="10" y="10" width="16" height="16" rx="6" fill="none" stroke="#7C3AED" stroke-width="2"></rect></svg>
+<span style="font-family: 'Work Sans', Inter, sans-serif; font-size: 19px; font-weight: 600">Autopilot</span>
+</div>
+<a href="NewTask.dc.html" style="display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px; margin: 0 0 12px; border-radius: 10px; background: #7C3AED; color: #FFFFFF; font-weight: 600; font-size: 15px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>New task</a>
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z"></path></svg>Home</a>
+<a href="Development.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="6" cy="6" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4"></path></svg>Development</a>
+<a href="Runners.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; background: #EDE9FE; color: #2A0075; font-weight: 600; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="m7 9 3 3-3 3M13 15h4"></path></svg>Runners</a>
+<a href="Releases.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 3 3 7.5v9L12 21l9-4.5v-9z"></path><path d="M3 7.5 12 12l9-4.5M12 12v9"></path></svg>Releases</a>
+<a href="Environments.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path></svg>Environments</a>
+<a href="Settings.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"></path><circle cx="16" cy="6" r="2"></circle><circle cx="10" cy="12" r="2"></circle><circle cx="18" cy="18" r="2"></circle></svg>Settings</a>
+<a href="https://skill-hub.xyz/?utm_source=autopilot&amp;utm_medium=app" target="_blank" rel="noopener noreferrer" style="margin-top: auto; display: flex; align-items: center; gap: 6px; padding: 12px 12px 0; color: #626262; font-size: 12px; line-height: 16px"><svg width="16" height="16" viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="2" width="16" height="16" rx="6" fill="none" stroke="#C0AAE6" stroke-width="2"></rect><rect x="10" y="10" width="16" height="16" rx="6" fill="none" stroke="#7C3AED" stroke-width="2"></rect></svg>Developed by SkillHub</a>
+</nav>
+
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<main style="padding: 28px 32px 48px; display: flex; flex-direction: column; gap: 20px; max-width: 1240px; width: 100%; box-sizing: border-box; margin: 0 auto">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap">
+<h1 style="margin: 0; font-family: 'Work Sans', Inter, sans-serif; font-size: 28px; font-weight: 600">Runners</h1>
+<span style="font-size: 14px; color: #626262">GitHub Actions and agent workers · last 30 days</span>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px">
+<div style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px"><div style="font-size: 13px; color: #626262">Agent workers active</div><div style="font-size: 28px; font-weight: 600; margin-top: 4px">1 <span style="font-size: 14px; font-weight: 500; color: #626262">of 2</span></div></div>
+<div style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px"><div style="font-size: 13px; color: #626262">CI running</div><div style="font-size: 28px; font-weight: 600; margin-top: 4px">0</div></div>
+<div style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px"><div style="font-size: 13px; color: #626262">Failed, 24 h</div><div style="font-size: 28px; font-weight: 600; margin-top: 4px">1</div></div>
+<div style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px"><div style="font-size: 13px; color: #626262">PR pass rate, 30 days</div><div style="font-size: 28px; font-weight: 600; margin-top: 4px">[N]%</div></div>
+</div>
+
+<div role="note" style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap; background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 12px; padding: 14px 18px">
+<span style="width: 10px; height: 10px; border-radius: 999px; background: #D97706; flex: none"></span>
+<div style="flex: 1 1 360px; font-size: 14px; line-height: 1.5"><strong style="font-weight: 600">backend and web run no checks on pull requests.</strong> Autopilot can't catch a broken change there before you merge; only Codex review stands between.</div>
+<button style="font: inherit; font-size: 14px; font-weight: 600; height: 36px; padding: 0 16px; border-radius: 8px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #0B0B0B; cursor: pointer">Create 2 tickets</button>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+<section aria-labelledby="runsh" style="flex: 999 1 520px; min-width: 0; background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; overflow-x: auto">
+<div style="display: flex; align-items: baseline; gap: 10px; padding: 18px 20px 12px"><h2 id="runsh" style="margin: 0; font-size: 16px; font-weight: 600">Runs</h2></div>
+<table style="width: 100%; border-collapse: collapse; font-size: 14px; min-width: 620px">
+<thead><tr style="text-align: left; color: #626262; font-size: 12px; border-top: 1px solid #E5E7EB; border-bottom: 1px solid #E5E7EB">
+<th scope="col" style="padding: 10px 20px; font-weight: 600">Run</th><th scope="col" style="padding: 10px 8px; font-weight: 600">Branch</th><th scope="col" style="padding: 10px 8px; font-weight: 600">Status</th><th scope="col" style="padding: 10px 20px; font-weight: 600">Duration</th>
+</tr></thead>
+<tbody>
+<tr style="border-bottom: 1px solid #F3F4F6"><td style="padding: 12px 20px"><div style="font-weight: 500; display: flex; align-items: center; gap: 6px"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2z" fill="#7C3AED"></path></svg>Agent worker · ENG-616</div><div style="font-size: 12px; color: #626262">mobile · Fargate</div></td><td style="padding: 12px 8px; font-family: ui-monospace, Menlo, monospace; font-size: 12px">autopilot/eng-616-…</td><td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #7C3AED"></span>Running</span></td><td style="padding: 12px 20px; color: #626262">6 min</td></tr>
+<tr style="border-bottom: 1px solid #F3F4F6; background: #FEF2F2"><td style="padding: 12px 20px"><div style="font-weight: 500">test.yml · TypeScript and Jest</div><div style="font-size: 12px; color: #626262">mobile · pull request</div></td><td style="padding: 12px 8px; font-family: ui-monospace, Menlo, monospace; font-size: 12px">autopilot/eng-310-sections</td><td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #EA4435"></span>Failed · fixed</span></td><td style="padding: 12px 20px; color: #626262">[DURATION]</td></tr>
+<tr style="border-bottom: 1px solid #F3F4F6"><td style="padding: 12px 20px"><div style="font-weight: 500">test.yml · TypeScript and Jest</div><div style="font-size: 12px; color: #626262">mobile · pull request</div></td><td style="padding: 12px 8px; font-family: ui-monospace, Menlo, monospace; font-size: 12px">autopilot/eng-310-sections</td><td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #10B981"></span>Passed</span></td><td style="padding: 12px 20px; color: #626262">[DURATION]</td></tr>
+<tr style="border-bottom: 1px solid #F3F4F6"><td style="padding: 12px 20px"><div style="font-weight: 500">Deploy to ECS</div><div style="font-size: 12px; color: #626262">backend · push to main</div></td><td style="padding: 12px 8px; font-family: ui-monospace, Menlo, monospace; font-size: 12px">main</td><td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #10B981"></span>Passed</span></td><td style="padding: 12px 20px; color: #626262">[DURATION]</td></tr>
+<tr><td style="padding: 12px 20px"><div style="font-weight: 500">ios-build.yml · OTA</div><div style="font-size: 12px; color: #626262">mobile · manual</div></td><td style="padding: 12px 8px; font-family: ui-monospace, Menlo, monospace; font-size: 12px">main</td><td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #10B981"></span>Passed</span></td><td style="padding: 12px 20px; color: #626262">[DURATION]</td></tr>
+</tbody>
+</table>
+</section>
+
+<section aria-labelledby="detail" style="flex: 1 1 380px; min-width: 0; background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; justify-content: space-between; align-items: center; gap: 10px"><h2 id="detail" style="margin: 0; font-size: 16px; font-weight: 600">Failed run</h2><span style="font-size: 13px; color: #626262">Attempt 1 of 2</span></div>
+<div style="font-size: 14px; line-height: 1.5">test.yml on <span style="font-family: ui-monospace, Menlo, monospace; font-size: 13px">autopilot/eng-310-sections</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px; font-size: 14px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 8px; height: 8px; border-radius: 999px; background: #10B981"></span>TypeScript check</div>
+<div style="display: flex; align-items: center; gap: 8px; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 999px; background: #EA4435"></span>Jest</div>
+</div>
+<pre style="margin: 0; background: #111827; color: #E5E7EB; border-radius: 10px; padding: 12px 14px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-x: auto">FAIL  __tests__/hooks/useDashboardSections.test.ts
+  ● returns sections in API order
+    Expected query key ["dashboard","sections"]
+    Received undefined</pre>
+<div style="display: flex; gap: 10px; background: #F5F3FF; border-radius: 10px; padding: 12px"><svg width="18" height="18" viewBox="0 0 24 24" style="flex: none; margin-top: 2px" aria-label="Claude"><path d="M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2z" fill="#7C3AED"></path></svg><div style="font-size: 14px; line-height: 1.5"><div style="font-weight: 600">Claude's diagnosis</div>The new hook wasn't registered in the query-key factory. Added the key; the re-run passed.</div></div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap"><button style="font: inherit; font-size: 14px; font-weight: 500; height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #0B0B0B; cursor: pointer">Re-run job</button><button style="font: inherit; font-size: 14px; font-weight: 500; height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #0B0B0B; cursor: pointer">Mark as flaky</button><a href="https://github.com" style="display: inline-flex; align-items: center; height: 36px; font-size: 14px; font-weight: 500">Open on GitHub</a></div>
+</section>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":820}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

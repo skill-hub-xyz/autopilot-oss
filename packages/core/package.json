@@ -1,0 +1,17 @@
+{
+  "name": "@autopilot/core",
+  "private": true,
+  "version": "0.0.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./web": "./src/web.ts",
+    "./screens": "./src/screens/index.ts",
+    "./security": "./src/security/index.ts",
+    "./security/node": "./src/security/node.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

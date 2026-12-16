@@ -1,0 +1,62 @@
+/* Feature detail's Security check: what each pull request's change brings in, read before the merge. */
+.sec-check {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.sec-check__pull {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.sec-check__pull + .sec-check__pull {
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--surface-muted);
+}
+
+.sec-check__repo {
+  font: var(--type-card-title);
+}
+
+.sec-check__line {
+  font: var(--type-control);
+}
+
+/* Nothing new: one quiet line. */
+.sec-check__line--quiet {
+  color: var(--text-secondary);
+}
+
+.sec-check__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sec-check__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+  min-width: 0;
+  font: var(--type-control);
+}
+
+.sec-check__title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A path breaks anywhere rather than lose its end. */
+.sec-check__place {
+  font: var(--type-caption);
+  font-family: var(--font-code);
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}

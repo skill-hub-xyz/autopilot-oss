@@ -1,0 +1,91 @@
+# Autopilot on one machine: `docker compose up -d`, with Docker Compose 2.30 or newer. See the
+# README, "Run it", and docs/install.md. Settings come from the file .env beside this one
+# (.env.example lists each, with its default).
+#
+# - web: the web app, published on AUTOPILOT_PORT, handing the API's paths to api.
+# - api: the API, its tick each minute, and the runner: each run is a fresh worker container
+#   it starts through the Docker socket, on this network, with the saves volume mounted.
+# - worker: only makes sure the worker image is here (pulled or built), and exits at once.
+#
+# The images are the release's, from GitHub's container registry, at the version below
+# (AUTOPILOT_VERSION in .env picks another). It is the Helm chart's appVersion too
+# (deploy/helm/autopilot/Chart.yaml): a release changes both, and a test checks they agree.
+# From a clone, `docker compose up -d --build` builds the three instead.
+#
+# Data: the volume autopilot-data holds Autopilot's files, its encrypted secrets and its key;
+# autopilot-saves holds the runs' saves. `docker compose down` keeps both; `down -v` deletes both.
+name: autopilot
+
+services:
+  web:
+    image: ghcr.io/skill-hub-xyz/autopilot-web:${AUTOPILOT_VERSION:-0.1.0}
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        AUTOPILOT_BUILD: ${AUTOPILOT_VERSION:-0.1.0}
+    ports:
+      - "${AUTOPILOT_PORT:-8080}:8080"
+    environment:
+      AUTOPILOT_API: http://api:8080
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  api:
+    image: ghcr.io/skill-hub-xyz/autopilot-api:${AUTOPILOT_VERSION:-0.1.0}
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        AUTOPILOT_BUILD: ${AUTOPILOT_VERSION:-0.1.0}
+    environment:
+      AUTOPILOT_RUNTIME: docker
+      AUTOPILOT_URL: ${AUTOPILOT_URL:-http://localhost:${AUTOPILOT_PORT:-8080}}
+      AUTOPILOT_CONTROL_URL: http://api:8080
+      AUTOPILOT_DATA_DIR: /data
+      AUTOPILOT_SECRET_KEY: ${AUTOPILOT_SECRET_KEY:-}
+      AUTOPILOT_WORKER_IMAGE: ghcr.io/skill-hub-xyz/autopilot-worker:${AUTOPILOT_VERSION:-0.1.0}
+      AUTOPILOT_DOCKER_NETWORK: autopilot
+      AUTOPILOT_SAVES_VOLUME: autopilot-saves
+      WEB_ADMIN_IDS: ${WEB_ADMIN_IDS:-}
+      LINEAR_TEAM_KEY: ${LINEAR_TEAM_KEY:-}
+    volumes:
+      - data:/data
+      # The runner: api starts and stops the workers' containers through it. Only api has it.
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    depends_on:
+      worker:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # `docker compose down` and `stop` first stop the runs still going, as Stop does in the web
+    # app: a worker left running would keep Compose from removing the network, and `down -v` from
+    # deleting the saves. Not when api is only recreated (an upgrade): runs go on then.
+    pre_stop:
+      - command: ["node", "/app/server.js", "stop-workers"]
+
+  worker:
+    image: ghcr.io/skill-hub-xyz/autopilot-worker:${AUTOPILOT_VERSION:-0.1.0}
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+      args:
+        IMAGES: docker.io/library
+        WORKER_DIST: source
+    entrypoint: ["true"]
+    network_mode: none
+    restart: "no"
+    # Mounted here so that Compose makes the volume, and `down -v` deletes it: each worker mounts it.
+    volumes:
+      - saves:/mnt/autopilot
+
+volumes:
+  data:
+    name: autopilot-data
+  saves:
+    name: autopilot-saves
+
+networks:
+  default:
+    name: autopilot

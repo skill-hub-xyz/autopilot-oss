@@ -1,0 +1,9 @@
+{
+  "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": [{ "serverUrl": "http://127.0.0.1:7841/*" }],
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "deny": ["WebFetch", "WebSearch"]
+  }
+}

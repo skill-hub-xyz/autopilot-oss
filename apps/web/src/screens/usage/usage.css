@@ -1,0 +1,674 @@
+/* Usage: tokens, cost and the plan's limit. Never red: it argues for capacity, it does not warn. */
+.use-page {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gutter);
+  min-width: 0;
+}
+
+.use {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gutter);
+  min-width: 0;
+}
+
+.use .ui-card > :not(.ui-card__head) + :not(.ui-card__head) {
+  margin-top: var(--space-lg);
+}
+
+.use-since p {
+  margin: 0;
+}
+
+.use-sub {
+  margin: 0 0 var(--space-sm);
+  font: var(--type-card-title);
+}
+
+.use-compare {
+  margin: 0;
+  font: var(--type-control);
+}
+
+.use-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin: var(--space-md) 0;
+}
+
+.use-notes p {
+  margin: 0;
+}
+
+.chart-part[data-kind="autopilot"],
+.chart-swatch[data-kind="autopilot"] {
+  fill: var(--primary);
+  background: var(--primary);
+}
+
+.chart-part[data-kind="outside"],
+.chart-swatch[data-kind="outside"] {
+  fill: var(--use-outside);
+  background: var(--use-outside);
+}
+
+.chart-part[data-kind="unclear"],
+.chart-swatch[data-kind="unclear"] {
+  fill: var(--use-unclear);
+  background: var(--use-unclear);
+}
+
+.chart-part[data-kind="left"],
+.chart-swatch[data-kind="left"] {
+  fill: var(--tint-strong);
+  background: var(--tint-strong);
+}
+
+.chart-part__text:is([data-kind="left"], [data-kind="unclear"]) {
+  fill: var(--text-primary);
+}
+
+.use-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-lg);
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-secondary);
+  font: var(--type-control);
+}
+
+.use-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.use-limit-line {
+  stroke: var(--text-secondary);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.use-trace {
+  stroke: var(--primary);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.use-trace[data-kind="outside"] {
+  stroke: var(--use-outside);
+  stroke-dasharray: 4 4;
+}
+
+.use-trace[data-kind="unclear"] {
+  stroke: var(--use-unclear);
+  stroke-dasharray: 4 4;
+}
+
+.use-trace[data-kind="pace"] {
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+}
+
+.use-trace[data-on] {
+  stroke-width: 3;
+}
+
+.use-dot {
+  fill: var(--primary);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.use-key {
+  display: inline-block;
+  flex: none;
+  width: var(--space-md);
+  height: 0;
+  border-top: calc(2 * var(--hairline)) solid var(--primary);
+}
+
+.use-key:is([data-kind="outside"], [data-kind="unclear"], [data-kind="pace"]) {
+  border-top-style: dashed;
+}
+
+.use-key[data-kind="outside"] {
+  border-top-color: var(--use-outside);
+}
+
+.use-key[data-kind="unclear"] {
+  border-top-color: var(--use-unclear);
+}
+
+.chart-split__mark {
+  stroke: var(--text-primary);
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+
+.chart-split svg {
+  overflow: visible;
+}
+
+.use-key[data-kind="limit"] {
+  width: 0;
+  height: var(--space-md);
+  border-top: 0;
+  border-left: calc(2 * var(--hairline)) dashed var(--text-primary);
+}
+
+.use-limit__trace > .caption {
+  margin: 0 0 var(--space-xs);
+}
+
+.use-past {
+  margin: var(--space-sm) 0 0;
+}
+
+.use-key[data-kind="pace"] {
+  border-top-color: var(--text-secondary);
+}
+
+.use-ranked {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: var(--type-control);
+}
+
+.use-ranked li {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr) 4rem;
+  align-items: center;
+  gap: var(--space-12);
+}
+
+.use-ranked strong {
+  font: var(--type-control-medium);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.use-ranked__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* By company and model. */
+.use-companies {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.use-company > .caption {
+  margin: 0 0 var(--space-sm);
+}
+
+.use-table-box {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.use-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--type-control);
+  font-variant-numeric: tabular-nums;
+}
+
+.use-table :is(th, td) {
+  padding: var(--space-sm) var(--space-12);
+  border-bottom: 1px solid var(--surface-muted);
+  text-align: end;
+  white-space: nowrap;
+}
+
+.use-table :is(th, td):first-child {
+  padding-left: 0;
+  text-align: start;
+}
+
+.use-table thead th {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.use-table tbody th {
+  font: var(--type-control-medium);
+}
+
+/* The plan's limit. */
+.use-limit {
+  display: grid;
+  grid-template-columns: minmax(14rem, 1fr) minmax(0, 2.4fr);
+  gap: var(--space-xl);
+  align-items: start;
+}
+
+.use-limit__meters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.use-limit__meters .caption {
+  margin: 0;
+}
+
+.use-limit__trace .use-compare {
+  margin-bottom: var(--space-sm);
+}
+
+/* What used it. */
+.use-cuts {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: var(--space-xl);
+  align-items: start;
+}
+
+.use-cuts > div > .caption {
+  margin: 0 0 var(--space-sm);
+}
+
+.use-cuts__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.use-tickets {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.use-tickets li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--space-md);
+  padding: var(--space-sm) 0;
+  border-bottom: 1px solid var(--surface-muted);
+  font: var(--type-control);
+}
+
+.use-tickets li:last-child {
+  border-bottom: 0;
+}
+
+/* A long title wraps once, then is cut: on a phone it still says what the ticket is. */
+.use-tickets__ticket {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--type-control);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.use-tickets__key {
+  font: var(--type-control-medium);
+}
+
+.use-tickets__title {
+  color: var(--text-primary);
+}
+
+.use-tickets__who {
+  grid-row: 2;
+}
+
+.use-tickets__amount {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  align-self: center;
+  font: var(--type-control-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Waits, worth and Codex. */
+.use-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--card-gutter);
+}
+
+.use-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gutter);
+  min-width: 0;
+}
+
+.use-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-md);
+  margin: 0;
+}
+
+.use-facts--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.use-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.use-facts dd {
+  margin: 0;
+  font: var(--type-count);
+}
+
+.use-empty {
+  margin: var(--space-sm) 0 0;
+  padding-left: var(--space-lg);
+  list-style: disc;
+  font: var(--type-control);
+}
+
+.use-empty li + li {
+  margin-top: var(--space-xs);
+}
+
+/* Each agent: a section with who it is and how it signs in, then its cards. */
+.use-agent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-gutter);
+  min-width: 0;
+}
+
+.use-agent + .use-agent {
+  margin-top: var(--space-lg);
+}
+
+.use-agent__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-md);
+}
+
+.use-agent__name {
+  margin: 0;
+  font: var(--type-section-title);
+}
+
+.use-agent__how {
+  margin: 0;
+  color: var(--text-secondary);
+  font: var(--type-control);
+}
+
+/* The plan now: one row per window the reading has, as /usage shows them. */
+.use-plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.use-plan p,
+.use-known {
+  margin: 0;
+}
+
+/* Lines said together at the top of a card: how its figures are known. */
+.use-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+/* Codex's charge: the other keys on the account, together, in one plain line. */
+.use-others {
+  margin: 0;
+  font: var(--type-control);
+}
+
+.use-windows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  margin: 0 0 var(--space-xs);
+  padding: 0;
+  list-style: none;
+}
+
+.use-window {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.use-window__head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  font: var(--type-control);
+}
+
+.use-window__name,
+.use-window__value {
+  font: var(--type-control-medium);
+}
+
+.use-window__value {
+  font-variant-numeric: tabular-nums;
+}
+
+.use-window__track {
+  display: block;
+  height: var(--space-sm);
+}
+
+.use-window__track svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.use-window__rail {
+  fill: var(--tint-strong);
+}
+
+.use-window__fill {
+  fill: var(--primary);
+}
+
+.use-fresh {
+  color: var(--tint-ink);
+  font: var(--type-control-medium);
+}
+
+/* Use: by run, by day, by month, one small switch over one table. */
+.use-switch {
+  display: inline-flex;
+  margin-bottom: var(--space-sm);
+  padding: var(--hairline);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+}
+
+.use-switch__one {
+  min-height: var(--control-height-compact);
+  padding: 0 var(--space-md);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font: var(--type-control-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.use-switch__one[aria-checked="true"] {
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+}
+
+/* A long title wraps once, then is cut. */
+.use-run {
+  display: -webkit-box;
+  max-width: 36rem;
+  overflow: hidden;
+  font: var(--type-control);
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.use-run--task {
+  color: var(--text-secondary);
+}
+
+.use-run__title {
+  color: var(--text-primary);
+}
+
+.use-table tbody th .caption {
+  font: var(--type-caption);
+}
+
+/* A narrower page: the pairs stack. */
+@container (width < 70rem) {
+  .use-pair,
+  .use-limit,
+  .use-cuts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* On a phone each model is one stack: its name, then each figure under its own words. */
+@container (width < 40rem) {
+  .use-ranked li {
+    grid-template-columns: minmax(0, 1fr) 3rem;
+    gap: var(--space-xs) var(--space-12);
+  }
+
+  .use-ranked__name {
+    grid-column: 1 / -1;
+  }
+
+  .use-table thead {
+    display: none;
+  }
+
+  .use-table tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-xs) var(--space-md);
+    padding: var(--space-12) 0;
+    border-bottom: 1px solid var(--surface-muted);
+  }
+
+  .use-table :is(th, td) {
+    padding: 0;
+    border: 0;
+    text-align: start;
+    white-space: normal;
+  }
+
+  .use-table tbody th {
+    grid-column: 1 / -1;
+  }
+
+  .use-table .use-table__when {
+    grid-column: 1 / -1;
+  }
+
+  .use-switch__one {
+    padding: 0 var(--space-12);
+  }
+
+  .use-table td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--text-secondary);
+    font: var(--type-caption);
+  }
+}
+
+/* Each person on Everyone's charts by person, in colours the pages use already; what is nobody's in grey. */
+.chart-part[data-kind="p0"],
+.chart-swatch[data-kind="p0"] {
+  fill: var(--primary);
+  background: var(--primary);
+}
+
+.chart-part[data-kind="p1"],
+.chart-swatch[data-kind="p1"] {
+  fill: var(--use-outside);
+  background: var(--use-outside);
+}
+
+.chart-part[data-kind="p2"],
+.chart-swatch[data-kind="p2"] {
+  fill: var(--ball-codex);
+  background: var(--ball-codex);
+}
+
+.chart-part[data-kind="p3"],
+.chart-swatch[data-kind="p3"] {
+  fill: var(--ball-checks);
+  background: var(--ball-checks);
+}
+
+.chart-part[data-kind="p4"],
+.chart-swatch[data-kind="p4"] {
+  fill: var(--ball-person);
+  background: var(--ball-person);
+}
+
+.chart-part[data-kind="p5"],
+.chart-swatch[data-kind="p5"] {
+  fill: var(--ball-waiting);
+  background: var(--ball-waiting);
+}
+
+.chart-part[data-kind="nobody"],
+.chart-swatch[data-kind="nobody"] {
+  fill: var(--use-unclear);
+  background: var(--use-unclear);
+}
+
+.use-people__charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: var(--space-lg);
+}
+
+.use-people__key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-lg);
+  margin: 0 0 var(--space-sm);
+  padding: 0;
+  list-style: none;
+  color: var(--text-secondary);
+  font: var(--type-control);
+}
+
+.use-people__key li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}

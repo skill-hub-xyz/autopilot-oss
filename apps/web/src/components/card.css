@@ -1,0 +1,36 @@
+.ui-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+  padding: var(--space-md) var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+}
+
+.ui-card[data-tone="tint"] {
+  border-color: var(--tint);
+  border-radius: var(--radius-card);
+  background: var(--tint);
+}
+
+.ui-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.ui-card__title {
+  font: var(--type-section-title);
+}
+
+.ui-card__end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  color: var(--text-secondary);
+}

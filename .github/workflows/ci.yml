@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The deploy job tests and builds with the control function's address and the bucket's set.
+  # Made-up ones here, so that what passes on a pull request is what runs on the way to production.
+  VITE_API_BASE: https://api.example.com
+  VITE_SCREENSHOTS_ORIGIN: https://autopilot-bucket.s3.us-east-1.amazonaws.com
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-and-test

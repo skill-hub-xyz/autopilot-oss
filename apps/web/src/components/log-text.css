@@ -1,0 +1,246 @@
+/*
+ * A log's colours, on the dark ground a log is shown on (--code-ground). LogText.tsx gives each
+ * piece of a line these classes: 0 to 15 are the 16 colours a log names, in its own order.
+ */
+
+.log-fg-0 {
+  color: var(--log-black);
+}
+
+.log-fg-1 {
+  color: var(--log-red);
+}
+
+.log-fg-2 {
+  color: var(--log-green);
+}
+
+.log-fg-3 {
+  color: var(--log-yellow);
+}
+
+.log-fg-4 {
+  color: var(--log-blue);
+}
+
+.log-fg-5 {
+  color: var(--log-magenta);
+}
+
+.log-fg-6 {
+  color: var(--log-cyan);
+}
+
+.log-fg-7 {
+  color: var(--log-white);
+}
+
+.log-fg-8 {
+  color: var(--log-bright-black);
+}
+
+.log-fg-9 {
+  color: var(--log-bright-red);
+}
+
+.log-fg-10 {
+  color: var(--log-bright-green);
+}
+
+.log-fg-11 {
+  color: var(--log-bright-yellow);
+}
+
+.log-fg-12 {
+  color: var(--log-bright-blue);
+}
+
+.log-fg-13 {
+  color: var(--log-bright-magenta);
+}
+
+.log-fg-14 {
+  color: var(--log-bright-cyan);
+}
+
+.log-fg-15 {
+  color: var(--log-bright-white);
+}
+
+/* Dark words on a ground in its full colour, as a badge such as FAIL. */
+.log-fg-ground {
+  color: var(--code-ground);
+}
+
+/* A ground under the log's own light words: soft, so that they read on it. */
+
+.log-bg-0 {
+  background: color-mix(in srgb, var(--log-black) 35%, var(--code-ground));
+}
+
+.log-bg-1 {
+  background: color-mix(in srgb, var(--log-red) 35%, var(--code-ground));
+}
+
+.log-bg-2 {
+  background: color-mix(in srgb, var(--log-green) 35%, var(--code-ground));
+}
+
+.log-bg-3 {
+  background: color-mix(in srgb, var(--log-yellow) 35%, var(--code-ground));
+}
+
+.log-bg-4 {
+  background: color-mix(in srgb, var(--log-blue) 35%, var(--code-ground));
+}
+
+.log-bg-5 {
+  background: color-mix(in srgb, var(--log-magenta) 35%, var(--code-ground));
+}
+
+.log-bg-6 {
+  background: color-mix(in srgb, var(--log-cyan) 35%, var(--code-ground));
+}
+
+.log-bg-7 {
+  background: color-mix(in srgb, var(--log-white) 35%, var(--code-ground));
+}
+
+.log-bg-8 {
+  background: color-mix(in srgb, var(--log-bright-black) 35%, var(--code-ground));
+}
+
+.log-bg-9 {
+  background: color-mix(in srgb, var(--log-bright-red) 35%, var(--code-ground));
+}
+
+.log-bg-10 {
+  background: color-mix(in srgb, var(--log-bright-green) 35%, var(--code-ground));
+}
+
+.log-bg-11 {
+  background: color-mix(in srgb, var(--log-bright-yellow) 35%, var(--code-ground));
+}
+
+.log-bg-12 {
+  background: color-mix(in srgb, var(--log-bright-blue) 35%, var(--code-ground));
+}
+
+.log-bg-13 {
+  background: color-mix(in srgb, var(--log-bright-magenta) 35%, var(--code-ground));
+}
+
+.log-bg-14 {
+  background: color-mix(in srgb, var(--log-bright-cyan) 35%, var(--code-ground));
+}
+
+.log-bg-15 {
+  background: color-mix(in srgb, var(--log-bright-white) 35%, var(--code-ground));
+}
+
+/* A ground under dark words: the colour itself. */
+
+.log-badge-0 {
+  background: var(--log-black);
+}
+
+.log-badge-1 {
+  background: var(--log-red);
+}
+
+.log-badge-2 {
+  background: var(--log-green);
+}
+
+.log-badge-3 {
+  background: var(--log-yellow);
+}
+
+.log-badge-4 {
+  background: var(--log-blue);
+}
+
+.log-badge-5 {
+  background: var(--log-magenta);
+}
+
+.log-badge-6 {
+  background: var(--log-cyan);
+}
+
+.log-badge-7 {
+  background: var(--log-white);
+}
+
+.log-badge-8 {
+  background: var(--log-bright-black);
+}
+
+.log-badge-9 {
+  background: var(--log-bright-red);
+}
+
+.log-badge-10 {
+  background: var(--log-bright-green);
+}
+
+.log-badge-11 {
+  background: var(--log-bright-yellow);
+}
+
+.log-badge-12 {
+  background: var(--log-bright-blue);
+}
+
+.log-badge-13 {
+  background: var(--log-bright-magenta);
+}
+
+.log-badge-14 {
+  background: var(--log-bright-cyan);
+}
+
+.log-badge-15 {
+  background: var(--log-bright-white);
+}
+
+/* Inverse with no colours of its own: the words' colour for the ground. */
+.log-bg-ink {
+  background: var(--code-ink);
+}
+
+.log-bold {
+  font-weight: var(--weight-semibold);
+}
+
+.log-dim {
+  opacity: 0.7;
+}
+
+.log-italic {
+  font-style: italic;
+}
+
+.log-underline {
+  text-decoration: underline;
+}
+
+.log-strike {
+  text-decoration: line-through;
+}
+
+.log-underline.log-strike {
+  text-decoration: underline line-through;
+}
+
+/* A search's hits, and brighter, the one it is on. */
+.log-hit {
+  border-radius: var(--hairline);
+  background: color-mix(in srgb, var(--log-yellow) 40%, var(--code-ground));
+  color: inherit;
+}
+
+.log-hit[data-current] {
+  background: var(--log-yellow);
+  color: var(--code-ground);
+}

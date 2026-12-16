@@ -1,0 +1,41 @@
+Autopilot is installed in the namespace {{ .Release.Namespace }}.
+{{- $fullname := include "autopilot.fullname" . }}
+{{- /* The port-forward's own port: the one in the address, when it is a localhost address. */}}
+{{- $local := "8080" }}
+{{- $host := (urlParse (include "autopilot.url" .)).host }}
+{{- if hasPrefix "localhost:" $host }}{{ $local = trimPrefix "localhost:" $host }}{{ end }}
+
+1. Wait for it to be ready:
+
+     kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}-api deployment/{{ $fullname }}-web
+
+2. Open it at {{ include "autopilot.url" . }}
+{{- if .Values.ingress.enabled }}
+   (the ingress, at {{ .Values.ingress.host }}).
+{{- else }}
+   after forwarding the web app's port to this machine:
+
+     kubectl -n {{ .Release.Namespace }} port-forward service/{{ $fullname }}-web {{ $local }}:{{ .Values.web.service.port }}
+{{- end }}
+
+3. The first time, it opens on the setup page, which asks for a one-time setup code. The API
+   prints it in its log, as "Open .../setup and enter <code>":
+
+     kubectl -n {{ .Release.Namespace }} logs deployment/{{ $fullname }}-api | grep setup
+
+   Setup connects GitHub, then Linear, Claude and Codex. Once set up, Runners, Test the runner
+   starts one worker Job, which checks that it reaches Autopilot, its saves and its files, and ends.
+{{- if not .Values.saves.enabled }}
+
+   Saves are off (values.yaml, saves): a run whose worker is lost starts its work again. Turn them
+   on with a ReadWriteMany storage class.
+{{- end }}
+
+To remove it: helm -n {{ .Release.Namespace }} uninstall {{ .Release.Name }}
+{{- if .Values.persistence.keep }}
+   The data's volume claim ({{ include "autopilot.dataClaim" . }}) and the key it is encrypted with
+   ({{ include "autopilot.keySecret" . }}) are kept, so that installing again under the same name
+   finds everything as it was. To delete them too:
+
+     kubectl -n {{ .Release.Namespace }} delete pvc/{{ include "autopilot.dataClaim" . }}{{ if not .Values.secretKey.existingSecret }} secret/{{ include "autopilot.keySecret" . }}{{ end }}
+{{- end }}

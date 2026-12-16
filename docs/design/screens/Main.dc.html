@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Autopilot Home</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Work+Sans:wght@500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F9FAFB}
+a{color:#6D28D9;text-decoration:none}a:hover{color:#2A0075}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #0B0B0B; background: #F9FAFB; display: flex; flex-wrap: wrap; min-height: 900px">
+
+<nav aria-label="Main" style="flex: 1 1 232px; box-sizing: border-box; background: #FFFFFF; border-right: 1px solid #E5E7EB; padding: 20px 14px; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 4px 10px 20px">
+<svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="2" width="16" height="16" rx="6" fill="none" stroke="#C0AAE6" stroke-width="2"></rect><rect x="10" y="10" width="16" height="16" rx="6" fill="none" stroke="#7C3AED" stroke-width="2"></rect></svg>
+<span style="font-family: 'Work Sans', Inter, sans-serif; font-size: 19px; font-weight: 600">Autopilot</span>
+</div>
+<a href="NewTask.dc.html" style="display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px; margin: 0 0 12px; border-radius: 10px; background: #7C3AED; color: #FFFFFF; font-weight: 600; font-size: 15px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>New task</a>
+<a href="Main.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; background: #EDE9FE; color: #2A0075; font-weight: 600; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z"></path></svg>Home</a>
+<a href="Development.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="6" cy="6" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4"></path></svg>Development<span style="margin-left: auto; font-size: 12px; font-weight: 600; background: #EDE9FE; color: #4C1D95; border-radius: 999px; padding: 1px 8px">2</span></a>
+<a href="Runners.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="m7 9 3 3-3 3M13 15h4"></path></svg>Runners</a>
+<a href="Releases.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 3 3 7.5v9L12 21l9-4.5v-9z"></path><path d="M3 7.5 12 12l9-4.5M12 12v9"></path></svg>Releases</a>
+<a href="Environments.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path></svg>Environments</a>
+<a href="Settings.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"></path><circle cx="16" cy="6" r="2"></circle><circle cx="10" cy="12" r="2"></circle><circle cx="18" cy="18" r="2"></circle></svg>Settings<span style="margin-left: auto; width: 8px; height: 8px; border-radius: 999px; background: #D97706" aria-label="Needs attention"></span></a>
+<div style="margin-top: auto; padding: 16px 12px 4px; border-top: 1px solid #E5E7EB; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; justify-content: space-between; font-size: 13px"><span style="color: #626262">Agent runs</span><span style="font-weight: 600">1 of 2</span></div>
+<div style="height: 6px; border-radius: 999px; background: #EDE9FE"><div style="width: 50%; height: 6px; border-radius: 999px; background: #7C3AED"></div></div>
+<div style="font-size: 12px; color: #626262">Claude subscription · within limits</div>
+</div>
+<a href="https://skill-hub.xyz/?utm_source=autopilot&amp;utm_medium=app" target="_blank" rel="noopener noreferrer" style="display: flex; align-items: center; gap: 6px; padding: 12px 12px 0; color: #626262; font-size: 12px; line-height: 16px"><svg width="16" height="16" viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="2" width="16" height="16" rx="6" fill="none" stroke="#C0AAE6" stroke-width="2"></rect><rect x="10" y="10" width="16" height="16" rx="6" fill="none" stroke="#7C3AED" stroke-width="2"></rect></svg>Developed by SkillHub</a>
+</nav>
+
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 12px 32px; background: #FFFFFF; border-bottom: 1px solid #E5E7EB">
+<label style="flex: 0 1 380px; display: flex; align-items: center; gap: 8px; border: 1px solid #E5E7EB; border-radius: 8px; padding: 0 12px; height: 38px; color: #626262"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Search</span><input type="search" placeholder="Search tickets, PRs, shas" style="border: 0; outline: none; font: inherit; font-size: 14px; flex: 1; min-width: 0; background: transparent"></label>
+<div style="display: flex; align-items: center; gap: 16px">
+<a href="#needs-you" style="display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; background: #EDE9FE; color: #2A0075; font-size: 14px; font-weight: 600"><span style="width: 8px; height: 8px; border-radius: 999px; background: #7C3AED"></span>Needs you 3</a>
+<div style="display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500"><span style="width: 32px; height: 32px; border-radius: 999px; background: #DECFF6; color: #2A0075; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600">OC</span>octo-cat</div>
+</div>
+</header>
+
+<main style="padding: 28px 32px 48px; display: flex; flex-direction: column; gap: 24px; max-width: 1240px; width: 100%; box-sizing: border-box; margin: 0 auto">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap">
+<h1 style="margin: 0; font-family: 'Work Sans', Inter, sans-serif; font-size: 28px; font-weight: 600">Home</h1>
+<div style="display: flex; align-items: center; gap: 16px; font-size: 14px; flex-wrap: wrap">
+<span style="display: inline-flex; align-items: center; gap: 8px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #10B981"></span>Autopilot running</span>
+<span style="color: #626262">Data 20 s old</span>
+<button style="font: inherit; font-size: 14px; font-weight: 500; height: 36px; padding: 0 16px; border-radius: 8px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #0B0B0B; cursor: pointer">Pause</button>
+</div>
+</div>
+
+<section id="needs-you" aria-labelledby="ny" style="background: #F5F3FF; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+<h2 id="ny" style="margin: 0; font-size: 16px; font-weight: 600">Needs you <span style="color: #626262; font-weight: 500">· 3</span></h2>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px">
+<article style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 13px; color: #626262">ENG-310 · 2 pull requests</div>
+<div style="font-size: 15px; font-weight: 600; line-height: 1.35">Dashboard: load sections from API</div>
+<div style="font-size: 13px; color: #4B4B4B">Checks passed · Codex approved both</div>
+<a href="Feature.dc.html" style="align-self: flex-start; margin-top: auto; display: inline-flex; align-items: center; height: 36px; padding: 0 16px; border-radius: 8px; background: #7C3AED; color: #FFFFFF; font-size: 14px; font-weight: 600">Review and merge</a>
+</article>
+<article style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 13px; color: #626262">ENG-614 · 2 questions from Claude</div>
+<div style="font-size: 15px; font-weight: 600; line-height: 1.35">Gate Swagger docs in production</div>
+<div style="font-size: 13px; color: #4B4B4B">Which environments keep docs open?</div>
+<a href="Feature.dc.html" style="align-self: flex-start; margin-top: auto; display: inline-flex; align-items: center; height: 36px; padding: 0 16px; border-radius: 8px; background: #7C3AED; color: #FFFFFF; font-size: 14px; font-weight: 600">Answer</a>
+</article>
+<article style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 13px; color: #626262">Agent tools · setup</div>
+<div style="font-size: 15px; font-weight: 600; line-height: 1.35">Connect Figma so UI tickets can start</div>
+<div style="font-size: 13px; color: #4B4B4B">3 UI tickets are waiting on designs</div>
+<a href="Settings.dc.html" style="align-self: flex-start; margin-top: auto; display: inline-flex; align-items: center; height: 36px; padding: 0 16px; border-radius: 8px; border: 1px solid #C0AAE6; background: #FFFFFF; color: #2A0075; font-size: 14px; font-weight: 600">Connect Figma</a>
+</article>
+</div>
+</section>
+
+<section aria-labelledby="flight" style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap">
+<h2 id="flight" style="margin: 0; font-size: 16px; font-weight: 600">In flight</h2>
+<a href="Run.dc.html" style="font-size: 14px; font-weight: 500">Watch live</a>
+</div>
+<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+<svg width="18" height="18" viewBox="0 0 24 24" aria-label="Agent"><path d="M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2z" fill="#7C3AED"></path></svg>
+<span style="font-size: 15px; font-weight: 600">ENG-616 · Merge notificationService and notificationsService</span>
+<span style="font-size: 12px; font-weight: 500; padding: 2px 10px; border-radius: 999px; background: #F3F4F6; color: #374151">mobile</span>
+<span style="font-size: 13px; color: #626262">6 min</span>
+<button style="margin-left: auto; font: inherit; font-size: 14px; font-weight: 500; height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #0B0B0B; cursor: pointer">Stop</button>
+</div>
+<ol aria-label="Run phases" style="list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; font-size: 12px">
+<li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 6px; border-radius: 999px; background: #10B981"></span><span style="color: #4B4B4B">Intake</span></li>
+<li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 6px; border-radius: 999px; background: #10B981"></span><span style="color: #4B4B4B">Clarify</span></li>
+<li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 6px; border-radius: 999px; background: #10B981"></span><span style="color: #4B4B4B">Plan review</span></li>
+<li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 6px; border-radius: 999px; background: #7C3AED"></span><span style="color: #2A0075; font-weight: 600">Implement</span></li>
+<li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 6px; border-radius: 999px; background: #E5E7EB"></span><span style="color: #626262">CI checks</span></li>
+<li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 6px; border-radius: 999px; background: #E5E7EB"></span><span style="color: #626262">Code review</span></li>
+<li style="display: flex; flex-direction: column; gap: 6px"><span style="height: 6px; border-radius: 999px; background: #E5E7EB"></span><span style="color: #626262">Merge</span></li>
+</ol>
+<div style="display: flex; align-items: center; gap: 10px; background: #111827; color: #E5E7EB; border-radius: 10px; padding: 10px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; overflow-x: auto"><span style="color: #C0AAE6">now</span><span style="white-space: nowrap">npx tsc --project tsconfig.check.json --noEmit</span><span style="margin-left: auto; color: #9CA3AF; font-family: Inter, sans-serif; white-space: nowrap">14 files changed</span></div>
+</section>
+
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px">
+<div style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px"><div style="font-size: 13px; color: #626262">Open tickets</div><div style="font-size: 28px; font-weight: 600; margin-top: 4px">9</div></div>
+<div style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px"><div style="font-size: 13px; color: #626262">Ready for Autopilot</div><div style="font-size: 28px; font-weight: 600; margin-top: 4px">3</div></div>
+<div style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px"><div style="font-size: 13px; color: #626262">Open PRs</div><div style="font-size: 28px; font-weight: 600; margin-top: 4px">4</div></div>
+<div style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 12px; padding: 16px"><div style="font-size: 13px; color: #626262">Shipped this week</div><div style="font-size: 28px; font-weight: 600; margin-top: 4px">2</div></div>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start">
+<section aria-labelledby="backlog" style="flex: 999 1 560px; min-width: 0; background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; overflow: hidden">
+<div style="display: flex; align-items: baseline; gap: 10px; padding: 18px 20px 14px; flex-wrap: wrap">
+<h2 id="backlog" style="margin: 0; font-size: 16px; font-weight: 600">Backlog</h2>
+<span style="font-size: 13px; color: #626262">Scored for Autopilot · every ticket says why</span>
+</div>
+<div style="overflow-x: auto">
+<table style="width: 100%; border-collapse: collapse; font-size: 14px; min-width: 640px">
+<thead><tr style="text-align: left; color: #626262; font-size: 12px; font-weight: 600; border-top: 1px solid #E5E7EB; border-bottom: 1px solid #E5E7EB">
+<th scope="col" style="padding: 10px 20px; font-weight: 600">Ticket</th><th scope="col" style="padding: 10px 8px; font-weight: 600">Repo</th><th scope="col" style="padding: 10px 8px; font-weight: 600">Readiness</th><th scope="col" style="padding: 10px 8px; font-weight: 600">Why</th><th scope="col" style="padding: 10px 20px"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Action</span></th>
+</tr></thead>
+<tbody>
+<tr style="border-bottom: 1px solid #F3F4F6">
+<td style="padding: 12px 20px"><div style="color: #6D28D9; font-size: 13px; font-weight: 500">ENG-617</div><div style="font-weight: 500">Add PR checks to backend</div></td>
+<td style="padding: 12px 8px; color: #4B4B4B">backend</td>
+<td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #7C3AED"></span>Ready</span></td>
+<td style="padding: 12px 8px; color: #4B4B4B">CI config only; clear acceptance criteria</td>
+<td style="padding: 12px 20px; text-align: right"><a href="Run.dc.html" style="display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; height: 32px; padding: 0 14px; border-radius: 8px; background: #7C3AED; color: #FFFFFF">Send</a></td>
+</tr>
+<tr style="border-bottom: 1px solid #F3F4F6">
+<td style="padding: 12px 20px"><div style="color: #6D28D9; font-size: 13px; font-weight: 500">ENG-618</div><div style="font-weight: 500">Add PR checks to web</div></td>
+<td style="padding: 12px 8px; color: #4B4B4B">web</td>
+<td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #7C3AED"></span>Ready</span></td>
+<td style="padding: 12px 8px; color: #4B4B4B">CI config only; one repo</td>
+<td style="padding: 12px 20px; text-align: right"><a href="Run.dc.html" style="display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; height: 32px; padding: 0 14px; border-radius: 8px; background: #7C3AED; color: #FFFFFF">Send</a></td>
+</tr>
+<tr style="border-bottom: 1px solid #F3F4F6">
+<td style="padding: 12px 20px"><div style="color: #6D28D9; font-size: 13px; font-weight: 500">ENG-612</div><div style="font-weight: 500">Normalize pagination behind one helper</div></td>
+<td style="padding: 12px 8px; color: #4B4B4B">mobile</td>
+<td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #7C3AED"></span>Ready</span></td>
+<td style="padding: 12px 8px; color: #4B4B4B">Refactor with existing tests</td>
+<td style="padding: 12px 20px; text-align: right"><a href="Run.dc.html" style="display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; height: 32px; padding: 0 14px; border-radius: 8px; background: #7C3AED; color: #FFFFFF">Send</a></td>
+</tr>
+<tr style="border-bottom: 1px solid #F3F4F6">
+<td style="padding: 12px 20px"><div style="color: #6D28D9; font-size: 13px; font-weight: 500">ENG-613</div><div style="font-weight: 500">Customer dispute entry on the billing line</div></td>
+<td style="padding: 12px 8px; color: #4B4B4B">mobile, web</td>
+<td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #D97706"></span>Needs input</span></td>
+<td style="padding: 12px 8px; color: #4B4B4B">Figma links, but Figma is not connected</td>
+<td style="padding: 12px 20px; text-align: right"><a href="NewTask.dc.html" style="display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #0B0B0B">Fix</a></td>
+</tr>
+<tr style="border-bottom: 1px solid #F3F4F6">
+<td style="padding: 12px 20px"><div style="color: #6D28D9; font-size: 13px; font-weight: 500">ENG-615</div><div style="font-weight: 500">Revenue chart by month</div></td>
+<td style="padding: 12px 8px; color: #4B4B4B">unclear</td>
+<td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #D97706"></span>Needs input</span></td>
+<td style="padding: 12px 8px; color: #4B4B4B">No repo prefix; no acceptance criteria</td>
+<td style="padding: 12px 20px; text-align: right"><a href="NewTask.dc.html" style="display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #0B0B0B">Fix</a></td>
+</tr>
+<tr>
+<td style="padding: 12px 20px"><div style="color: #6D28D9; font-size: 13px; font-weight: 500">ENG-609</div><div style="font-weight: 500">Upgrade the video SDK for screen share</div></td>
+<td style="padding: 12px 8px; color: #4B4B4B">mobile</td>
+<td style="padding: 12px 8px"><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #9CA3AF"></span>Not suitable</span></td>
+<td style="padding: 12px 8px; color: #4B4B4B">Native module change; needs a device</td>
+<td style="padding: 12px 20px"></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<aside style="flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<section aria-labelledby="ready" style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px">
+<h2 id="ready" style="margin: 0; font-size: 16px; font-weight: 600">Repo readiness</h2>
+<div style="display: flex; flex-direction: column; gap: 2px"><div style="display: flex; justify-content: space-between; font-size: 14px; font-weight: 500"><span>backend</span><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 8px; height: 8px; border-radius: 999px; background: #D97706"></span>2 gaps</span></div><div style="font-size: 13px; color: #626262">No PR checks · merge deploys to production</div></div>
+<div style="display: flex; flex-direction: column; gap: 2px"><div style="display: flex; justify-content: space-between; font-size: 14px; font-weight: 500"><span>mobile</span><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 8px; height: 8px; border-radius: 999px; background: #10B981"></span>Ready</span></div><div style="font-size: 13px; color: #626262">TypeScript and Jest run on every PR</div></div>
+<div style="display: flex; flex-direction: column; gap: 2px"><div style="display: flex; justify-content: space-between; font-size: 14px; font-weight: 500"><span>web</span><span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 8px; height: 8px; border-radius: 999px; background: #D97706"></span>2 gaps</span></div><div style="font-size: 13px; color: #626262">No PR checks · merge deploys in about 4 min</div></div>
+</section>
+<section aria-labelledby="envs" style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><h2 id="envs" style="margin: 0; font-size: 16px; font-weight: 600">Production</h2><a href="Environments.dc.html" style="font-size: 13px; font-weight: 500">Details</a></div>
+<div style="display: flex; justify-content: space-between; font-size: 14px"><span>api.example.com</span><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #10B981"></span>Healthy</span></div>
+<div style="display: flex; justify-content: space-between; font-size: 14px"><span>example.com</span><span style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #10B981"></span>Healthy</span></div>
+<div style="display: flex; justify-content: space-between; font-size: 14px"><span>iOS · TestFlight</span><span style="color: #626262">Build [NUMBER]</span></div>
+</section>
+<section aria-labelledby="act" style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px">
+<h2 id="act" style="margin: 0; font-size: 16px; font-weight: 600">Activity</h2>
+<div style="display: flex; gap: 10px; font-size: 14px"><svg width="16" height="16" viewBox="0 0 24 24" style="flex: none; margin-top: 2px" aria-label="Agent"><path d="M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2z" fill="#7C3AED"></path></svg><div><div>Codex approved ENG-310 frontend PR</div><div style="font-size: 12px; color: #626262">12 min ago</div></div></div>
+<div style="display: flex; gap: 10px; font-size: 14px"><svg width="16" height="16" viewBox="0 0 24 24" style="flex: none; margin-top: 2px" aria-label="Agent"><path d="M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2z" fill="#7C3AED"></path></svg><div><div>Claude opened ENG-310 backend PR</div><div style="font-size: 12px; color: #626262">40 min ago</div></div></div>
+<div style="display: flex; gap: 10px; font-size: 14px"><span style="flex: none; width: 16px; height: 16px; border-radius: 999px; background: #DECFF6; color: #2A0075; font-size: 9px; font-weight: 700; display: flex; align-items: center; justify-content: center; margin-top: 2px">OC</span><div><div>You merged ENG-611; live in production</div><div style="font-size: 12px; color: #626262">1 d ago</div></div></div>
+</section>
+</aside>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1420}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

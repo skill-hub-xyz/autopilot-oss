@@ -1,0 +1,43 @@
+{{- /*
+The API's own account, and only what its runner needs: each run is a Job it makes, reads, lists
+and deletes in this namespace, and it reads the Job's pod and its log. Nothing else, and nothing
+outside the namespace. Worker pods get no token at all.
+*/ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "autopilot.fullname" . }}
+  labels:
+    {{- include "autopilot.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "autopilot.fullname" . }}-runner
+  labels:
+    {{- include "autopilot.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "autopilot.fullname" . }}-runner
+  labels:
+    {{- include "autopilot.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "autopilot.fullname" . }}-runner
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "autopilot.fullname" . }}
+    namespace: {{ .Release.Namespace }}

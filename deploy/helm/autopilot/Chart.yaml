@@ -1,0 +1,18 @@
+apiVersion: v2
+name: autopilot
+description: Autopilot in your own namespace. The web app, the API, and each run as a Job of its own, with no AWS.
+type: application
+version: 0.1.0
+# The tag of the three images (ghcr.io/skill-hub-xyz/autopilot-web, -api and -worker) unless
+# values.yaml names another. A release changes version and appVersion together, to the version
+# docker-compose.yml runs by default: .github/workflows/release.yml refuses a release where the
+# three differ, and publishes this chart as oci://ghcr.io/<owner>/charts/autopilot.
+appVersion: "0.1.0"
+home: https://github.com/skill-hub-xyz/autopilot-oss
+sources:
+  - https://github.com/skill-hub-xyz/autopilot-oss
+keywords:
+  - autopilot
+  - linear
+  - claude-code
+  - codex

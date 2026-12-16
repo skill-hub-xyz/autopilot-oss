@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <meta name="robots" content="noindex" />
+    <!-- Sign-in begins with a form to the API, and the API takes it only from this page. It
+         knows the page by the origin a browser sends with a form. Under "no-referrer" a
+         browser sends none, so the page says for itself what it lets others know: its origin,
+         and never an address. -->
+    <meta name="referrer" content="strict-origin" />
+    <title>Autopilot</title>
+    <!-- SkillHub's own icon: the file its web app serves, copied as it is. -->
+    <link rel="icon" href="/favicon.ico" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>Autopilot needs JavaScript to run.</noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

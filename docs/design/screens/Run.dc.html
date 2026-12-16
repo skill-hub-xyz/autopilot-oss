@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Live run · ENG-616</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Work+Sans:wght@500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F9FAFB}
+a{color:#6D28D9;text-decoration:none}a:hover{color:#2A0075}
+@keyframes ap-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.ap-pulse{animation:ap-pulse 1.4s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.ap-pulse{animation:none}}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #0B0B0B; background: #F9FAFB; display: flex; flex-wrap: wrap; min-height: 900px">
+
+<nav aria-label="Main" style="flex: 1 1 232px; box-sizing: border-box; background: #FFFFFF; border-right: 1px solid #E5E7EB; padding: 20px 14px; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 4px 10px 20px">
+<svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="2" width="16" height="16" rx="6" fill="none" stroke="#C0AAE6" stroke-width="2"></rect><rect x="10" y="10" width="16" height="16" rx="6" fill="none" stroke="#7C3AED" stroke-width="2"></rect></svg>
+<span style="font-family: 'Work Sans', Inter, sans-serif; font-size: 19px; font-weight: 600">Autopilot</span>
+</div>
+<a href="NewTask.dc.html" style="display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px; margin: 0 0 12px; border-radius: 10px; background: #7C3AED; color: #FFFFFF; font-weight: 600; font-size: 15px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>New task</a>
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z"></path></svg>Home</a>
+<a href="Development.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; background: #EDE9FE; color: #2A0075; font-weight: 600; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="6" cy="6" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4"></path></svg>Development</a>
+<a href="Runners.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="m7 9 3 3-3 3M13 15h4"></path></svg>Runners</a>
+<a href="Releases.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 3 3 7.5v9L12 21l9-4.5v-9z"></path><path d="M3 7.5 12 12l9-4.5M12 12v9"></path></svg>Releases</a>
+<a href="Environments.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path></svg>Environments</a>
+<a href="Settings.dc.html" style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; color: #4B4B4B; font-weight: 500; font-size: 15px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"></path><circle cx="16" cy="6" r="2"></circle><circle cx="10" cy="12" r="2"></circle><circle cx="18" cy="18" r="2"></circle></svg>Settings</a>
+<a href="https://skill-hub.xyz/?utm_source=autopilot&amp;utm_medium=app" target="_blank" rel="noopener noreferrer" style="margin-top: auto; display: flex; align-items: center; gap: 6px; padding: 12px 12px 0; color: #626262; font-size: 12px; line-height: 16px"><svg width="16" height="16" viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="2" width="16" height="16" rx="6" fill="none" stroke="#C0AAE6" stroke-width="2"></rect><rect x="10" y="10" width="16" height="16" rx="6" fill="none" stroke="#7C3AED" stroke-width="2"></rect></svg>Developed by SkillHub</a>
+</nav>
+
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<main style="padding: 24px 32px 48px; display: flex; flex-direction: column; gap: 20px; max-width: 1240px; width: 100%; box-sizing: border-box; margin: 0 auto">
+<a href="Development.dc.html" style="font-size: 14px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>Development</a>
+
+<sc-if value="{{isReady}}" hint-placeholder-val="{{ false }}">
+<section aria-labelledby="send" style="max-width: 720px; background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 28px; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<span style="font-size: 13px; color: #6D28D9; font-weight: 500">ENG-616 · mobile</span>
+<h1 id="send" style="margin: 0; font-family: 'Work Sans', Inter, sans-serif; font-size: 24px; font-weight: 600; line-height: 1.3">Send to Autopilot: Merge notificationService and notificationsService</h1>
+<span style="display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500"><span style="width: 8px; height: 8px; border-radius: 999px; background: #7C3AED"></span>Ready · refactor with existing tests, one repo</span>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 600; color: #626262">What happens next</h2>
+<ol style="margin: 0; padding-left: 20px; font-size: 15px; line-height: 1.7">
+<li>Claude reads the ticket, its comments and the repo.</li>
+<li>Any questions come to you here, in Needs you.</li>
+<li>Codex reviews the plan before any code is written.</li>
+<li>Claude opens a pull request. Nothing merges without you.</li>
+</ol>
+</div>
+<div style="font-size: 14px; color: #4B4B4B">Uses 1 of 2 agent slots on your Claude subscription.</div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap">
+<button onClick="{{start}}" style="font: inherit; font-size: 15px; font-weight: 600; height: 44px; padding: 0 22px; border-radius: 8px; border: 0; background: #7C3AED; color: #FFFFFF; cursor: pointer">Start run</button>
+<a href="Main.dc.html" style="display: inline-flex; align-items: center; height: 44px; padding: 0 18px; border-radius: 8px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #0B0B0B; font-size: 15px; font-weight: 500">Cancel</a>
+</div>
+</section>
+</sc-if>
+
+<sc-if value="{{isRunning}}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; flex-direction: column; gap: 8px; min-width: 0">
+<div style="display: flex; align-items: center; gap: 10px; font-size: 14px; flex-wrap: wrap"><a href="https://linear.app" style="font-weight: 500">ENG-616 in Linear</a><span style="color: #626262">mobile</span><span style="display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; background: #EDE9FE; color: #2A0075; font-weight: 600; font-size: 13px"><span class="ap-pulse" style="width: 8px; height: 8px; border-radius: 999px; background: #7C3AED"></span>{{statusText}}</span></div>
+<h1 style="margin: 0; font-family: 'Work Sans', Inter, sans-serif; font-size: 26px; font-weight: 600; line-height: 1.25">Merge notificationService and notificationsService</h1>
+</div>
+<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+<span style="font-family: ui-monospace, Menlo, monospace; font-size: 15px; font-weight: 600" aria-label="Elapsed time">{{clock}}</span>
+<button onClick="{{replay}}" style="font: inherit; font-size: 14px; font-weight: 500; height: 38px; padding: 0 14px; border-radius: 8px; border: 1px solid #E5E7EB; background: #FFFFFF; color: #4B4B4B; cursor: pointer">Replay from Send</button>
+<button style="font: inherit; font-size: 14px; font-weight: 600; height: 38px; padding: 0 16px; border-radius: 8px; border: 1px solid #F3C5C0; background: #FFFFFF; color: #B42318; cursor: pointer">Stop run</button>
+</div>
+</div>
+
+<ol aria-label="Run phases" style="list-style: none; margin: 0; padding: 16px 20px; background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; font-size: 13px">
+<sc-for list="{{phases}}" as="p" hint-placeholder-count="7">
+<li style="display: flex; flex-direction: column; gap: 8px"><span style="height: 6px; border-radius: 999px; background: {{p.bar}}"></span><span style="color: {{p.ink}}; font-weight: {{p.weight}}">{{p.name}}</span></li>
+</sc-for>
+</ol>
+
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+<section aria-labelledby="stream" style="flex: 999 1 520px; min-width: 0; background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 10px; padding: 16px 20px; border-bottom: 1px solid #E5E7EB; flex-wrap: wrap">
+<h2 id="stream" style="margin: 0; font-size: 16px; font-weight: 600">Live activity</h2>
+<span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #B42318"><span class="ap-pulse" style="width: 8px; height: 8px; border-radius: 999px; background: #EA4435"></span>LIVE</span>
+<span style="margin-left: auto; font-size: 13px; color: #626262">Streaming from the worker · newest at the bottom</span>
+</div>
+<ol style="list-style: none; margin: 0; padding: 4px 20px">
+<sc-for list="{{entries}}" as="e" hint-placeholder-count="8">
+<li style="display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid #F3F4F6">
+<span style="flex: none; width: 30px; height: 30px; border-radius: 8px; background: {{e.bg}}; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="{{e.fg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{e.icon}}"></path></svg></span>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap"><span style="font-size: 14px; font-weight: 500">{{e.title}}</span><span style="font-size: 13px; color: {{e.metaInk}}">{{e.meta}}</span></div>
+<sc-if value="{{e.hasNote}}" hint-placeholder-val="{{ false }}"><div style="font-size: 14px; line-height: 1.5; color: #374151">{{e.note}}</div></sc-if>
+<sc-if value="{{e.hasCode}}" hint-placeholder-val="{{ false }}"><div style="font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; background: #111827; color: #E5E7EB; border-radius: 8px; padding: 10px 12px; overflow-x: auto">{{e.code}}</div></sc-if>
+</div>
+<span style="flex: none; font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: #9CA3AF; padding-top: 6px">{{e.t}}</span>
+</li>
+</sc-for>
+</ol>
+<div aria-live="polite" style="display: flex; align-items: center; gap: 12px; padding: 14px 20px; background: #F5F3FF; border-top: 1px solid #EDE9FE">
+<span class="ap-pulse" style="flex: none; width: 10px; height: 10px; border-radius: 999px; background: #7C3AED"></span>
+<span style="font-size: 14px; font-weight: 500; color: #2A0075">{{nowText}}</span>
+</div>
+</section>
+
+<div style="flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 20px">
+<section aria-labelledby="plan" style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><h2 id="plan" style="margin: 0; font-size: 16px; font-weight: 600">Plan</h2><span style="font-size: 13px; color: #626262">{{planCount}}</span></div>
+<ol style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px">
+<sc-for list="{{plan}}" as="item" hint-placeholder-count="6">
+<li style="display: flex; gap: 10px; align-items: flex-start; font-size: 14px; line-height: 1.45">
+<sc-if value="{{item.isDone}}" hint-placeholder-val="{{ false }}"><svg width="18" height="18" viewBox="0 0 24 24" style="flex: none; margin-top: 1px" aria-label="Done"><circle cx="12" cy="12" r="10" fill="#10B981"></circle><path d="m8 12.5 2.5 2.5L16 9.5" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path></svg></sc-if>
+<sc-if value="{{item.isActive}}" hint-placeholder-val="{{ false }}"><svg class="ap-pulse" width="18" height="18" viewBox="0 0 24 24" style="flex: none; margin-top: 1px" aria-label="In progress"><circle cx="12" cy="12" r="9" fill="none" stroke="#7C3AED" stroke-width="2.5"></circle><circle cx="12" cy="12" r="4" fill="#7C3AED"></circle></svg></sc-if>
+<sc-if value="{{item.isTodo}}" hint-placeholder-val="{{ true }}"><svg width="18" height="18" viewBox="0 0 24 24" style="flex: none; margin-top: 1px" aria-label="Not started"><circle cx="12" cy="12" r="9" fill="none" stroke="#D1D5DB" stroke-width="2"></circle></svg></sc-if>
+<span style="color: {{item.ink}}; font-weight: {{item.weight}}">{{item.text}}</span>
+</li>
+</sc-for>
+</ol>
+<div style="font-size: 13px; color: #4C1D95; font-weight: 500; padding-top: 4px; border-top: 1px solid #F3F4F6">Codex approved this plan</div>
+</section>
+
+<section aria-labelledby="files" style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><h2 id="files" style="margin: 0; font-size: 16px; font-weight: 600">Changes so far</h2><span style="font-size: 13px; font-family: ui-monospace, Menlo, monospace"><span style="color: #047857">+{{addTotal}}</span> <span style="color: #B42318">−{{delTotal}}</span></span></div>
+<sc-if value="{{noFiles}}" hint-placeholder-val="{{ false }}"><div style="font-size: 14px; color: #626262">No files changed yet.</div></sc-if>
+<sc-for list="{{files}}" as="f" hint-placeholder-count="3">
+<div style="display: flex; justify-content: space-between; gap: 10px; font-size: 13px"><span style="font-family: ui-monospace, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{f.file}}</span><span style="flex: none; font-family: ui-monospace, Menlo, monospace"><span style="color: #047857">+{{f.add}}</span> <span style="color: #B42318">−{{f.del}}</span></span></div>
+</sc-for>
+</section>
+
+<section aria-labelledby="ctx" style="background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 10px">
+<h2 id="ctx" style="margin: 0; font-size: 16px; font-weight: 600">Working from</h2>
+<div style="font-size: 14px; line-height: 1.5">Ticket ENG-616, 2 comments, your 1 answer</div>
+<div style="font-size: 14px; line-height: 1.5">Repo rules in CLAUDE.md</div>
+<div style="font-size: 13px; color: #626262">No Figma needed: not a UI change</div>
+</section>
+</div>
+</div>
+</sc-if>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1800}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { mode: 'running', shown: 12, secs: 202, beat: 0 };
+  }
+  componentDidMount() {
+    this.timer = setInterval(() => {
+      if (this.state.mode !== 'running') return;
+      const total = this.steps().length;
+      const beat = this.state.beat + 1;
+      const shown = beat % 2 === 0 && this.state.shown < total ? this.state.shown + 1 : this.state.shown;
+      const secs = this.state.shown < total ? this.state.secs + 1 : this.state.secs;
+      this.setState({ beat: beat, shown: shown, secs: secs });
+    }, 1000);
+  }
+  componentWillUnmount() {
+    clearInterval(this.timer);
+  }
+  steps() {
+    return [
+      { t: '0:02', phase: 0, kind: 'read', title: 'Read ENG-616 and its 2 comments', meta: 'Linear', doing: 'Cloning mobile' },
+      { t: '0:09', phase: 0, kind: 'run', title: 'Cloned mobile and created a branch', meta: '', code: '$ git checkout -b autopilot/eng-616-notification-services', doing: 'Reading the two notification services' },
+      { t: '0:21', phase: 0, kind: 'read', title: 'Read src/services/notificationService.ts', meta: '', doing: 'Reading the second service' },
+      { t: '0:24', phase: 0, kind: 'read', title: 'Read src/services/notificationsService.ts', meta: '', doing: 'Finding every import of both services' },
+      { t: '0:31', phase: 0, kind: 'search', title: 'Found every import of the old service', meta: '12 files', doing: 'Deciding which service to keep' },
+      { t: '0:48', phase: 0, kind: 'note', title: 'Claude', meta: '', note: 'notificationsService already has most of the methods. Keeping it and moving the rest over.', doing: 'Checking one decision with you' },
+      { t: '0:55', phase: 1, kind: 'gate', title: 'Asked you 1 question', meta: 'answered in Needs you', note: 'Keep the name notificationsService? You: yes.', doing: 'Sending the plan to Codex' },
+      { t: '1:40', phase: 2, kind: 'review', title: 'Codex approved the plan', meta: 'first round', doing: 'Moving the missing methods' },
+      { t: '2:05', phase: 3, kind: 'edit', title: 'Edited src/services/notificationsService.ts', meta: '+34 −0', file: 'services/notificationsService.ts', add: 34, del: 0, doing: 'Updating the imports' },
+      { t: '2:40', phase: 3, kind: 'edit', title: 'Updated imports in 12 files', meta: '+12 −12', file: '12 call sites', add: 12, del: 12, doing: 'Deleting the old service' },
+      { t: '3:10', phase: 3, kind: 'edit', title: 'Deleted src/services/notificationService.ts', meta: '−212', file: 'services/notificationService.ts', add: 0, del: 212, doing: 'Running the TypeScript check' },
+      { t: '3:22', phase: 3, kind: 'run', bad: true, title: 'TypeScript check found 2 errors', meta: 'failed', code: '$ npx tsc --project tsconfig.check.json --noEmit\nsrc/screens/shared/NotificationInbox.tsx: Cannot find module\nsrc/contexts/NotificationContext.tsx: Cannot find module', doing: 'Reading the two errors' },
+      { t: '3:30', phase: 3, kind: 'note', title: 'Claude', meta: '', note: 'Two files use a relative import my search missed. Fixing both.', doing: 'Fixing 2 imports' },
+      { t: '3:44', phase: 3, kind: 'edit', title: 'Fixed 2 relative imports', meta: '+2 −2', file: 'NotificationInbox.tsx, NotificationContext.tsx', add: 2, del: 2, doing: 'Running the TypeScript check again' },
+      { t: '4:02', phase: 3, kind: 'run', title: 'TypeScript check passed', meta: 'passed', code: '$ npx tsc --project tsconfig.check.json --noEmit', doing: 'Running the notification tests' },
+      { t: '4:30', phase: 3, kind: 'run', title: 'Notification tests passed', meta: 'passed', code: '$ npx jest __tests__/hooks/notifications __tests__/contexts', doing: 'Pushing the branch and opening a draft PR' },
+      { t: '5:10', phase: 3, kind: 'run', title: 'Pushed the branch and opened a draft PR', meta: 'autopilot/eng-616-notification-services', doing: 'Starting CI checks' },
+      { t: '5:12', phase: 4, kind: 'run', title: 'CI checks started on the pull request', meta: 'test.yml', doing: 'Waiting for CI checks' }
+    ];
+  }
+  renderVals() {
+    const steps = this.steps();
+    const total = steps.length;
+    const shown = this.state.shown;
+    const kinds = {
+      read: { icon: 'M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5', bg: '#F3F4F6', fg: '#374151' },
+      search: { icon: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-3.5-3.5', bg: '#F3F4F6', fg: '#374151' },
+      edit: { icon: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4', bg: '#F5F3FF', fg: '#6D28D9' },
+      run: { icon: 'M4 5h16v14H4zM8 10l2.5 2L8 14M13 14h3', bg: '#F3F4F6', fg: '#111827' },
+      note: { icon: 'M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z', bg: '#F5F3FF', fg: '#7C3AED' },
+      gate: { icon: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12zM9.5 9.5a2.5 2.5 0 0 1 4.8 1c0 1.5-2.3 2-2.3 3M12 16.5h.01', bg: '#FFFBEB', fg: '#B45309' },
+      review: { icon: 'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM9 12l2 2 4-4', bg: '#ECFDF5', fg: '#047857' }
+    };
+    const entries = steps.slice(0, shown).map((s) => {
+      const k = kinds[s.kind];
+      return {
+        t: s.t, title: s.title, meta: s.meta || '', note: s.note || '', code: s.code || '',
+        hasNote: !!s.note, hasCode: !!s.code, icon: k.icon,
+        bg: s.bad ? '#FEF2F2' : k.bg, fg: s.bad ? '#B42318' : k.fg,
+        metaInk: s.bad ? '#B42318' : '#626262'
+      };
+    });
+    const nowPhase = shown < total ? steps[shown].phase : steps[total - 1].phase;
+    const names = ['Intake', 'Clarify', 'Plan review', 'Implement', 'CI checks', 'Code review', 'Merge'];
+    const phases = names.map((name, i) => ({
+      name: name,
+      bar: i < nowPhase ? '#10B981' : i === nowPhase ? '#7C3AED' : '#E5E7EB',
+      ink: i === nowPhase ? '#2A0075' : i < nowPhase ? '#374151' : '#626262',
+      weight: i === nowPhase ? 600 : 400
+    }));
+    const planDef = [
+      { text: 'Keep notificationsService; move the missing methods into it', start: 8, done: 9 },
+      { text: 'Point every import at notificationsService', start: 9, done: 14 },
+      { text: 'Delete notificationService', start: 10, done: 11 },
+      { text: 'Pass the TypeScript check', start: 11, done: 15 },
+      { text: 'Pass the notification tests', start: 15, done: 16 },
+      { text: 'Open the pull request', start: 16, done: 17 }
+    ];
+    let doneCount = 0;
+    const plan = planDef.map((p) => {
+      const done = shown >= p.done;
+      const active = !done && shown >= p.start;
+      if (done) doneCount += 1;
+      return {
+        text: p.text, isDone: done, isActive: active, isTodo: !done && !active,
+        ink: done ? '#4B4B4B' : active ? '#2A0075' : '#626262',
+        weight: active ? 600 : 400
+      };
+    });
+    const files = steps.slice(0, shown).filter((s) => s.kind === 'edit').map((s) => ({ file: s.file, add: s.add, del: s.del }));
+    const addTotal = files.reduce((n, f) => n + f.add, 0);
+    const delTotal = files.reduce((n, f) => n + f.del, 0);
+    const secs = this.state.secs;
+    const clock = Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+    return {
+      isReady: this.state.mode === 'ready',
+      isRunning: this.state.mode === 'running',
+      entries: entries,
+      phases: phases,
+      plan: plan,
+      planCount: doneCount + ' of ' + planDef.length + ' done',
+      files: files,
+      noFiles: files.length === 0,
+      addTotal: addTotal,
+      delTotal: delTotal,
+      clock: clock,
+      statusText: 'Agent working · ' + names[nowPhase],
+      nowText: shown < total ? steps[shown].doing + '…' : 'Waiting for CI checks on the pull request…',
+      start: () => this.setState({ mode: 'running', shown: 0, secs: 0, beat: 0 }),
+      replay: () => this.setState({ mode: 'ready' })
+    };
+  }
+}
+</script>
+</body>
+</html>

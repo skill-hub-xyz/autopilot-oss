@@ -1,0 +1,18 @@
+/* "Developed by SkillHub": a caption in the secondary text colour, after SkillHub's small mark. */
+.credit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: var(--target-min);
+  color: var(--text-secondary);
+  font: var(--type-caption);
+  white-space: nowrap;
+}
+
+.credit:hover {
+  color: var(--text-primary);
+}
+
+.credit .skillhub-mark {
+  width: var(--icon-size-small);
+}

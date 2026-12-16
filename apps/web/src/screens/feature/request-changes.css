@@ -1,0 +1,86 @@
+/*
+ * Request changes, with the code review's open findings above the box: one row each, a tick, the
+ * severity's pill, the finding and where. The whole row is the tick's label: a thumb finds it.
+ */
+.changes-findings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-sm);
+}
+
+.changes-findings__title {
+  margin: 0;
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+.changes-findings__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.changes-findings__group + .changes-findings__group {
+  margin-top: var(--space-sm);
+}
+
+.changes-findings__pull {
+  margin: 0;
+  font: var(--type-control-medium);
+}
+
+.changes-findings__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.changes-finding {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  min-height: 2.75rem;
+  padding: var(--space-sm) 0;
+  border-top: 1px solid var(--surface-muted);
+  cursor: pointer;
+}
+
+.changes-finding input {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0.15rem 0 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
+
+.changes-finding input:disabled {
+  cursor: default;
+}
+
+.changes-finding__body {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-sm);
+  min-width: 0;
+}
+
+.changes-finding__title {
+  flex: 1 1 16rem;
+  min-width: 0;
+  font: var(--type-control);
+  overflow-wrap: anywhere;
+}
+
+.changes-finding__place {
+  flex: 1 0 100%;
+  min-width: 0;
+  color: var(--text-secondary);
+  font: var(--type-code);
+  overflow-wrap: anywhere;
+}

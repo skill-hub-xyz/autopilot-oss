@@ -1,0 +1,16 @@
+{
+  "name": "@autopilot/api",
+  "private": true,
+  "version": "0.0.0",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@autopilot/connectors": "workspace:*",
+    "@autopilot/core": "workspace:*",
+    "yaml": "^2.9.1"
+  }
+}

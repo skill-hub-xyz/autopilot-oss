@@ -1,0 +1,40 @@
+/* A white card on the lavender ground of "Needs you". */
+.gate-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+  padding: var(--space-md);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.gate-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-height: var(--chip-height);
+}
+
+/* The ticket's title takes two lines at most. */
+.gate-card__ticket {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.gate-card__key {
+  font: var(--type-control-medium);
+}
+
+.gate-card__action {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: auto;
+  padding-top: var(--space-sm);
+}

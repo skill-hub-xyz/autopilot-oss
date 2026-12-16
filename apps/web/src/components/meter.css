@@ -1,0 +1,52 @@
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.meter__line {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  font: var(--type-control);
+}
+
+.meter__label,
+.meter__note {
+  color: var(--text-secondary);
+}
+
+.meter__value {
+  font: var(--type-control-medium);
+}
+
+.meter__note {
+  font: var(--type-caption);
+}
+
+/* A progress element, drawn as the brief's bar: the tint for the track, the main colour for the fill. */
+.meter__fill {
+  display: block;
+  width: 100%;
+  height: var(--bar-height);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--tint-strong);
+  overflow: hidden;
+  appearance: none;
+}
+
+.meter__fill::-webkit-progress-bar {
+  border-radius: var(--radius-pill);
+  background: var(--tint-strong);
+}
+
+.meter__fill::-webkit-progress-value {
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+}
+
+.meter__fill::-moz-progress-bar {
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+}

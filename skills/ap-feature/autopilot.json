@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "name": "ap-feature",
+  "summary": "A feature or a fix: ask once, plan against the invariants, write alone, test with no new failures.",
+  "suits": ["feature", "bug", "chore"],
+  "roles": {
+    "planReviewer": "reviewers/plan.md",
+    "codeReviewer": "reviewers/code.md"
+  },
+  "placeholders": ["invariants", "test"]
+}

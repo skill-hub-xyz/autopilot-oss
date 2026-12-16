@@ -1,0 +1,142 @@
+{{- /*
+The API: the same handler production runs on Lambda, as a small Node server (apps/api/src/server.ts),
+with its tick each minute. One copy, replaced by stopping the old before starting the new
+(Recreate): it is the only writer of its data volume. Each run is a Job it makes in this namespace.
+*/ -}}
+{{- $fullname := include "autopilot.fullname" . -}}
+{{- $pod := dict -}}
+{{- with .Values.worker.nodeSelector }}{{ $_ := set $pod "nodeSelector" . }}{{ end -}}
+{{- with .Values.worker.tolerations }}{{ $_ := set $pod "tolerations" . }}{{ end -}}
+{{- with .Values.worker.affinity }}{{ $_ := set $pod "affinity" . }}{{ end -}}
+{{- with .Values.image.pullSecrets }}{{ $_ := set $pod "imagePullSecrets" . }}{{ end -}}
+{{- with .Values.worker.priorityClassName }}{{ $_ := set $pod "priorityClassName" . }}{{ end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "autopilot.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "autopilot.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "autopilot.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: {{ $fullname }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: {{ include "autopilot.image" (dict "root" . "image" .Values.api.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.api.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: AUTOPILOT_RUNTIME
+              value: kubernetes
+            - name: AUTOPILOT_URL
+              value: {{ include "autopilot.url" . | quote }}
+            - name: AUTOPILOT_CONTROL_URL
+              value: {{ include "autopilot.apiAddress" . | quote }}
+            - name: AUTOPILOT_DATA_DIR
+              value: /data
+            - name: PORT
+              value: "8080"
+            - name: AUTOPILOT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "autopilot.keySecret" . }}
+                  key: AUTOPILOT_SECRET_KEY
+            - name: AUTOPILOT_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: AUTOPILOT_INSTALL
+              value: {{ $fullname | quote }}
+            - name: AUTOPILOT_WORKER_IMAGE
+              value: {{ include "autopilot.image" (dict "root" . "image" .Values.worker.image) | quote }}
+            - name: AUTOPILOT_WORKER_PULL_POLICY
+              value: {{ .Values.image.pullPolicy | quote }}
+            - name: AUTOPILOT_WORKER_RESOURCES
+              value: {{ .Values.worker.resources | default dict | toJson | quote }}
+            - name: AUTOPILOT_WORKER_POD
+              value: {{ $pod | toJson | quote }}
+            - name: AUTOPILOT_JOB_TTL_SECONDS
+              value: {{ .Values.worker.ttlSecondsAfterFinished | int | quote }}
+            {{- if .Values.saves.enabled }}
+            - name: AUTOPILOT_SAVES_CLAIM
+              value: {{ include "autopilot.savesClaim" . | quote }}
+            {{- end }}
+            {{- with .Values.api.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            failureThreshold: 6
+          {{- with .Values.api.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "autopilot.dataClaim" . }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "autopilot.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "autopilot.selectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: http

@@ -1,0 +1,349 @@
+/* The stage the video is filmed on: the app in a window, a caption under it, and title cards
+   over both. Colours and fonts are the app's own (apps/web/src/styles/tokens.css). */
+@font-face {
+  font-family: "Work Sans Variable";
+  font-weight: 100 900;
+  src: url("/__fonts/work-sans.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Inter Variable";
+  font-weight: 100 900;
+  src: url("/__fonts/inter.woff2") format("woff2-variations");
+}
+:root {
+  --primary: #7c3aed;
+  --primary-dark: #2a0075;
+  --primary-light: #c0aae6;
+  --ink: #120a26;
+  --title: "Work Sans Variable", "Inter Variable", system-ui, sans-serif;
+  --body: "Inter Variable", system-ui, sans-serif;
+  --ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: var(--ink);
+  font-family: var(--body);
+  -webkit-font-smoothing: antialiased;
+}
+body {
+  background:
+    radial-gradient(1100px 520px at 50% 118%, rgb(124 58 237 / 55%), transparent 70%),
+    radial-gradient(900px 600px at 8% -10%, rgb(68 0 184 / 45%), transparent 70%),
+    radial-gradient(900px 600px at 100% 0%, rgb(42 0 117 / 60%), transparent 70%),
+    var(--ink);
+}
+#window {
+  position: absolute;
+  left: 128px;
+  top: 30px;
+  width: 1664px;
+  height: 884px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #f9fafb;
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 14%),
+    0 30px 80px rgb(0 0 0 / 55%);
+}
+#zoom {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1280px;
+  height: 680px;
+  transform-origin: 0 0;
+  transform: scale(1.3);
+}
+#app {
+  position: absolute;
+  inset: 0;
+  width: 1280px;
+  height: 680px;
+  border: 0;
+  background: #f9fafb;
+}
+#cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 26px;
+  height: 26px;
+  margin: -3px 0 0 -5px;
+  transform: translate(640px, 760px);
+  pointer-events: none;
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 35%));
+  z-index: 3;
+}
+#press {
+  position: absolute;
+  left: -12px;
+  top: -14px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgb(124 58 237 / 35%);
+  border: 2px solid rgb(124 58 237 / 80%);
+  opacity: 0;
+  transform: scale(0.3);
+}
+#press.on {
+  animation: press 520ms var(--ease);
+}
+@keyframes press {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.3);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+}
+#ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 10px;
+  border: 2.5px solid var(--primary);
+  box-shadow:
+    0 0 0 5px rgb(124 58 237 / 22%),
+    0 0 26px rgb(124 58 237 / 45%);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 320ms ease,
+    transform 420ms var(--ease),
+    width 420ms var(--ease),
+    height 420ms var(--ease);
+  z-index: 2;
+}
+#caption {
+  position: absolute;
+  left: 128px;
+  right: 128px;
+  top: 914px;
+  height: 166px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  color: #fff;
+}
+#caption p {
+  margin: 0;
+  opacity: 0;
+  transform: translateY(18px);
+  transition:
+    opacity 380ms ease,
+    transform 520ms var(--ease);
+  white-space: nowrap;
+}
+#caption.on p {
+  opacity: 1;
+  transform: none;
+}
+#caption.on #caption-sub {
+  transition-delay: 110ms;
+}
+#caption-title {
+  font: 620 46px/54px var(--title);
+  letter-spacing: -0.02em;
+}
+#caption-sub {
+  font: 450 29px/38px var(--body);
+  letter-spacing: -0.01em;
+  color: rgb(255 255 255 / 78%);
+}
+#caption-sub:empty {
+  display: none;
+}
+#caption b,
+#card b {
+  font-weight: inherit;
+  color: #cdb4ff;
+}
+#card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 450ms ease;
+  background:
+    radial-gradient(1200px 620px at 50% 120%, rgb(124 58 237 / 70%), transparent 70%),
+    radial-gradient(900px 600px at 0% -10%, rgb(68 0 184 / 55%), transparent 70%),
+    radial-gradient(900px 600px at 100% 0%, rgb(42 0 117 / 70%), transparent 70%),
+    var(--ink);
+  z-index: 10;
+}
+#card.on {
+  opacity: 1;
+}
+#card-inner {
+  width: 1560px;
+  text-align: center;
+  color: #fff;
+}
+#card .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
+  font: 600 40px/48px var(--title);
+  letter-spacing: -0.02em;
+  margin-bottom: 44px;
+}
+#card .brand .mark {
+  display: inline-flex;
+  width: 64px;
+  height: 64px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 16px;
+  background: #fff;
+}
+#card .brand .mark > * {
+  width: 44px;
+  height: 44px;
+}
+#card h1 {
+  margin: 0;
+  font: 640 92px/104px var(--title);
+  letter-spacing: -0.035em;
+}
+#card h1.small {
+  font-size: 76px;
+  line-height: 90px;
+}
+#card h1 .word {
+  display: inline-block;
+  opacity: 0;
+  transform: translateY(34px);
+  transition:
+    opacity 420ms ease,
+    transform 620ms var(--ease);
+}
+#card.on h1 .word {
+  opacity: 1;
+  transform: none;
+}
+#card .line {
+  margin: 34px 0 0;
+  font: 450 38px/50px var(--body);
+  letter-spacing: -0.015em;
+  color: rgb(255 255 255 / 80%);
+  opacity: 0;
+  transform: translateY(20px);
+  transition:
+    opacity 420ms ease,
+    transform 620ms var(--ease);
+}
+#card.on .line {
+  opacity: 1;
+  transform: none;
+}
+#card .chips {
+  margin-top: 40px;
+  display: flex;
+  gap: 18px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+#card .chip {
+  font: 520 32px/40px var(--body);
+  letter-spacing: -0.01em;
+  padding: 14px 28px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 10%);
+  border: 1.5px solid rgb(255 255 255 / 26%);
+  opacity: 0;
+  transform: translateY(20px);
+  transition:
+    opacity 420ms ease,
+    transform 620ms var(--ease);
+}
+#card.on .chip {
+  opacity: 1;
+  transform: none;
+}
+#card .address {
+  display: inline-block;
+  margin-top: 46px;
+  font: 560 44px/56px ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: -0.02em;
+  padding: 18px 40px;
+  border-radius: 18px;
+  color: var(--ink);
+  background: #fff;
+  opacity: 0;
+  transform: translateY(20px);
+  transition:
+    opacity 420ms ease,
+    transform 620ms var(--ease);
+}
+#card.on .address {
+  opacity: 1;
+  transform: none;
+}
+#card .credit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin: 40px 0 0;
+  font: 500 30px/40px Inter, system-ui, sans-serif;
+  color: rgba(255, 255, 255, 0.74);
+  opacity: 0;
+  transition: opacity 420ms ease;
+}
+#card .credit-mark {
+  display: inline-flex;
+  box-sizing: border-box;
+  width: 46px;
+  height: 46px;
+  padding: 7px;
+  border-radius: 12px;
+  background: #fff;
+}
+#card .credit-mark > * {
+  width: 100%;
+  height: 100%;
+}
+#card.on .credit {
+  opacity: 1;
+}
+/* The poster: the headline over the window, for the thumbnail. */
+body.poster #window {
+  top: 330px;
+  left: 208px;
+  transform: scale(0.9);
+  transform-origin: 50% 0;
+}
+body.poster #caption {
+  top: 40px;
+  height: 270px;
+}
+body.poster #caption-title {
+  font-size: 96px;
+  line-height: 108px;
+  letter-spacing: -0.035em;
+}
+body.poster #caption-sub {
+  font-size: 44px;
+  line-height: 56px;
+}
+body.poster #cursor {
+  display: none;
+}

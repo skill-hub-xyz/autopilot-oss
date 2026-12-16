@@ -1,0 +1,47 @@
+/*
+ * The sign-in screen: SkillHub's mark, Autopilot's name, a line and the button, one column in
+ * the middle of the window, on the glow the other small screens outside the app shell have.
+ * The credit to SkillHub sits at the foot of the window.
+ */
+.sign-in {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  place-items: center;
+  gap: var(--space-lg);
+  min-height: 100vh;
+  padding: var(--space-lg) var(--space-md) var(--space-md);
+}
+
+.sign-in__body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-lg);
+  width: min(var(--sign-in-width), 100vw - 2 * var(--space-md));
+  text-align: center;
+}
+
+.sign-in__mark {
+  display: flex;
+  justify-content: center;
+}
+
+.sign-in__mark .skillhub-mark {
+  width: var(--sign-in-mark-size);
+}
+
+.sign-in__words {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.sign-in__title {
+  font: var(--type-display);
+}
+
+.sign-in__lead {
+  color: var(--text-secondary);
+  font: var(--type-body);
+  text-wrap: balance;
+}

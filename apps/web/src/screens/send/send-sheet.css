@@ -1,0 +1,124 @@
+/* The Send sheet: one white card, what will happen, then Start run. */
+.send-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  max-width: var(--content-max-width);
+  padding: var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.send-sheet__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.send-sheet__ticket {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-12);
+  color: var(--text-secondary);
+  font: var(--type-control-medium);
+}
+
+/* The model and effort, beside the ticket's number: two small pills. */
+/* The model, effort and skill: on Start run's line, at its far end, wrapping below on a narrow screen. */
+.claude-picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-inline-start: auto;
+}
+
+.send-sheet__title {
+  font: var(--type-page-title);
+}
+
+.send-sheet__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  color: var(--text-secondary);
+}
+
+.send-sheet__next {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-card-inner);
+  background: var(--tint);
+}
+
+.send-sheet__subtitle {
+  font: var(--type-section-title);
+}
+
+.send-sheet__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding-inline-start: var(--space-lg);
+  list-style: decimal;
+  font: var(--type-body);
+}
+
+/* What happens when there is no review: under the steps, smaller. */
+.send-sheet__aside {
+  color: var(--text-secondary);
+  font: var(--type-control);
+}
+
+/* What the ticket lacks, and that Claude will ask for it: it starts all the same. */
+.send-sheet__lacks,
+.send-sheet__assign {
+  color: var(--text-primary);
+}
+
+.send-sheet__slots,
+.send-sheet__limit,
+.send-sheet__blocked {
+  color: var(--text-secondary);
+}
+
+.send-sheet__blocked {
+  color: var(--text-primary);
+  font: var(--type-control-medium);
+}
+
+.send-sheet__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+}
+
+.send-sheet__waiting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.send-sheet__waiting .skeleton:first-child {
+  width: 100%;
+}
+
+/* What the picked skill does: under the pills, at their end; on a phone, where the pills wrap to
+   the start, at the start too. */
+.send-sheet__skill {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+  text-align: end;
+}
+
+@media (width < 40em) {
+  .send-sheet__skill {
+    text-align: start;
+  }
+}

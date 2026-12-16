@@ -1,0 +1,415 @@
+/* The session page's own parts. Every size and colour is a token. */
+
+/* The skill Claude Code uses, in the header: a violet tag with the agent's spark. */
+.run-skill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--chip-height);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--tint);
+  color: var(--primary-dark);
+  font: var(--type-caption-medium);
+}
+
+.run-skill .spark {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+/* Who said a line: the spark on violet for Claude, an avatar for a person. */
+.run-say__mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  border-radius: var(--radius-pill);
+  background: var(--tint-strong);
+}
+
+.run-say__mark[data-who="person"] {
+  background: var(--surface-muted);
+}
+
+.run-say__words {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.run-say__head {
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+.run-say__status {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+/* An answer to several questions: each question over what was picked for it. */
+.run-answer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+}
+
+.run-answer__one dt {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.run-answer__one dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  /* A long answer pasted in lines keeps them when shown whole. */
+  white-space: pre-line;
+}
+
+/* Claude's questions, as they read back once they are not waiting on anyone. */
+.run-asked {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.run-asked__question {
+  font: var(--type-control-medium);
+  overflow-wrap: anywhere;
+}
+
+.run-asked__options {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+  overflow-wrap: anywhere;
+}
+
+/* A question's short tag, such as "Scope". */
+.ask-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--chip-height);
+  margin-inline-end: var(--space-sm);
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+  vertical-align: middle;
+}
+
+/* A plan: its summary, its numbered steps, when it is done, and Codex's word. */
+.ask-plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.ask-plan__summary {
+  font: var(--type-control-medium);
+  overflow-wrap: anywhere;
+}
+
+.ask-plan__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding-inline-start: var(--space-lg);
+  list-style: decimal;
+  overflow-wrap: anywhere;
+}
+
+.ask-plan__done {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ask-plan__label {
+  color: var(--text-primary);
+  font: var(--type-control-medium);
+}
+
+.ask-plan__review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-sm) var(--space-12);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+}
+
+.ask-plan__review[data-verdict="approved"] {
+  background: var(--success-ground);
+  color: var(--success-ink);
+}
+
+.ask-plan__verdict {
+  font: var(--type-control-medium);
+}
+
+.ask-plan__note {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+/*
+ * The question or plan the session waits on: the amber of needs input, as the design draws
+ * it. The words say it too.
+ */
+.ask-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+  padding: var(--space-md);
+  border: 1px solid var(--attention-line);
+  border-radius: var(--radius-card-inner);
+  background: var(--attention-ground);
+}
+
+.ask-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  color: var(--attention-ink);
+  font: var(--type-caption-medium);
+  font-weight: var(--weight-semibold);
+}
+
+.ask-card__dot {
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--radius-pill);
+  background: var(--attention);
+}
+
+.ask-card__when {
+  font-weight: normal;
+}
+
+.ask-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.ask-question {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ask-question__legend {
+  margin-bottom: var(--space-sm);
+  padding: 0;
+  font: var(--type-card-title);
+  overflow-wrap: anywhere;
+}
+
+.ask-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+/* An option: the whole row is the target, at least as tall as a finger needs. */
+.ask-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-12);
+  min-height: var(--target-touch);
+  padding: var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.ask-option[data-on] {
+  border-color: var(--primary);
+  background: var(--tint);
+}
+
+/* The focus ring of the input goes round the whole row. */
+.ask-option:has(:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--primary);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.ask-option__input {
+  flex: none;
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  margin: var(--space-xs) 0 0;
+  accent-color: var(--primary);
+}
+
+.ask-option__input:focus-visible {
+  outline: 0;
+}
+
+.ask-option__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ask-option__label {
+  font: var(--type-control-medium);
+}
+
+.ask-option__about {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.ask-own {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+.ask-own__input,
+.ask-change__text,
+.reply__text {
+  width: 100%;
+  min-height: var(--target-touch);
+  padding: var(--space-sm) var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text-primary);
+  font: var(--type-control);
+}
+
+.ask-own__input,
+.ask-change__text,
+.reply__text {
+  resize: vertical;
+}
+
+.ask-own__input:focus-visible,
+.ask-change__text:focus-visible,
+.reply__text:focus-visible {
+  border-color: var(--primary-light);
+  outline-offset: 0;
+}
+
+.ask-own__input::placeholder,
+.ask-change__text::placeholder,
+.reply__text::placeholder {
+  color: var(--text-disabled);
+}
+
+.ask-change {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.ask-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+}
+
+.ask-form__problem,
+.reply__problem {
+  color: var(--error-text);
+  font: var(--type-caption-medium);
+}
+
+.run-asking {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Why an answer sent from the page was not taken, where its card was. */
+.run-asking__news {
+  color: var(--text-primary);
+}
+
+/* The reply box under the transcript. */
+.reply {
+  gap: var(--space-sm);
+}
+
+.reply__label {
+  font: var(--type-control-medium);
+}
+
+.reply__text:disabled {
+  background: var(--surface-disabled);
+  color: var(--text-disabled);
+}
+
+.reply__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.reply__foot .caption {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* This session, in the side column: each thing over what it is. */
+.run-session {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  margin: 0;
+}
+
+.run-session dt {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.run-session dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A long answer or message: its start, then Show all; the whole scrolls in a box of its own. */
+.run-said__more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  margin-top: var(--space-xs);
+}
+
+.run-said__all {
+  max-height: 28rem;
+  overflow: auto;
+  padding: var(--space-sm) var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+
+.run-said__all:focus-visible {
+  border-color: var(--primary-light);
+  outline-offset: 0;
+}

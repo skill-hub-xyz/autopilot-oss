@@ -1,0 +1,484 @@
+/* Runners: the numbers and the callout across the top, the runs and the failed run beside them. */
+.runners {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-lg) var(--card-gutter);
+  align-items: start;
+}
+
+.runners > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.runners > .runners__main {
+  grid-column: var(--home-main-columns);
+}
+
+.runners > .runners__side {
+  grid-column: var(--home-side-columns);
+}
+
+/* Four numbers in a row, as on Home. */
+.runners__tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hairline);
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--border);
+  overflow: clip;
+}
+
+.runners__tile {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: var(--space-12) var(--space-md);
+  background: var(--surface);
+}
+
+.runners__tile-value {
+  margin: 0;
+  font: var(--type-count);
+}
+
+/* Under the pass rate: the repositories behind it, each on a line. */
+.runners__tile-note {
+  display: block;
+  margin-top: var(--space-xs);
+  color: var(--text-secondary);
+  font: var(--type-caption);
+  overflow-wrap: anywhere;
+}
+
+.runners__counts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+/* Under the numbers when a repository could not be read: why they are dashes, and how old the rest is. */
+.runners__counts-age {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-sm);
+  color: var(--text-secondary);
+  font: var(--type-control);
+}
+
+/* The amber callout: repositories whose pull requests nothing checks. */
+.runners__callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-12) var(--space-md);
+  padding: var(--space-md);
+  border: 1px solid var(--attention-line);
+  border-radius: var(--radius-card-inner);
+  background: var(--attention-ground);
+}
+
+.runners__callout-icon {
+  display: flex;
+  align-self: flex-start;
+  color: var(--attention);
+}
+
+.runners__callout-words {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.runners__callout-line {
+  font: var(--type-control-medium);
+}
+
+.runners__error {
+  color: var(--error);
+  font: var(--type-control);
+}
+
+/* A run: its title, and under it the repository and what started it. */
+.runners__run {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.runners__run-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  font: var(--type-control-medium);
+}
+
+/* The title opens the run's log. A long one ends with an ellipsis. */
+.runners__run-link {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An agent worker carries the agent's spark. */
+.runners__spark {
+  display: flex;
+  flex: none;
+}
+
+.runners__spark .spark {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+/* So does the line under it: the repository and what started the run. */
+.runners__run > .caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runners__branch {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  font: var(--type-code);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.runners__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.runners__panel-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+/* The failed run, opened. */
+.runners__detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+.runners__detail > * {
+  min-width: 0;
+}
+
+.runners__detail-head {
+  overflow-wrap: anywhere;
+}
+
+.runners__jobs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+/* A long job name wraps, in the panel's width. */
+.runners__job .status {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.runners__whole-log {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min);
+  font: var(--type-control-medium);
+}
+
+.runners__diagnosis {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-12);
+  border-radius: var(--radius-control);
+  background: var(--tint);
+}
+
+.runners__diagnosis-title {
+  font: var(--type-card-title);
+}
+
+.runners__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.runners__said:empty {
+  display: none;
+}
+
+/* A re-run that deploys asks first, and says which commit goes to production. */
+.runners__confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-12);
+  border: 1px solid var(--attention-line);
+  border-radius: var(--radius-control);
+  background: var(--attention-ground);
+}
+
+.runners__confirm-line {
+  font: var(--type-control-medium);
+}
+
+.runners__commit {
+  font: var(--type-code);
+}
+
+/*
+ * On a narrow screen what stands side by side no longer fits. Each part that changes is a
+ * container and changes at its own width. A container query cannot read a token, so those
+ * widths are written here, in rem.
+ */
+.runners__counts,
+.runners__callout,
+.runners__runs {
+  container-type: inline-size;
+}
+
+/* Under a run's title, only on a narrow screen: its status, how long it took, and its branch. */
+.runners__run-more {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+}
+
+.runners__run-branch {
+  display: none;
+}
+
+/*
+ * The run's column keeps room to read its name whatever the others hold, and a long branch
+ * name ends in "…" (it shows whole on hover), so it never takes that room.
+ */
+.runners__runs .data-table [data-width="fill"] {
+  min-width: var(--table-fill-min);
+}
+
+.runners__runs .data-table td:nth-child(2) .runners__branch {
+  max-width: min(20rem, 30cqi);
+}
+
+/* Two numbers to a row. */
+@container (width < 30rem) {
+  .runners__tile {
+    flex-basis: calc(50% - var(--hairline));
+  }
+}
+
+/* The button goes under the words, in line with them. */
+@container (width < 30rem) {
+  .runners__callout-words {
+    flex-basis: calc(100% - var(--icon-size) - var(--space-md));
+  }
+
+  .runners__callout > .button {
+    margin-inline-start: calc(var(--icon-size) + var(--space-md));
+  }
+}
+
+/* The branch's column no longer fits beside the run's: the branch goes under the title. */
+@container (width < 44rem) {
+  .runners__runs .data-table :is(th, td):nth-child(2) {
+    display: none;
+  }
+
+  .runners__run-branch {
+    display: block;
+  }
+}
+
+/*
+ * Three columns no longer fit: only the first, the run, stays, and what the others say goes
+ * under its title. A phone has no pointer to hover a cut title with, so its words wrap.
+ */
+@container (width < 36rem) {
+  .runners__runs .data-table :is(th, td):not(:first-child) {
+    display: none;
+  }
+
+  .runners__runs .data-table :is(th, td) {
+    padding-inline: var(--space-sm);
+  }
+
+  .runners__run {
+    gap: var(--space-xs);
+  }
+
+  .runners__run-more {
+    display: flex;
+  }
+
+  .runners__run-branch {
+    display: block;
+  }
+
+  .runners__run :is(.runners__run-link, .caption, .runners__branch) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* The side's cards, one under the other. */
+.runners__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+/* Used in the last 30 days (UsedCard.tsx): each company, then each of its models. */
+.runners-used {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.runners-used__company {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.runners-used__name {
+  margin: 0;
+  font: var(--type-card-title);
+}
+
+.runners-used__paid {
+  margin: 0;
+}
+
+.runners-used__models {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--surface-muted);
+}
+
+/* One line a model: its name, then its tokens, its cost and its runs; the figures go under the name when narrow. */
+.runners-used__model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space-md);
+  padding: var(--space-xs) 0;
+  border-bottom: 1px solid var(--surface-muted);
+}
+
+.runners-used__model-name {
+  flex: 1 0 auto;
+}
+
+.runners-used__figures {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-md);
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.runners-used__runs {
+  min-width: 3.5em;
+  text-align: right;
+}
+
+/* The Claude plan's limit (PlanLimitCard.tsx): one calm meter per window the reading has. */
+.plan-meter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.plan-meter__window {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.plan-meter__head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  font: var(--type-control);
+}
+
+.plan-meter__name,
+.plan-meter__value {
+  font: var(--type-control-medium);
+}
+
+.plan-meter__value {
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-meter__track {
+  display: block;
+  height: var(--space-sm);
+}
+
+.plan-meter__track svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.plan-meter__rail {
+  fill: var(--tint-strong);
+}
+
+.plan-meter__fill {
+  fill: var(--primary);
+}
+
+/* Test the runner (RunnerTestCard.tsx): the line, then each step with its few words under it. */
+.runner-test {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.runner-test__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.runner-test__step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.runner-test__detail {
+  padding-left: var(--space-md);
+  font: var(--type-caption);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

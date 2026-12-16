@@ -1,0 +1,94 @@
+/*
+ * The small chart pieces (Charts.tsx), shared by Usage and Insights. Words wear the text
+ * colours, never a mark's. Each page colours its own parts by their data-kind.
+ */
+.chart-tick {
+  fill: var(--text-secondary);
+  font: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-cap {
+  fill: var(--text-primary);
+  font: var(--type-caption-medium);
+}
+
+.chart-grid {
+  stroke: var(--surface-disabled);
+  stroke-width: var(--hairline);
+}
+
+.chart-hit {
+  fill: transparent;
+}
+
+.chart-column {
+  fill: var(--primary);
+}
+
+.chart-column[data-on="true"] {
+  fill: var(--primary-dark);
+}
+
+.chart-columns,
+.chart-split {
+  position: relative;
+  min-width: 0;
+}
+
+.chart-columns svg,
+.chart-split svg {
+  display: block;
+}
+
+.chart-readout {
+  min-height: var(--space-md);
+  margin: 0 0 var(--space-xs);
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.chart-split__track {
+  fill: none;
+  stroke: var(--tint-strong);
+  stroke-width: 1;
+}
+
+.chart-part[data-on] {
+  opacity: 0.8;
+}
+
+.chart-part__text {
+  fill: var(--text-inverse);
+  font: var(--type-caption-medium);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.chart-swatch {
+  display: inline-block;
+  flex: none;
+  width: var(--space-12);
+  height: var(--space-sm);
+  border-radius: var(--radius-pill);
+}
+
+/* Meters for ranked rows. */
+.chart-meterline {
+  display: block;
+  height: var(--space-sm);
+}
+
+.chart-meterline svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.chart-meterline__track {
+  fill: var(--tint-strong);
+}
+
+.chart-meterline__fill {
+  fill: var(--primary);
+}

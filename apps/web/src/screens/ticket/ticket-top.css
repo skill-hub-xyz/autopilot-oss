@@ -1,0 +1,67 @@
+/* The top of a ticket's two pages: its ticket page and its run page (TicketTop.tsx). */
+.ticket-top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.ticket-top__back {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--target-min);
+  font: var(--type-control-medium);
+}
+
+.ticket-top__back .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+/*
+ * The header, as the design draws it for both pages: the ticket and how it stands over the
+ * title; the page's actions on the right, at the top. In a narrow window they move under the
+ * title.
+ */
+.ticket-top__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.ticket-top__start {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.ticket-top__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-12);
+  color: var(--text-secondary);
+}
+
+.ticket-top__end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+}
+
+/* The switch is two links in the look of the app's tabs: the page shown is the one underlined. */
+.ticket-top__switch .tabs__tab:hover {
+  text-decoration: none;
+  color: var(--primary-dark);
+}
+
+.ticket-top__switch .tabs__tab[aria-current="page"] {
+  border-bottom-color: var(--primary);
+  color: var(--primary-dark);
+}

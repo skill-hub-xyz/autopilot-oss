@@ -1,0 +1,482 @@
+/* The frame: a sidebar that stays put, and beside it the top bar over the page. */
+.shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.shell[data-sidebar="collapsed"] {
+  grid-template-columns: var(--sidebar-width-collapsed) minmax(0, 1fr);
+}
+
+.shell__body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.shell__main {
+  flex: 1;
+}
+
+/* Page padding all round, and a width the content does not grow past. */
+.page {
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+  padding: var(--page-padding);
+}
+
+/* Shown only when reached with the keyboard: the first stop on every screen. */
+.skip-link {
+  position: fixed;
+  top: var(--space-sm);
+  left: var(--space-sm);
+  z-index: var(--layer-menu);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  font: var(--type-control-medium);
+  transform: translateY(-200%);
+}
+
+.skip-link:focus {
+  transform: none;
+}
+
+/* Sidebar */
+.sidebar {
+  position: sticky;
+  top: 0;
+  z-index: var(--layer-sidebar);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  border-inline-end: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.sidebar__brand {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--topbar-height);
+  padding: 0 var(--space-md);
+}
+
+.sidebar__nav {
+  flex: 1;
+  padding: var(--space-sm);
+  overflow-y: auto;
+}
+
+.sidebar__nav ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.sidebar__foot {
+  flex: none;
+  padding: var(--space-sm);
+  border-top: 1px solid var(--border);
+}
+
+/* A destination, or the collapse control: a pill, as the design system's controls are. */
+.sidebar__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  height: var(--control-height);
+  padding: 0 var(--space-12);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-nav);
+  font: var(--type-control-medium);
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sidebar__item:hover {
+  background: var(--surface-muted);
+  text-decoration: none;
+}
+
+/*
+ * The open destination: the brief's tint, the main colour for the icon, weight 600. Its label
+ * is the dark primary colour: the main colour on this tint is a little under what text this
+ * size should have.
+ */
+.sidebar__item[aria-current="page"] {
+  background: var(--tint-strong);
+  color: var(--primary-dark);
+  font-weight: var(--weight-semibold);
+}
+
+.sidebar__item[aria-current="page"] .icon {
+  color: var(--primary);
+}
+
+.sidebar__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A count beside an entry, such as the features that wait. */
+.sidebar__count {
+  flex: none;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+  font: var(--type-caption-medium);
+}
+
+/* An entry that needs a person: the brief's amber dot. Its words are in the entry's name. */
+.sidebar__attention {
+  flex: none;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--radius-pill);
+  background: var(--attention);
+}
+
+/* Collapsed, a count or an attention mark is a dot on the icon. */
+.sidebar__marker {
+  position: absolute;
+  top: var(--space-6);
+  right: var(--space-6);
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--radius-pill);
+  background: var(--attention);
+}
+
+/* The New task button: the one primary action, above the destinations. */
+.sidebar__new {
+  flex: none;
+  padding: var(--space-sm) var(--space-sm) 0;
+}
+
+.sidebar__new-task {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-sm);
+  width: 100%;
+  height: var(--control-height);
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-action);
+  background: var(--primary);
+  color: var(--text-inverse);
+  font: var(--type-control-medium);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+/* The label keeps its own width here, so the plus and the words sit together in the middle. */
+.sidebar__new-task .sidebar__label {
+  flex: 0 1 auto;
+}
+
+/* The design's plus: a little smaller than the destinations' icons, and a little heavier. */
+.sidebar__new-task .icon {
+  width: var(--icon-size-new-task);
+  height: var(--icon-size-new-task);
+  stroke-width: var(--icon-stroke-new-task);
+}
+
+.sidebar__new-task:hover {
+  background: var(--primary-dark);
+  text-decoration: none;
+}
+
+.sidebar__new-task[aria-current="page"] {
+  box-shadow: 0 0 0 var(--focus-ring-width) var(--primary-light);
+}
+
+.shell[data-sidebar="collapsed"] .sidebar__new-task {
+  width: var(--control-height);
+  margin-inline: auto;
+}
+
+/* How many agent slots are in use, over the collapse control. */
+.sidebar__slots {
+  padding: var(--space-sm) var(--space-12) var(--space-12);
+}
+
+/* The credit to SkillHub, under the collapse control, in line with the entries' icons. */
+.sidebar__credit {
+  padding: var(--space-xs) var(--space-12) 0;
+}
+
+.shell[data-sidebar="collapsed"] .sidebar__brand,
+.shell[data-sidebar="collapsed"] .sidebar__item {
+  justify-content: center;
+  padding: 0;
+}
+
+/* Collapsed, an item is as wide as it is high: a circle. */
+.shell[data-sidebar="collapsed"] .sidebar__item {
+  width: var(--control-height);
+  margin-inline: auto;
+}
+
+/* Collapsed, the nav must not clip the tooltips that open to its right. */
+.shell[data-sidebar="collapsed"] .sidebar__nav {
+  overflow: visible;
+}
+
+/* Collapsed, an item's name appears beside it on hover and on keyboard focus. */
+.sidebar__item[data-tooltip]:hover::after,
+.sidebar__item[data-tooltip]:focus-visible::after,
+.sidebar__new-task[data-tooltip]:hover::after,
+.sidebar__new-task[data-tooltip]:focus-visible::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: 50%;
+  left: calc(100% + var(--space-sm));
+  z-index: var(--layer-menu);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-control);
+  background: var(--text-primary);
+  box-shadow: var(--shadow-md);
+  color: var(--text-inverse);
+  font: var(--type-caption-medium);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+/* Top bar */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--layer-topbar);
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  height: var(--topbar-height);
+  padding: 0 var(--page-padding);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.topbar__start,
+.topbar__end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+/* The "Needs you" count. It is a link, so it answers to hover and focus. */
+.needs-you-count {
+  display: inline-flex;
+  flex: none;
+  border-radius: var(--radius-pill);
+}
+
+.needs-you-count:hover {
+  text-decoration: none;
+}
+
+.needs-you-count:hover .status {
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone);
+}
+
+/*
+ * Alerts: the top bar's button, and the panel under it. The panel hangs from the bar, not from
+ * the button, so that it stays on a narrow screen.
+ */
+.alerts-menu {
+  display: flex;
+  flex: none;
+}
+
+.alerts-menu__panel {
+  position: absolute;
+  top: calc(100% + var(--space-xs));
+  right: var(--page-padding);
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  width: var(--panel-width);
+  max-width: calc(100% - 2 * var(--page-padding));
+  padding: var(--space-md);
+  border: 1px solid var(--surface-muted);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  font: var(--type-control);
+  overflow-wrap: anywhere;
+}
+
+.alerts-menu__panel:focus {
+  outline: none;
+}
+
+.alerts-menu__test {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.alerts-menu__test:empty {
+  display: none;
+}
+
+.alerts-menu__failed {
+  color: var(--error-text);
+}
+
+.alerts-menu__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+/* User menu */
+.user-menu {
+  position: relative;
+  min-width: 0;
+}
+
+.user-menu__trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  max-width: 100%;
+  height: var(--control-height);
+  padding: 0 var(--space-sm) 0 var(--space-6);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font: var(--type-control-medium);
+  cursor: pointer;
+}
+
+.user-menu__trigger:hover,
+.user-menu__trigger[aria-expanded="true"] {
+  background: var(--surface-muted);
+}
+
+.user-menu__login {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-menu__trigger .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  color: var(--text-secondary);
+}
+
+.user-menu__panel {
+  position: absolute;
+  top: calc(100% + var(--space-xs));
+  right: 0;
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-sm);
+  width: var(--menu-width);
+  padding: var(--space-sm);
+  border: 1px solid var(--surface-muted);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.user-menu__panel:focus {
+  outline: none;
+}
+
+.user-menu__who {
+  padding: var(--space-sm) var(--space-12) var(--space-12);
+  border-bottom: 1px solid var(--surface-disabled);
+  overflow-wrap: anywhere;
+}
+
+.user-menu__name {
+  font: var(--type-control-medium);
+}
+
+.user-menu__panel .button {
+  justify-content: flex-start;
+  padding: 0 var(--space-12);
+}
+
+/* The line that offers alerts, under the top bar and on the ticket page: the amber callout, as Runners has it. */
+.alerts-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  margin-bottom: var(--space-md);
+  padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md);
+  border: 1px solid var(--attention-line);
+  border-radius: var(--radius-card-inner);
+  background: var(--attention-ground);
+  text-align: start;
+}
+
+.alerts-offer__icon {
+  display: flex;
+  color: var(--attention);
+}
+
+.alerts-offer__text {
+  flex: 1 1 16rem;
+  min-width: 0;
+  padding: var(--space-xs) 0;
+}
+
+.alerts-offer__actions {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+/*
+ * A phone (under 40em, 640 px): the top bar gives way so that nothing scrolls sideways. The search folds to its
+ * icon by itself; the alerts button shows its bell, the account its picture, and the sample
+ * chip goes. Their words stay for a screen reader.
+ */
+@media (width < 40em) {
+  .topbar {
+    gap: var(--space-sm);
+    padding: 0 var(--space-md);
+  }
+
+  .topbar__start,
+  .topbar__end {
+    gap: var(--space-xs);
+  }
+
+  /* The bell, the count and the picture keep their size: the search gives way. */
+  .topbar__end {
+    flex: none;
+  }
+
+  .alerts-menu__label,
+  .user-menu__login,
+  .topbar__start > .chip {
+    position: absolute;
+    width: var(--hairline);
+    height: var(--hairline);
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

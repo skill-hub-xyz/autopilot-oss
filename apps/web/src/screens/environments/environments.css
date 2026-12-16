@@ -1,0 +1,45 @@
+/* Environments: production, one row per service, and a word on why there is only one. */
+.environments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  min-width: 0;
+}
+
+.environments__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+}
+
+.environments__service,
+.environments__state,
+.environments__uptime,
+.environments__health {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.environments__name {
+  font: var(--type-control-medium);
+}
+
+.environments__sha {
+  font: var(--type-code);
+}
+
+/* The note under the table, drawn as a place where something more could go. */
+.environments__note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-md) var(--space-lg);
+  border: var(--hairline) dashed var(--border);
+  border-radius: var(--radius-card-inner);
+}
+
+.environments__note-title {
+  font: var(--type-card-title);
+}

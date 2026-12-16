@@ -1,0 +1,24 @@
+.avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  border-radius: var(--radius-pill);
+  background: var(--surface-disabled);
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+  object-fit: cover;
+  overflow: hidden;
+}
+
+.avatar[data-size="small"] {
+  width: var(--mark-size);
+  height: var(--mark-size);
+}
+
+.avatar .icon {
+  width: 70%;
+  height: 70%;
+}

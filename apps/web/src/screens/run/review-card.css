@@ -1,0 +1,89 @@
+/*
+ * A review's findings, one row each: the severity's pill and the area, then the finding and where,
+ * then what became of it. The run page's review cards and the ticket page's Code review card.
+ */
+.review-findings {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review-finding {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-sm);
+  padding: var(--space-sm) 0;
+  border-top: 1px solid var(--surface-muted);
+}
+
+.review-finding__head {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-sm);
+  /* Wide enough for "Critical" and "Business flow": the titles line up. */
+  flex-basis: 12.5rem;
+}
+
+.review-finding__area {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.review-finding__title {
+  flex: 1 1 18rem;
+  min-width: 0;
+  font: var(--type-control);
+  overflow-wrap: anywhere;
+}
+
+/* Where, and what became of it, take a line of their own under the finding. */
+.review-finding__place,
+.review-finding__outcome {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.review-finding__place {
+  color: var(--text-secondary);
+  font: var(--type-code);
+}
+
+.review-finding__outcome {
+  font: var(--type-control-medium);
+}
+
+.review-finding__outcome[data-outcome="left"] {
+  color: var(--text-secondary);
+}
+
+.review-findings__more,
+.review-findings__none {
+  padding-top: var(--space-sm);
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
+
+.review-findings__more {
+  border-top: 1px solid var(--surface-muted);
+}
+
+.review-card__note {
+  color: var(--text-secondary);
+}
+
+/* Codex's word, as a pill: on a narrow screen its words go on to a second line rather than out of the card. */
+.review-card__verdict {
+  max-width: 100%;
+}
+
+.review-card__verdict .status {
+  height: auto;
+  min-height: var(--pill-height);
+  white-space: normal;
+}

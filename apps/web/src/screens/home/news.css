@@ -1,0 +1,21 @@
+/* A line that says something worked: the success colours, as a notice has the error's. */
+.news {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md);
+  border: 1px solid var(--success);
+  border-radius: var(--radius-card-inner);
+  background: var(--success-ground);
+  text-align: start;
+}
+
+.news > .icon {
+  color: var(--success-ink);
+}
+
+.news__text {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-xs) 0;
+}

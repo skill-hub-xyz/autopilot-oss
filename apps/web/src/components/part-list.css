@@ -1,0 +1,44 @@
+/* A plan's parts: one to a line, in the order their pull requests are to be merged. */
+.part-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+/* A repository's chip and what belongs to it, on one line. */
+.part {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  white-space: nowrap;
+}
+
+/* The part's place in the order, or the mark that its pull request is merged or closed. */
+.part__step {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-size-small);
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.part__step .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.part__step[data-state="merged"] {
+  color: var(--success-ink);
+}
+
+.part__step[data-state="closed"] {
+  color: var(--text-disabled);
+}
+
+.part__state {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}
