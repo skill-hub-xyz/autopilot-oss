@@ -5,12 +5,12 @@ container of its own, Codex reviews it, Autopilot explains the change in plain w
 person merges from one web app. It runs on one machine with Docker Compose, or in a Kubernetes
 cluster with Helm, for one person or a whole GitHub organization.
 
-[![Watch the 2-minute launch video](docs/media/launch.gif)](docs/media/launch.mp4)
+https://github.com/user-attachments/assets/51a3e8c8-6647-45b0-8355-8e82fe9857bb
 
 The launch video, under two minutes: a ticket goes to production without leaving Autopilot, then
 what it cost, for the team and for each person, and what the security scans found. It is filmed
 on the app's sample data by [`scripts/launch-video`](scripts/launch-video/README.md).
-Voice generated with AI.
+Voice generated with AI. The file is in the repository too: [docs/media/launch.mp4](docs/media/launch.mp4).
 
 [Run it](#run-it) ·
 [Try it on sample data](#try-the-web-app-in-a-minute) ·

@@ -96,3 +96,19 @@ The one thing changed in the app's picture: the "Sample data" chip in the top ba
 The title card and the closing card take their mark from the app itself: SkillHub's mark where
 the app shows it, else the mark that leads the sidebar. The closing card's last line, "Developed
 by SkillHub" and its site, is `CREDIT` in `config.mjs`.
+
+## The README's player
+
+GitHub plays a video inside a README only from a file uploaded to GitHub as an attachment, and
+the limit for a repository on a free plan is 10 MB. So the README's video line is the address of
+such a copy, not `docs/media/launch.mp4`. After making the video again, make a copy under the
+limit and attach it to a pull request with GitHub's CLI:
+
+```sh
+ffmpeg -i docs/media/launch.mp4 -c:v libx264 -preset veryslow -crf 22 -maxrate 1000k -bufsize 2400k \
+  -pix_fmt yuv420p -c:a aac -b:a 96k -movflags +faststart launch-readme.mp4
+gh pr create --attach launch-readme.mp4
+```
+
+GitHub writes the copy's address into the pull request's description. Put that address on a line
+of its own in the README, in place of the old one.
