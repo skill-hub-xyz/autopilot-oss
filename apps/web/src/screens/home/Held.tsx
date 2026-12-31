@@ -17,15 +17,24 @@ export const heldIn = (tickets: readonly TicketRow[]): HeldTicket[] =>
     .sort((a, b) => Date.parse(a.held.since) - Date.parse(b.held.since));
 
 /**
- * Waiting to start: the tickets Autopilot holds because Linear has them as blocked by tickets
- * not merged yet. Nothing here waits on a person: each starts by itself once what blocks it is
- * in. Each row says what it waits for and leads to the ticket's page, where it can be started
- * anyway. None held: the region is not there.
+ * Waiting to start: the tickets Autopilot holds until the tickets they start after have merged,
+ * whether the wait was set in Autopilot or Linear has them as blocked. Nothing here waits on a
+ * person: each starts by itself once what it waits for is in. Each row says what it waits for and
+ * leads to the ticket's page, where it can be started anyway; See the Queue shows them all with
+ * their lines. None held: the region is not there.
  */
 export function Held({ tickets, now }: { tickets: HeldTicket[]; now: number }) {
   if (tickets.length === 0) return null;
   return (
-    <Card title="Waiting to start">
+    <Card
+      title="Waiting to start"
+      end={
+        // The Queue draws them all, with what each starts after.
+        <Link className="text-link" href={`${PATHS.development}?tab=queue`}>
+          See the Queue
+        </Link>
+      }
+    >
       {tickets.map((row) => {
         const age = formatAge(row.held.since, now);
         const page = isReady(PATHS.feature) ? pathTo(PATHS.feature, { key: row.key }) : null;

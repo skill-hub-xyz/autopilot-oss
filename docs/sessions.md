@@ -40,7 +40,9 @@ The shapes are in `packages/core/src/ask.ts`, and the new event kinds (`ask`, `a
      from the commit, or left out), a `run` event says the skill is not available and
      Claude decides, as with no pick.
    - The skills are read from the runner's own clone, which the agent cannot write to, as
-     regular files only: no links, plain names, at most 200 files and 1 MB in all. A
+     regular files only: no links, plain names, at most 200 files and 1 MB in all, from the
+     first 200 folders (by name) that hold a SKILL.md. The Send sheet and Settings → Skills
+     read every SKILL.md of those same folders, so a name they find free is free in a run. A
      SKILL.md keeps only the `name` and `description` of its frontmatter: tools allowed
      without asking, hooks and a model are not the repository's to set. The agent copies
      them into its home itself.
@@ -60,7 +62,13 @@ The shapes are in `packages/core/src/ask.ts`, and the new event kinds (`ask`, `a
      Docker, no simulator, no sign-in, nothing kept for the next run, the limits on a
      command). Claude writes none of it, and nothing of it is kept.
 2. Claude calls `mcp__autopilot__ask` with 1 to 4 questions, or `mcp__autopilot__plan`
-   with a summary, steps and done-when.
+   with a summary, steps and done-when. Before it asks how something outside its repository
+   behaves, it looks the ticket up with `mcp__autopilot__ticket` and reads the code with
+   `mcp__autopilot__repository`, the session's two other tools, which answer at once and never
+   wait on the person ([how-it-works.md](how-it-works.md#what-a-run-can-look-up-and-read)).
+   The ticket's own pictures and files are in a read-only folder before it starts; another
+   ticket's come with `mcp__autopilot__ticket` and `files: true`
+   ([how-it-works.md](how-it-works.md#a-tickets-pictures-and-files)).
    - A plan goes to Codex first. Codex's concerns go back to Claude as the tool's
      result, at most twice. Then the plan goes to the person with Codex's verdict. When
      Codex does not run or gives no verdict, the plan goes without one. Codex's reading
@@ -107,6 +115,71 @@ The shapes are in `packages/core/src/ask.ts`, and the new event kinds (`ask`, `a
 Phases: the run is in Clarify from "Started Claude Code", moves to Plan review when the
 plan goes to Codex, and to Implement when the plan is approved or Claude first changes a
 file. An ask after that stays in the phase the run is in.
+
+## Answered by Autopilot
+
+Two switches in Settings, Runs (the card "Automatic") let Autopilot answer an ask by itself.
+Both are off by default: a person answers every question and approves every plan. A third,
+Merge automatically, lets the tick merge a ticket that is ready by a strict rule, only for
+approvals Codex gives after it was turned on; it is off by default too, and
+`docs/how-it-works.md` (Merging by itself) says what it does. A save that changes nothing keeps
+a switch's who and when.
+They are kept in one document in the bucket, `config/run-auto.json`,
+`{ v: 1, approvePlans: { on, by, at }, takeRecommended: { on, by, at }, autoMerge: { on, by, at } }`,
+written by an admin with `POST /api/settings/run-auto` (one switch at a time, a conditional
+write over the version read). A document missing, broken or of another version is all off;
+a switch is on only when it says exactly `true`, and one an older document leaves out is off;
+switches that cannot be read are all off, and the recent notes say why.
+
+- **Recommended answers.** The `ask` tool takes `recommended: true` on an option: at most one
+  on a question where one option is picked, any number where several may be.
+  `checkQuestions` holds the rule; the tool's description and the session's prompt say when
+  to mark (when the code, the ticket or good practice gives a clear answer; never for a
+  decision only the person can make) and never to write "(Recommended)" into a label, which
+  is never read. A mark changes neither an ask's labels nor what an answer may pick, so an
+  ask answered in an earlier run is still known again (`sameOptions`). Pages show the mark
+  as "Recommended" whatever the switches say.
+- **When it answers.** Only as an ask is first kept, in `POST /runs/ask` (`openPending` in
+  `apps/api/src/web/runs/sessions.ts`), with the switches read afresh, by `autoAnswerOf`
+  (core `ask.ts`):
+  - **Approve plans automatically:** a plan whose Codex review was made (it says approved,
+    or still asks for changes) is approved. A plan with no review (Codex did not run, or
+    gave no verdict) waits for a person; so would one a review called blocked, which no
+    worker sends today (its plan reviews say approved, changes or nothing).
+  - **Take Claude's recommended answers:** an ask in which every question has a
+    recommendation is answered with exactly the recommended options, and no words of its
+    own. One question without one leaves the whole ask for a person. The repository check's
+    question has no recommendation to give, and is put to the person as before.
+  - It is decided once, before anything is kept: the ask is kept either waiting for a
+    person or already answered by Autopilot, in one conditional write of `pending.json`.
+    No reader (Needs you, the frame, the run's page, alerts, push) ever finds an ask
+    Autopilot answers waiting. Then come its record in `answers/<askId>.json`, the ticket's
+    history, the run's record and Home's kept copy dropped, each safe to make twice.
+  - A worker's call made again for the same ask (its reply was lost) decides nothing anew:
+    one kept waiting stays a person's whatever the switches say now, and is alerted once as
+    before; one answered or withdrawn sends no alert and is not answered again. When it
+    finds Autopilot's answer kept, it finishes what follows it, should the first call have
+    died midway. A call held up until its ask was answered and a later ask took its place is
+    told the answer in `answers/<askId>.json` and writes nothing over what came after. An
+    ask waiting when a switch is turned on, or left for later, stays a
+    person's. A switch turned off holds from the next ask kept: an ask being kept in that
+    same moment may still be answered.
+- **How it is marked.** The record is `{ v, askId, answer, by: "Autopilot", at, auto: true }`.
+  Every reader tells it from a person's by `auto`, never by `by`: the worker's `answer` event
+  (`auto: true`, titled "Autopilot approved the plan, once Codex had reviewed it" or
+  "Autopilot took Claude's recommended answers"), the run's record (`answers[].auto`, so
+  Insights counts no person's approval and no person's wait), and the ticket's history
+  (`entries[].auto`, so a later run is told the answer was Autopilot's). Nothing is put in
+  Needs you, nobody is alerted, and nothing is posted to Linear: a live answer never is.
+- **What Claude is told.** An approval says Autopilot approved the plan by itself, without a
+  person, and to implement it now; when Codex's last look still asked for changes, its notes
+  follow, worded as notes to build by and not a refusal. Taken recommendations say nobody was
+  asked and that the options Claude recommended were picked.
+- **Older parts.** A worker from before the switches (24ce2ca8) reads the record as a
+  person's: `by` is a login by its rule, and it never reads `auto`, so it is told "Autopilot
+  approved the plan. Implement it now." without Codex's notes. Its questions carry no marks,
+  so only its plans are ever answered. A control function from before the switches drops the
+  marks as it keeps the ask, which then waits for a person.
 
 ## Waiting
 
@@ -257,6 +330,13 @@ it ends, and the ticket's next run (Try again, the ticket sent again, a request 
 continues it, with the machinery above. Its page says "Picked up the session of run …" and
 "Continues run …, which …, from where it was on <when>".
 
+A ticket a person started over (its page's **Start over**, docs/how-it-works.md, "What it
+keeps") is the one exception: its next run picks up no session, builds on no saved work, and is
+handed none of the earlier runs' answers, notes or endings, whatever they kept. It reads the
+ticket's notes only from that note on, and works on the next free branch. A question an earlier
+run left for later is withdrawn when the ticket is started over, and answering it is refused as
+for a ticket that ran again (`ASK_SUPERSEDED`).
+
 - **What is kept, by how the run ended** (`KeptStop`): Claude's questions and the cut-off runs as
   above; `cannot_do` (Claude Code said it could not do the ticket) and `no_changes` (nothing to
   change) keep the session with Claude's files as a patch, nothing pushed; `failed` (Claude Code
@@ -286,6 +366,12 @@ continues it, with the machinery above. Its page says "Picked up the session of 
   branch (`roundBranch`) says "its pull request was merged or closed, so this run works on a new
   branch". Both still get the history, the ended run's notes included. Explanation runs are tasks
   of their own: they keep no session and write nothing to the history.
+- **On which model.** A new run goes on from a session on the model the ticket's pick, the run
+  before or the repository's binding says, at the effort kept with it. One that names a model
+  no longer offered (Opus 5.5, Sonnet 5.5) means the one that took its place (Opus 5.6, Sonnet
+  5.6): the session is picked up with `--resume` on that model (core's `claude.ts`). One added
+  in Settings, Models and since removed means the default, at the effort kept. A run already
+  started, on a later pass or a restart of the same run, keeps the model it started with.
 - **In the prompt:** the page of facts about this run's own container comes first (a picked-up
   session gets this run's, not the old one's), then the ticket, then its history and the rules
   for using it: the history speaks of the ticket, and reads after it.
@@ -315,8 +401,9 @@ One source for each piece:
 - **Notes for the next run:** Claude's report has a `notes` field. The worker sends it with the
   result (`RunResult.notes`, cleaned as the log is), and the control function appends it to the
   ledger, whatever the run ended with. It is never posted on the ticket.
-- **How each earlier run ended, and why:** Autopilot's notes on the ticket in Linear, read at
-  input time: the first line and the run's quoted account (600 characters). Not copied.
+- **How each earlier run ended, and why:** Autopilot's notes on the ticket, from its own record of
+  them (how-it-works.md, "What it keeps"), read at input time: the first line and the run's quoted
+  account (600 characters). Not copied.
 
 Nothing secret goes in: the control function cleans each entry as `redact` does, the run's own
 token too for notes, and the worker cleans the whole handover with its log's known secrets before
@@ -324,7 +411,9 @@ it reaches a prompt or the page.
 
 **A question asked again** is not put to the person: when Claude's ask names a question answered
 in the history, the gate answers
-it from there ("The person answered this in an earlier run of this ticket…"), and the page shows
+it from there ("The person answered this in an earlier run of this ticket…"; when every answer
+reused was Autopilot's own, "Autopilot took your recommended answer to this…"; when some were,
+"This was answered in an earlier run…", each answer saying whose it was), and the page shows
 "Answered from the ticket's history". When only some of an ask's questions were answered, the
 call is refused with those answers, and Claude asks only the rest. It is the same question only
 when its words and the set of option labels offered both match (case, spacing, end punctuation and
@@ -357,6 +446,9 @@ lost (AWS takes its machine, or it runs out of memory) loses at most a minute of
   whole. Until the files Claude changed are saved, no save is written: a session is never
   picked up without its files. A session the copy no longer matches (Claude Code wrote it
   anew) is copied again into a file of its own.
+- Only Claude Code's session file and the files Claude changed in its own repository are
+  saved: the read-only copies of other repositories (`<work>/others`, beside the agent's
+  folder) never are, and a run that picks the session up makes them again when Claude asks.
 - Only the runner, as root, touches the disk: `tickets` is root's alone (0700). Claude Code
   and every command it starts run as the agent, which can read no ticket's saves, its own
   included. Nothing that holds one of the worker's credentials is saved, and a run whose
@@ -545,7 +637,11 @@ its card The fix, explained, without anyone asking for it.
    its own: it ends when it is done, at the person's Stop, or after 30 minutes of silence.
    An answer past its caps (words, sentences, lines, code names) is sent once to a Claude
    Code that starts afresh, with what to shorten; one still long after that is kept.
-3. The branch is pushed, and the pull request opened or added to.
+3. The branch is pushed (with the App's token), and the pull request opened or added to. A
+   new one is opened by the control function (`POST /runs/pull`), in the name of the run's
+   person where it can, else in the App's (docs/how-it-works.md, "Merges, Update branch and
+   pull requests in a person's name"); a control function from before that leaves the run to
+   open it itself, as before.
 4. The pull request has its number now: the run hands the explanation to the control
    function with it and the commit it pushed (`POST /runs/explanation`), which keeps it
    where the card reads it, `config/explanations/<owner>/<name>/<number>.json`.
@@ -575,7 +671,7 @@ between it is held in the worker, for the seconds the push takes.
   worker starts one (`--session-id`, stream-json input, Bash, Edit and Write) was picked up
   with `--resume`, the three read tools, `--restricted`, another `--json-schema` and its
   prompt on standard input. It kept its id, knew its earlier work, read a file, answered in
-  the new shape, and wrote nothing. Not tried with 2.1.336, the image's pin at the time (it is 2.1.346 now); the
+  the new shape, and wrote nothing. Not tried with 2.1.336, the image's pin at the time (it is 2.1.355 now); the
   Claude Code that starts afresh covers a session that will not be picked up.
 
 ## The tests and checks after Claude
@@ -679,7 +775,8 @@ own records, until its token runs out. `POST /runs/ask` asks Linear, as every ot
   `{ commit, units }` to add a run's verdicts. 409 without a bucket. See above.
 - `POST /runs/ask`: `{ askId, kind, questions | plan, waitUntil, reads? }`. Keeps the pending ask.
   One at a time: 409 while another ask of the run is open. The same ask sent again is
-  taken as done. An earlier ask's answer it writes over is kept in `answers/<askId>.json`
+  taken as done, as it was kept. When Settings, Runs lets it, the ask is kept answered by
+  Autopilot in the same one write, and nobody is alerted (see Answered by Autopilot). An earlier ask's answer it writes over is kept in `answers/<askId>.json`
   first, if it is not there yet; when that cannot be written, the call fails (502) and the
   worker makes it again.
 - `POST /runs/ask/close`: `{ askId, park? }` → `{ ok, closed, answer? }`. Withdraws an ask that was
@@ -698,6 +795,15 @@ own records, until its token runs out. `POST /runs/ask` asks Linear, as every ot
   request. Asks Linear whether the run has ended, as every call but the polls, and nothing
   of GitHub. 400 when it cannot be used (the page is then told so), 403 for another run's
   or another ticket's pull request, 409 without a bucket.
+- `POST /runs/ticket`: `{ key }` → `{ card }`, another ticket's card as text, or `{ refused }`, in
+  words Claude can act on: not the team's ticket, the run's own, one its person could not open
+  in the web app, or one that could not be read just now. Asks Linear whether the run has ended,
+  as every call but the polls.
+- `POST /runs/repository`: `{ name, why, pull? }` → `{ name, owner, repo, cloneUrl, ref, token,
+  expiresAt }`, a token that reads that one repository, given once the read is kept with the
+  run's record; or `{ refused }`: not in Settings, the run's own, the GitHub App not on it, a
+  pull request Autopilot does not hold for a ticket, a read that could not be kept. The worker's
+  runner alone holds the token. Asks Linear whether the run has ended, as every call but the polls.
 - `GET /runs/answer?ask=<askId>`: `{ answer: AnswerRecord | null }`.
 - `GET /runs/messages?after=<seq>`: `{ messages: SessionMessage[] }`, each whole, as many as fit
   2 MB (always the first); the worker reads the rest a few seconds later.
@@ -753,7 +859,7 @@ transcript and a session record can never share a key.
   withdrawal cannot both land: whichever is second finds the ask gone, and says so.
   Nothing is deleted: the control function's role may not delete, and a delete cannot
   wait for a version. A reader takes anything that is not a pending ask as none.
-- `answers/<askId>.json`: the answer again (`AnswerRecord`), written once it was taken,
+- `answers/<askId>.json`: the answer again (`AnswerRecord`, with `auto: true` when Autopilot gave it), written once it was taken,
   for when a later ask has taken `pending.json`'s place. `GET /runs/answer` reads
   `pending.json` first and this record after.
 - `messages.json`: the messages so far (`SessionMessage[]`), each appended over the

@@ -55,7 +55,7 @@ const sendable = (change: Parameters<typeof setup>[0]) => {
 /** A repository whose code reviewer is Sonnet: Claude, like every author. */
 const claudeReviews = (): RepoSkillSettings => {
   const settings = defaultRepoSkillSettings();
-  return { ...settings, bindings: { ...settings.bindings, codeReviewer: { model: "claude-sonnet-5-5", effort: "high" } } };
+  return { ...settings, bindings: { ...settings.bindings, codeReviewer: { model: "claude-sonnet-5-6", effort: "high" } } };
 };
 
 describe("Send, against the repository's reviewers", () => {
@@ -63,7 +63,7 @@ describe("Send, against the repository's reviewers", () => {
     state.settings = null;
     state.asked = [];
     const { deps, labelled } = sendable({ web: WEB_ON, person: ADMIN, issue: unlabelled() });
-    const response = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-5", effort: "high" }), deps);
+    const response = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "high" }), deps);
     expect(response.statusCode).toBe(200);
     expect(labelled).toEqual(["issue-uuid-1"]);
     expect(state.asked).toEqual(["acme/site"]);
@@ -80,9 +80,9 @@ describe("Send, against the repository's reviewers", () => {
   it("refuses a pick that makes the judge the author's kind, with the rule's sentence, and puts no label on", async () => {
     state.settings = claudeReviews();
     const { deps, labelled } = sendable({ web: WEB_ON, person: ADMIN, issue: unlabelled() });
-    const response = await http(send({ ticket: "ENG-42", model: "claude-opus-5-5", effort: "max" }), deps);
+    const response = await http(send({ ticket: "ENG-42", model: "claude-opus-5-6", effort: "max" }), deps);
     expect(response.statusCode).toBe(400);
-    const sentence = bindingsRefusal({ ...claudeReviews().bindings, author: { model: "claude-opus-5-5", effort: "max" } }, false);
+    const sentence = bindingsRefusal({ ...claudeReviews().bindings, author: { model: "claude-opus-5-6", effort: "max" } }, false);
     expect(sentence).toBe(
       "The code reviewer is a Claude model, like the author. A reviewer must be a different kind of model, unless this repository allows the same kind.",
     );
@@ -91,7 +91,7 @@ describe("Send, against the repository's reviewers", () => {
 
     // Allowed the same kind, the pick that is the reviewer's own model is still refused.
     state.settings = { ...claudeReviews(), sameKindAllowed: true };
-    const own = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-5", effort: "high" }), deps);
+    const own = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "high" }), deps);
     expect(JSON.parse(own.body)).toEqual({
       error: "The code reviewer is the same model as the author. A reviewer must never judge its own work: pick another model.",
     });

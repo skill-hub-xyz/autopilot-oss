@@ -180,6 +180,28 @@ describe("saving Claude's work to the shared disk", () => {
     expect(readdirSync(folder()).sort()).toEqual(["save.json", "session-0.jsonl"]);
   });
 
+  it("never saves the read-only copies of other repositories, nor the tickets' files, which sit beside the agent's folder", async () => {
+    // As the runner leaves them (context.ts): the runner's folder, beside the agent's own.
+    const others = path.join(root, "work", "others", "backend", "main");
+    mkdirSync(path.join(others, "src"), { recursive: true });
+    writeFileSync(path.join(others, "src", "roster.ts"), "OTHER-REPOSITORY-CODE\n");
+    // And the tickets' pictures and files beside them (ticket-files.ts), an archive unpacked.
+    const tickets = path.join(root, "work", "others", "tickets", "ENG-42", "design-concept");
+    mkdirSync(tickets, { recursive: true });
+    writeFileSync(path.join(tickets, "index.html"), "TICKET-FILE-CONTENT\n");
+    const s = saver();
+    claudeWrites('{"type":"user"}\n');
+    writeFileSync(path.join(repo, "README.md"), "# Web, changed\n");
+    expect(await s.finish({ stop: "ended" })).toBe(true);
+    const record = saved();
+    const kept = readdirSync(folder()).map((name) => readFileSync(path.join(folder(), name), "utf8")).join("\n");
+    expect(kept).toContain("# Web, changed");
+    expect(kept).not.toContain("OTHER-REPOSITORY-CODE");
+    expect(kept).not.toContain("TICKET-FILE-CONTENT");
+    expect(kept).not.toContain("others/");
+    expect(readdirSync(folder()).sort()).toEqual([record.patch!.file, "save.json", "session-0.jsonl"].sort());
+  });
+
   it("starts the copy again, in a file of its own, when Claude Code writes its session anew", async () => {
     const s = saver();
     claudeWrites('{"type":"user","n":1}\n');
@@ -311,7 +333,7 @@ describe("picking up a save from the shared disk", () => {
     const skills = { ...defaultRunSkills(), invariants: "docs/invariants.md" };
     const claude = { model: "claude-sonnet-5-5", effort: "high" };
     expect(resumingFrom({ ...record, skills, claude }, { runId: RUN })).toMatchObject({ skills, claude });
-    const unread = resumingFrom({ ...record, skills: { off: "all" }, claude: { model: "gpt", effort: "high" } }, { runId: RUN });
+    const unread = resumingFrom({ ...record, skills: { off: "all" }, claude: { model: "--model", effort: "high" } }, { runId: RUN });
     expect(unread.skills).toBeUndefined();
     expect(unread.claude).toBeUndefined();
     expect(unread.sessionId).toBe(SESSION);

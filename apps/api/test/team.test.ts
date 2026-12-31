@@ -1,6 +1,6 @@
 import { TEST_ORG } from "../../../packages/core/test/repositories";
 import { describe, expect, it } from "vitest";
-import { signSession, type Session, type TeamData } from "@autopilot/core";
+import { SHIPPED_MODELS, signSession, type Session, type TeamData } from "@autopilot/core";
 import type { GitHubPerson, OrgMember } from "@autopilot/connectors/github";
 import type { LinearTeamPerson } from "@autopilot/connectors/linear";
 import { createHash } from "node:crypto";
@@ -217,6 +217,134 @@ describe("who may come in", () => {
   });
 });
 
+describe("who may come in, on a copy that kept the list before another copy changed it", () => {
+  /**
+   * Two copies of the function with one bucket and one clock. `here` read the list half a minute
+   * ago, so it keeps it for half a minute more; `there` reads it from GitHub again a minute after
+   * it last did, as the tick does, and moves the stamp. Reads of the list and of the stamp, by
+   * either copy, are counted.
+   */
+  async function copies() {
+    const org = madeUpOrg({ members: [OWNER, DEV, QA], linear: LINEAR });
+    const bucket = taggedObjects();
+    const stamp = stampObjects(bucket.saved);
+    const clock = { now: NOW };
+    const reads = { list: 0, stamp: 0 };
+    const getTagged = bucket.getJsonTagged;
+    bucket.getJsonTagged = async (key) => {
+      if (key === MEMBERS_KEY) reads.list++;
+      return getTagged(key);
+    };
+    const getJson = stamp.getJson;
+    stamp.getJson = async (key) => {
+      if (key === STAMP_KEY) reads.stamp++;
+      return getJson(key);
+    };
+    const copy = () => {
+      const made = setup({ web: WEB_ON, person: null });
+      made.deps.ui.team = teamPortWith(bucket, org);
+      made.deps.ui.objects = stamp;
+      made.deps.now = () => clock.now;
+      return made;
+    };
+    const here = copy();
+    const there = copy();
+    await refreshMembers(there.deps);
+    clock.now += 30_000;
+    // Here, a moment ago: the list as it was, and the stamp as it was.
+    expect(bodyOf(await call(here.deps, "GET", "/api/session", OWNER)).role).toBe("admin");
+    expect(bodyOf(await call(here.deps, "GET", "/api/session", DEV)).role).toBe("member");
+    /** GitHub says `members` from now on, and the other copy reads them, keeps them and moves the stamp. */
+    const change = async (members: OrgMember[]) => {
+      org.members = members;
+      clock.now += 31_000;
+      expect(await refreshMembers(there.deps)).not.toBe("");
+      clock.now += 1_000;
+      reads.list = 0;
+      reads.stamp = 0;
+    };
+    return { here, there, org, reads, clock, change };
+  }
+  const pauseAs = (deps: Deps, as: OrgMember | typeof FIXED) => call(deps, "POST", "/api/pause", as, { paused: true });
+
+  it("refuses an owner made a member since on an admin's route at once, a write as a read, and the route is not asked", async () => {
+    const { here, change } = await copies();
+    await change([{ ...OWNER, owner: false }, DEV, QA]);
+    const write = await pauseAs(here.deps, OWNER);
+    expect([write.statusCode, bodyOf(write)]).toEqual([403, { error: "admins only" }]);
+    expect(here.config.saved.pause).toBeUndefined();
+    const read = await call(here.deps, "GET", "/api/settings/runs-at-once", OWNER);
+    expect([read.statusCode, bodyOf(read)]).toEqual([403, { error: "admins only" }]);
+    expect(bodyOf(await call(here.deps, "GET", "/api/session", OWNER)).role).toBe("member");
+  });
+
+  it("tells the session of an owner made a member since that they are a member", async () => {
+    const { here, reads, change } = await copies();
+    await change([{ ...OWNER, owner: false }, DEV, QA]);
+    const session = await call(here.deps, "GET", "/api/session", OWNER);
+    expect([session.statusCode, bodyOf(session).role]).toEqual([200, "member"]);
+    // The stamp once, and the list again because the stamp moved.
+    expect(reads).toEqual({ list: 1, stamp: 1 });
+  });
+
+  it("refuses a person taken out of the organization since as one not in it", async () => {
+    const { here, change } = await copies();
+    await change([OWNER, QA]);
+    for (const [method, path] of [["GET", "/api/home"], ["GET", "/api/session"], ["GET", "/api/stamp"]] as const) {
+      const out = await call(here.deps, method, path, DEV);
+      expect([path, out.statusCode, bodyOf(out)]).toEqual([path, 403, { error: "no access", login: DEV.login, org: TEST_ORG, why: "not-member" }]);
+    }
+  });
+
+  it("lets a member made an owner since into an admin's route at once", async () => {
+    const { here, change } = await copies();
+    await change([OWNER, { ...DEV, owner: true }, QA]);
+    expect((await pauseAs(here.deps, DEV)).statusCode).toBe(200);
+    expect(here.config.saved.pause).toMatchObject({ paused: true });
+  });
+
+  it("reads the list no more while nothing has changed, and the stamp once for each call", async () => {
+    const { here, reads, clock } = await copies();
+    clock.now += 1_000;
+    reads.list = 0;
+    reads.stamp = 0;
+    expect((await pauseAs(here.deps, OWNER)).statusCode).toBe(200);
+    expect(reads).toEqual({ list: 0, stamp: 1 });
+    // The pause moved the stamp, by this copy: what it kept from before is read again, once.
+    clock.now += 1_000;
+    expect((await call(here.deps, "GET", "/api/home", DEV)).statusCode).toBe(200);
+    expect((await call(here.deps, "GET", "/api/home", DEV)).statusCode).toBe(200);
+    expect(reads).toEqual({ list: 1, stamp: 3 });
+    // The stamp's own route: one read of it, and its answer as before.
+    reads.stamp = 0;
+    const stamped = await call(here.deps, "GET", "/api/stamp", DEV);
+    expect([stamped.statusCode, typeof bodyOf(stamped).stamp]).toEqual([200, "string"]);
+    expect(reads.stamp).toBe(1);
+  });
+
+  it("reads nothing of the bucket for a call that is not signed in, or whose session does not verify", async () => {
+    const { here, reads } = await copies();
+    reads.list = 0;
+    reads.stamp = 0;
+    const expired = signSession({ v: 1, ...who(OWNER), exp: NOW_SECONDS - 60 }, RUN_KEY);
+    const forged = signSession({ v: 1, ...who(OWNER), exp: NOW_SECONDS + 3600 }, "f".repeat(40));
+    for (const authorization of [undefined, "Bearer not-a-session", `Bearer ${expired}`, `Bearer ${forged}`]) {
+      for (const [method, path] of [["GET", "/api/stamp"], ["GET", "/api/session"], ["POST", "/api/pause"]] as const) {
+        const out = await http(httpEvent(method, path, method === "POST" ? "{}" : "", { origin: ORIGIN, ...(authorization ? { authorization } : {}) }), here.deps);
+        expect([path, out.statusCode]).toEqual([path, 401]);
+      }
+    }
+    expect(reads).toEqual({ list: 0, stamp: 0 });
+  });
+
+  it("lets the accounts set at install in as admins whatever the list says", async () => {
+    const { here, change } = await copies();
+    await change([{ ...OWNER, owner: false }, QA]);
+    expect((await pauseAs(here.deps, FIXED)).statusCode).toBe(200);
+    expect(bodyOf(await call(here.deps, "GET", "/api/session", FIXED)).role).toBe("admin");
+  });
+});
+
 /** Every route only an admin may call. A new route that is an admin's must be added here. */
 const ADMIN_ROUTES = [
   "GET /api/people",
@@ -225,7 +353,9 @@ const ADMIN_ROUTES = [
   "GET /api/security/settings",
   "GET /api/settings/connectors",
   "GET /api/settings/connectors/config",
+  "GET /api/settings/models",
   "GET /api/settings/repositories",
+  "GET /api/settings/run-auto",
   "GET /api/settings/runs-at-once",
   "GET /api/settings/skills/imported/:name",
   "GET /api/settings/skills/imported/:name/newer",
@@ -241,6 +371,10 @@ const ADMIN_ROUTES = [
   "POST /api/settings/connectors/:field/save",
   "POST /api/settings/connectors/:field/test",
   "POST /api/settings/connectors/test",
+  "POST /api/settings/models/check",
+  "POST /api/settings/models/default",
+  "POST /api/settings/models/remove",
+  "POST /api/settings/run-auto",
   "POST /api/settings/runs-at-once",
   "POST /api/settings/skills/changes/:from/:to/read",
   "POST /api/settings/skills/copies/:copy/read",
@@ -285,6 +419,8 @@ describe("what only an admin may do", () => {
     expect((await call(deps, "GET", "/api/settings/account", DEV)).statusCode).toBe(200);
     const shell = await call(deps, "GET", "/api/shell", DEV);
     expect(bodyOf(shell)).toMatchObject({ role: "member", attention: [] });
+    // The models a person may pick come with the frame, to a member too (Settings, Models is an admin's).
+    expect(bodyOf(shell).models).toEqual(SHIPPED_MODELS);
     expect(bodyOf(await call(deps, "GET", "/api/shell", OWNER)).role).toBe("admin");
   });
 });

@@ -7,6 +7,7 @@ import {
   signSession,
   readUsageNote,
   repositories,
+  setRepositories,
   partRun,
   readPlanRecord,
   signPlanRecord,
@@ -24,6 +25,7 @@ import { handle } from "../src/handler";
 import * as say from "../src/messages";
 import type { Deps, NextJob, StartJob } from "../src/ports";
 import { MAX_OTHER_DIFF_CHARS } from "../src/runs";
+import { tick } from "../src/tick";
 import { questionsIn } from "../src/home";
 import { answerRun, pendingKey, type Restart, type SessionObjects } from "../src/web/runs/sessions";
 import type { StartOutcome } from "../src/start";
@@ -186,6 +188,7 @@ describe("a ticket whose title names no repository", () => {
       issueId: ISSUE_ID,
       issueKey: "ENG-42",
       exp: NOW / 1000 + 14 * 24 * 60 * 60,
+      startOvers: 0,
     });
     // Starting it mints nothing at GitHub.
     expect(tokens).toEqual([]);
@@ -194,9 +197,9 @@ describe("a ticket whose title names no repository", () => {
     expect(firstLine(comments[0])).toBe("**Autopilot** is finding which repository this ticket needs.");
     for (const repo of [BACKEND, MOBILE, WEB]) expect(comments[0]).toContain(`\`${repo}\``);
     // A quick look: Sonnet at medium effort, whatever the ticket's own pick (that rules the coding runs).
-    expect(environment.AUTOPILOT_CLAUDE_MODEL).toBe("claude-sonnet-5-5");
+    expect(environment.AUTOPILOT_CLAUDE_MODEL).toBe("claude-sonnet-5-6");
     expect(environment.AUTOPILOT_CLAUDE_EFFORT).toBe("medium");
-    expect(comments[0]).toContain("- Model: `claude-sonnet-5-5` at `medium` effort");
+    expect(comments[0]).toContain("- Model: `claude-sonnet-5-6` at `medium` effort");
     expect(lastLine(comments[0])).toBe(`Run ${PLAN_RUN} started.`);
     expect(say.readNote(comments[0]!)).toMatchObject({ kind: "plan_started", state: "started" });
     expect(jobs).toEqual([
@@ -509,11 +512,44 @@ describe("the plan on the ticket", () => {
     expect(say.saysEnded(`Looks done.\n\nRun ${run} ended.`, run)).toBe(false);
   });
 
-  it("is told on the ticket when Linear does not take the plan", async () => {
+  it("goes ahead with a plan Linear does not take, and gives Linear its short note in its place", async () => {
     const scene = setup({ issue: structuredClone(PLAIN) });
     await run(startJob(), scene.deps);
     const token = scene.launches[0]!.environment.AUTOPILOT_RUN_TOKEN!;
-    const linear = await scene.deps.linear();
+    // Linear refuses the plan's comment for its length, with and without its id.
+    const post = scene.linearFake.postNote!;
+    scene.linearFake.postNote = async (issueId, id, body) => {
+      if (body.includes("Autopilot's own copy of this choice")) throw new HttpError("Linear", 400, "body is too long");
+      return await post(issueId, id, body);
+    };
+    const usage = [{ company: "anthropic", step: "plan", model: "claude-opus-5-5", effort: "max", costUsd: 1.5, tokens: { input: 100, output: 9_000, cacheRead: 400_000, cacheWrite: 20_000 }, turns: 12, ms: 300_000 }];
+    const response = await report(scene, token, { status: "planned", summary: "Planned.", plan: PLAN, usage });
+    expect(response.statusCode).toBe(200);
+    // Linear's timeline is whole: a short note in the plan's place, which says the plan goes
+    // ahead and where it is, and keeps what was picked and what the session used.
+    expect(scene.comments).toHaveLength(2);
+    expect(firstLine(scene.comments[1])).toBe("**Autopilot** picked 2 repositories for this ticket: backend, web.");
+    expect(say.readNotes([scene.comments[1]!])[0]?.kind).toBe("planned");
+    expect(readUsageNote(scene.comments[1]!)).toEqual(usage);
+    expect(scene.comments[1]).toContain("> The plan was made, but Linear did not take the comment that holds it: the plan is in Autopilot, on the ticket's page.\n>\n> Linear answered 400: body is too long");
+    expect(scene.comments[1]).toContain("Part 1's coding run starts now.");
+    expect(scene.comments[1]).not.toContain("Autopilot's own copy of this choice");
+    expect(scene.comments[1]).not.toContain(PLAN.parts[0]!.task.split("\n")[0]!);
+    expect(lastLine(scene.comments[1])).toBe(`Run ${PLAN_RUN} ended.`);
+    // Autopilot's own record keeps the whole plan, and the plan goes ahead.
+    const kept = await scene.notes.read(ISSUE_ID);
+    expect(firstLine(kept.at(-1)!.body)).toBe("**Autopilot** picked 2 repositories for this ticket: backend, web.");
+    expect(kept.at(-1)).toMatchObject({ shortened: true });
+    expect(scene.jobs.at(-1)).toEqual(nextJob(0));
+  });
+
+  it("without a record of its notes, is told on the ticket that nothing was started when Linear does not take the plan, as before", async () => {
+    const scene = setup({ issue: structuredClone(PLAIN) });
+    await run(startJob(), scene.deps);
+    const token = scene.launches[0]!.environment.AUTOPILOT_RUN_TOKEN!;
+    // No storage for the record: Linear's notes are the only ones.
+    delete (scene.deps as { ownNotes?: unknown }).ownNotes;
+    const linear = scene.linearFake;
     scene.deps.linear = async () => ({
       ...linear,
       createComment: async (issueId, body) => {
@@ -528,7 +564,7 @@ describe("the plan on the ticket", () => {
     expect(firstLine(scene.comments[1])).toBe("**Autopilot** could not finish this run.");
     // What the planning session used is still counted: the pages read it from this last note.
     expect(readUsageNote(scene.comments[1]!)).toEqual(usage);
-    expect(scene.comments[1]).toContain("Linear did not take the comment that holds it");
+    expect(scene.comments[1]).toContain("Linear did not take the comment that holds it, so nothing was started.");
     expect(lastLine(scene.comments[1])).toBe(`Run ${PLAN_RUN} ended.`);
     expect(scene.jobs.filter((job) => job.kind === "next")).toHaveLength(0);
   });
@@ -584,6 +620,58 @@ describe("the plan on the ticket", () => {
     });
     expect(firstLine(broken.comments[1])).toBe("**Autopilot** could not finish this run.");
     expect(broken.comments[1]).not.toContain("not its comments");
+  });
+});
+
+describe("Autopilot's own record of its notes, under a plan", () => {
+  const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+
+  /** The ticket's plan, its first part, its result and the second part, then the label again: what each step decided. */
+  async function story(change: Partial<World> = {}) {
+    const scene = setup({ issue: structuredClone(PLAIN), ...change });
+    const said: unknown[] = [];
+    said.push(await run(startJob(), scene.deps));
+    const planToken = scene.launches[0]!.environment.AUTOPILOT_RUN_TOKEN!;
+    const planned = await report(scene, planToken, { status: "planned", summary: "Planned.", plan: PLAN });
+    said.push([planned.statusCode, planned.body]);
+    said.push(await run(nextJob(0), scene.deps));
+    const one = await report(scene, scene.launches[1]!.environment.AUTOPILOT_RUN_TOKEN!, openedBackend);
+    said.push([one.statusCode, one.body]);
+    said.push(await run(nextJob(1), scene.deps));
+    said.push(await run(startJob({ deliveryId: "delivery-2" }), scene.deps));
+    return { scene, said };
+  }
+
+  it("decides each start as it would without another install's notes on the ticket", async () => {
+    // Another install, with the same key, had the same delivery from Linear's webhook: it checked the
+    // ticket's repositories under the same run id, and started a part, after the record began.
+    const theirs = [
+      { id: "their-1", body: say.planStartedComment({ runId: PLAN_RUN, taskId: "f".repeat(32), repos: [BACKEND, WEB] }), createdAt: ago(10) },
+      { id: "their-2", body: say.startedComment({ repo: BACKEND, branch: PLAN_BRANCH, runId: "e".repeat(12), taskId: "e".repeat(32), part: { part: 1, of: 1 } }), createdAt: ago(9) },
+    ];
+    const without = await story({ notesSince: ago(20) });
+    const withTheirs = await story({ notesSince: ago(20), foreign: { [ISSUE_ID]: theirs } });
+    expect(withTheirs.said).toEqual(without.said);
+    expect(withTheirs.scene.comments).toEqual(without.scene.comments);
+    expect(withTheirs.scene.jobs).toEqual(without.scene.jobs);
+    expect(withTheirs.scene.launches).toHaveLength(3);
+  });
+
+  it("goes on while Linear takes no note: the worker hears 200, the next part starts, and the tick posts each note once", async () => {
+    const down = new HttpError("Linear", 503, "unavailable");
+    const { scene, said } = await story({ postError: down });
+    expect(said.slice(1, 4)).toEqual([[200, JSON.stringify({ ok: true })], expect.objectContaining({ outcome: "started" }), [200, JSON.stringify({ ok: true })]]);
+    expect(scene.launches).toHaveLength(3);
+    expect(scene.comments).toEqual([]);
+    // The record holds every note, in order: each start and each end.
+    const kept = (await scene.notes.read(ISSUE_ID)).map((entry) => entry.body.split("\n").at(-1));
+    expect(kept).toEqual([`Run ${PLAN_RUN} started.`, `Run ${PLAN_RUN} ended.`, expect.stringMatching(/started\.$/), expect.stringMatching(/ended\.$/), expect.stringMatching(/started\.$/), expect.any(String)]);
+    scene.world.postError = undefined;
+    await tick(scene.deps);
+    expect(scene.comments.map((comment) => comment.split("\n").at(-1))).toEqual(kept);
+    const posted = scene.comments.length;
+    await tick(scene.deps);
+    expect(scene.comments).toHaveLength(posted);
   });
 });
 
@@ -722,6 +810,7 @@ describe("the parts of a plan", () => {
       branch: PLAN_BRANCH,
       exp: NOW / 1000 + 14 * 24 * 60 * 60,
       plan: { runId: PLAN_RUN, chain: PLAN_RUN, part: 0 },
+      startOvers: 0,
     });
     expect(scene.tokens).toEqual([{ repo: "api", access: "read" }]);
 
@@ -1559,7 +1648,7 @@ describe("the repository check", () => {
     const claims = verifyRunToken(part.token, RUN_KEY, NOW / 1000) as CodeClaims;
     expect(claims.repo).toBe(WEB);
     // The coding run is the ticket's own: its pick, not the check's model.
-    expect(part.launch.environment.AUTOPILOT_CLAUDE_MODEL).toBe("claude-opus-5-5");
+    expect(part.launch.environment.AUTOPILOT_CLAUDE_MODEL).toBe("claude-opus-5-6");
     const input = await inputOf(scene, part.token);
     expect(input.plan).toMatchObject({
       part: 1,
@@ -1651,6 +1740,70 @@ describe("the repository check", () => {
     withSessions(fresh.deps);
     await run(startJob(), fresh.deps);
     expect((await inputOf(fresh, fresh.launches[0]!.environment.AUTOPILOT_RUN_TOKEN!)).chosen).toBeUndefined();
+  });
+
+  it("checks afresh, with no earlier answer in hand, once the ticket was started over", async () => {
+    const scene = setup({ issue: structuredClone(PLAIN) });
+    const saved = withSessions(scene.deps);
+    await run(startJob(), scene.deps);
+    expect((await report(scene, scene.launches[0]!.environment.AUTOPILOT_RUN_TOKEN!, unsure)).statusCode).toBe(200);
+    const ask = readPendingAsk(saved.get(pendingKey(PLAN_RUN)))!;
+    const restart: Restart = async () => ({ statusCode: 200, headers: {}, body: JSON.stringify({ ok: true, restarted: true }) });
+    const answered = await answerRun(
+      {
+        request: {} as Parameters<typeof answerRun>[0]["request"],
+        params: { id: PLAN_RUN },
+        query: new URLSearchParams(),
+        body: { askId: ask.askId, answer: { kind: "questions", answers: [{ picked: [WEB] }] } },
+        who: { v: 1, ...ADMIN, exp: NOW / 1000 + 3600, role: "admin" },
+        deps: scene.deps,
+        web: { origin: ORIGIN, adminIds: [4242] },
+      },
+      restart,
+    );
+    expect(JSON.parse(answered.body)).toEqual({ ok: true, resumes: true });
+    // A person started the ticket over instead: the check that follows is given no pick.
+    scene.comments.push(say.startOverComment("octo-cat"));
+    expect((await run(startJob({ deliveryId: "delivery-2" }), scene.deps)).outcome).toBe("started");
+    expect(firstLine(scene.comments.at(-1))).toBe("**Autopilot** is finding which repository this ticket needs.");
+    expect((await inputOf(scene, scene.launches.at(-1)!.environment.AUTOPILOT_RUN_TOKEN!)).chosen).toBeUndefined();
+  });
+
+  it("keeps a question a person can answer when two repositories' long names would label them alike", async () => {
+    // One long name under two owners: as labels go, the same repository twice, before.
+    const same = "the-same-long-service-name-under-two-owners-of-it";
+    setRepositories(
+      TEST_REPOS.map((target) =>
+        target.key === "mobile"
+          ? { ...target, owner: "first-owner-with-a-long-name-for-it", name: same }
+          : target.key === "web"
+            ? { ...target, owner: "second-owner-with-a-long-name-for-it", name: same }
+            : target,
+      ),
+    );
+    const scene = setup({ issue: structuredClone(PLAIN) });
+    const saved = withSessions(scene.deps);
+    await run(startJob(), scene.deps);
+    expect((await report(scene, scene.launches[0]!.environment.AUTOPILOT_RUN_TOKEN!, unsure)).statusCode).toBe(200);
+    const ask = readPendingAsk(saved.get(pendingKey(PLAN_RUN)));
+    expect(ask?.kind === "questions" && ask.questions[0]!.options.map((option) => option.label)).toEqual([`${same} (web)`, `${same} (mobile)`]);
+    const restart: Restart = async () => ({ statusCode: 200, headers: {}, body: JSON.stringify({ ok: true, restarted: true }) });
+    const answered = await answerRun(
+      {
+        request: {} as Parameters<typeof answerRun>[0]["request"],
+        params: { id: PLAN_RUN },
+        query: new URLSearchParams(),
+        body: { askId: ask!.askId, answer: { kind: "questions", answers: [{ picked: [`${same} (mobile)`] }] } },
+        who: { v: 1, ...ADMIN, exp: NOW / 1000 + 3600, role: "admin" },
+        deps: scene.deps,
+        web: { origin: ORIGIN, adminIds: [4242] },
+      },
+      restart,
+    );
+    expect(JSON.parse(answered.body)).toEqual({ ok: true, resumes: true });
+    // The pick reads back to its one repository, not the first with a label like it.
+    expect((await run(startJob({ deliveryId: "delivery-2" }), scene.deps)).outcome).toBe("started");
+    expect((await inputOf(scene, scene.launches.at(-1)!.environment.AUTOPILOT_RUN_TOKEN!)).chosen).toEqual({ repos: ["mobile"], by: "octo-cat" });
   });
 
   it("still shows the question as text where the bucket could not keep it", async () => {

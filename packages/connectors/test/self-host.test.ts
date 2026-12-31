@@ -1,11 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { GetSecretValueCommand, PutSecretValueCommand } from "@aws-sdk/client-secrets-manager";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { KeyedSecret, TokenSecret } from "../src/aws-sm";
-import { DockerEngine, DockerRunner, LABELS, demultiplex, nanosOf } from "../src/docker";
+import { CREATED_GRACE_MS, DockerEngine, DockerRunner, INSTALL_STOP_CODE, LABELS, STOPPING_HOLD_MS, demultiplex, nanosOf } from "../src/docker";
 import { FileSecrets, SECRET_KEY_FILE, installSecretKey, type SecretsClient } from "../src/file-secrets";
 import { FileStore, etagOf, wholeBucket } from "../src/file-store";
 import { lineMatcher } from "../src/log-filter";
@@ -221,12 +221,26 @@ interface Box {
   id: string;
   name: string;
   spec: { Image: string; Env: string[]; Labels: Record<string, string>; HostConfig: Record<string, unknown> };
-  status: "created" | "running" | "exited";
+  status: "created" | "running" | "exited" | "dead";
   exitCode: number;
   created: string;
   finished?: string;
+  /** Docker's last error of the container: a failed removal's, once one failed. */
+  error?: string;
   logs: string[];
   waiters: ServerResponse[];
+}
+
+/** Something a call waits for, and how long at most. */
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  const within = async (ms: number) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([opened, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
+  };
+  return { open, within };
 }
 
 class StandInDocker {
@@ -234,6 +248,31 @@ class StandInDocker {
   readonly calls: string[] = [];
   images = new Set(["example/worker:latest"]);
   failStart = false;
+  /** The container is made, and the answer never reaches the caller. */
+  loseCreateAnswer = false;
+  /** What happens while a container is being stopped, before it ends: its worker reports, say. */
+  onStop?: (name: string) => Promise<void>;
+  /**
+   * Containers whose next stops fail, by name: how many more do, and whether the container ends
+   * all the same (the answer is lost, not the stop).
+   */
+  readonly failStop = new Map<string, { times: number; endsAnyway?: boolean }>();
+  /**
+   * Containers whose next removals fail, by name, and how many more do. As Docker does, a failed
+   * removal leaves the container dead, with the removal's error as its own, and Docker no longer
+   * gives a dead container's logs.
+   */
+  readonly failRemove = new Map<string, number>();
+  /**
+   * A container that two tidy away at once, by name, the second a step behind the first: its read
+   * of the log is answered only once the first has removed the container, and that removal waits
+   * until the read was asked for, so that the second saw the container ended before it was gone.
+   * Neither waits longer than a few seconds: a tidying that never comes holds nothing up for good.
+   */
+  twoAtOnce?: string;
+  private logReads = 0;
+  private readonly secondAsked = gate();
+  private readonly firstRemoved = gate();
   server: Server;
 
   constructor() {
@@ -274,6 +313,7 @@ class StandInDocker {
       const name = url.searchParams.get("name")!;
       if (this.boxes.has(name)) return this.send(response, 409, { message: "Conflict. The container name is already in use" });
       this.boxes.set(name, { id: name, name, spec, status: "created", exitCode: 0, created: new Date().toISOString(), logs: [], waiters: [] });
+      if (this.loseCreateAnswer) return void response.destroy();
       return this.send(response, 201, { Id: name });
     }
     if (request.method === "POST" && url.pathname === "/images/create") {
@@ -303,13 +343,18 @@ class StandInDocker {
           Name: `/${box.name}`,
           Created: box.created,
           Config: { Labels: box.spec.Labels },
-          State: { Status: box.status, ExitCode: box.exitCode, OOMKilled: false, StartedAt: box.created, FinishedAt: box.finished ?? "0001-01-01T00:00:00Z" },
+          State: { Status: box.status, ExitCode: box.exitCode, OOMKilled: false, Error: box.error ?? "", StartedAt: box.created, FinishedAt: box.finished ?? "0001-01-01T00:00:00Z" },
         });
       case "POST wait":
         if (box.status === "exited") return this.send(response, 200, { StatusCode: box.exitCode });
         box.waiters.push(response);
         return;
       case "GET logs": {
+        if (box.status === "dead") return this.send(response, 409, { message: "can not get logs from container which is dead or marked for removal" });
+        if (box.name === this.twoAtOnce && ++this.logReads === 2) {
+          this.secondAsked.open();
+          await this.firstRemoved.within(4_000);
+        }
         // Framed as Docker frames a container's output without a terminal: an 8-byte head per part.
         const text = Buffer.from(box.logs.map((line) => `${line}\n`).join(""));
         const head = Buffer.alloc(8);
@@ -325,10 +370,25 @@ class StandInDocker {
       case "POST stop":
         // Docker answers once the container has ended; 304 when it had already.
         if (box.status !== "running") return this.send(response, 304);
+        if ((this.failStop.get(box.name)?.times ?? 0) > 0) {
+          const failing = this.failStop.get(box.name)!;
+          failing.times -= 1;
+          if (failing.endsAnyway) this.end(box.name, 143);
+          return this.send(response, 500, { message: "the engine is busy" });
+        }
+        await this.onStop?.(box.name);
         this.end(box.name, 143);
         return this.send(response, 204);
       case "DELETE ":
+        if ((this.failRemove.get(box.name) ?? 0) > 0) {
+          this.failRemove.set(box.name, this.failRemove.get(box.name)! - 1);
+          box.status = "dead";
+          box.error = "unable to remove filesystem: unlinkat /var/lib/docker/containers/x/mounts/shm: device or resource busy";
+          return this.send(response, 500, { message: box.error });
+        }
+        if (box.name === this.twoAtOnce) await this.secondAsked.within(3_000);
         this.boxes.delete(box.name);
+        if (box.name === this.twoAtOnce) this.firstRemoved.open();
         return this.send(response, 204);
       default:
         return this.send(response, 404, { message: `not in the stand-in: ${action}` });
@@ -436,7 +496,7 @@ describe("the runner on the Docker socket", () => {
     expect(await runner.describe(arn)).toMatchObject({ lastStatus: "STOPPED", stopCode: "UserInitiated" });
   });
 
-  it("stops every worker of its own install at once, as Stop does, and leaves none on the network", async () => {
+  it("stops every worker of its own install at once, as the install's stop and not a person's, and leaves none on the network", async () => {
     const first = await start("acacacacacac");
     const second = await start("bdbdbdbdbdbd");
     const done = await start("cececececece");
@@ -452,17 +512,280 @@ describe("the runner on the Docker socket", () => {
       logs: [],
       waiters: [],
     } as never);
-    expect(await runner.stopAll(1_000)).toBe(2);
-    expect(docker.calls.filter((call) => call.endsWith("/stop"))).toHaveLength(2);
+    // A person stopped this one already, its mark as a person's Stop has always been kept (the time
+    // alone): theirs it stays.
+    const stoppedByPerson = await start("dfdfdfdfdfdf");
+    const personTask = stoppedByPerson.split("/").pop()!;
+    await mkdir(path.join(dir, "workers"), { recursive: true });
+    await writeFile(path.join(dir, "workers", `${personTask}.stop`), new Date().toISOString());
+    // While each is being stopped, its worker reports, and is read as stopped by the install.
+    const asItStops: unknown[] = [];
+    docker.onStop = async (name) => void asItStops.push(await runner.describe(`docker:task/${name.replace("autopilot-worker-", "")}`));
+    expect(await runner.stopAll(1_000)).toBe(3);
+    expect(docker.calls.filter((call) => call.endsWith("/stop"))).toHaveLength(3);
     expect([...docker.boxes.keys()]).toEqual(["autopilot-worker-other"]);
-    // Each as a person's Stop ends it, its log kept.
+    expect(asItStops).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ lastStatus: "RUNNING", stopCode: INSTALL_STOP_CODE }),
+        expect.objectContaining({ lastStatus: "RUNNING", stopCode: "UserInitiated" }),
+      ]),
+    );
+    // Each the install's stop ends, its log kept: not a person's Stop.
     for (const arn of [first, second]) {
-      expect(await runner.describe(arn)).toMatchObject({ lastStatus: "STOPPED", stopCode: "UserInitiated", exitCode: 143 });
+      expect(await runner.describe(arn)).toMatchObject({ lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE, stoppedReason: "Autopilot was stopped or upgraded", exitCode: 143 });
       expect((await runner.read(arn.split("/").pop()!))?.lines.map((line) => line.message)).toEqual(["worker started"]);
     }
+    expect(await runner.describe(stoppedByPerson)).toMatchObject({ lastStatus: "STOPPED", stopCode: "UserInitiated" });
     expect(await runner.describe(done)).toMatchObject({ lastStatus: "STOPPED", stopCode: "EssentialContainerExited", exitCode: 0 });
     // Nothing left to stop.
+    docker.onStop = undefined;
     expect(await runner.stopAll(1_000)).toBe(0);
+  });
+
+  it("is stopping from the start of its stop until the API starts again, or a stop that did not go through is old", async () => {
+    let now = Date.now();
+    const timed = new DockerRunner({
+      engine: new DockerEngine(path.join(dir, "d.sock")),
+      image: "example/worker:latest",
+      recordsDir: path.join(dir, "workers"),
+      install: "autopilot",
+      workerEnvironment: async () => workerEnv,
+      now: () => now,
+    });
+    expect(await timed.installStopping()).toBe(false);
+    await timed.stopAll(1_000);
+    expect(await timed.installStopping()).toBe(true);
+    await timed.installStarted();
+    expect(await timed.installStopping()).toBe(false);
+    await timed.stopAll(1_000);
+    now += STOPPING_HOLD_MS + 1_000;
+    expect(await timed.installStopping()).toBe(false);
+    // Its mark sits with the workers' records, and is not taken for one.
+    expect(await timed.recentTasks()).toEqual([]);
+  });
+
+  it("stops a worker started while the others stop, so that none is left on the network", async () => {
+    await start("efefefefefef");
+    let late: string | null = null;
+    docker.onStop = async () => {
+      if (late === null) late = await start("fafafafafafa");
+    };
+    expect(await runner.stopAll(1_000)).toBe(2);
+    expect(docker.boxes.size).toBe(0);
+    expect(await runner.describe(late!)).toMatchObject({ lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE });
+  });
+
+  it("tries a worker whose stop failed again, counts only the workers Docker says have ended, and keeps a person's Stop theirs", async () => {
+    const once = (await start("abababababab")).split("/").pop()!;
+    const fine = (await start("bcbcbcbcbcbc")).split("/").pop()!;
+    const lost = (await start("cdcdcdcdcdcd")).split("/").pop()!;
+    const person = (await start("dededededede")).split("/").pop()!;
+    await mkdir(path.join(dir, "workers"), { recursive: true });
+    await writeFile(path.join(dir, "workers", `${person}.stop`), new Date().toISOString());
+    const name = (taskId: string) => `autopilot-worker-${taskId}`;
+    // One fails once; one's answer is lost though it ends; a person's Stop fails once too.
+    docker.failStop.set(name(once), { times: 1 });
+    docker.failStop.set(name(lost), { times: 1, endsAnyway: true });
+    docker.failStop.set(name(person), { times: 1 });
+    // The one that ended is tidied away by its own end and by the next round, the two at once.
+    docker.twoAtOnce = name(lost);
+    expect(await runner.stopAll(1_000)).toBe(4);
+    const stops = (taskId: string) => docker.calls.filter((call) => call === `POST /containers/${name(taskId)}/stop`).length;
+    expect([stops(once), stops(fine), stops(lost), stops(person)]).toEqual([2, 1, 1, 2]);
+    expect(docker.boxes.size).toBe(0);
+    for (const taskId of [once, fine, lost]) {
+      expect(await runner.describe(`docker:task/${taskId}`)).toMatchObject({ lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE });
+    }
+    // Tried twice, the person's is still theirs: the install wrote no mark of its own over it.
+    expect(await runner.describe(`docker:task/${person}`)).toMatchObject({ lastStatus: "STOPPED", stopCode: "UserInitiated" });
+  });
+
+  it("keeps who stopped a worker that two tidy away at once: the slower, finding the mark of the stop gone with the faster, goes by what was kept", async () => {
+    // The API and `stop-workers`, a process of its own: two runners on the same socket and records.
+    const make = () =>
+      new DockerRunner({
+        engine: new DockerEngine(path.join(dir, "d.sock")),
+        image: "example/worker:latest",
+        recordsDir: path.join(dir, "workers"),
+        install: "autopilot",
+        workerEnvironment: async () => workerEnv,
+        watch: false,
+      });
+    const [api, other] = [make(), make()];
+    const arn = await api.launch({ issueKey: "ENG-42", clientToken: "run-bdbdbdbdbdbd", environment: { AUTOPILOT_RUN_ID: "bdbdbdbdbdbd" } });
+    const taskId = arn.split("/").pop()!;
+    const name = `autopilot-worker-${taskId}`;
+    // A person's Stop: the worker ends, the mark of who asked beside its record-to-be.
+    expect(await api.stopRun(taskId, "bdbdbdbdbdbd", "Stopped in a test")).toMatchObject({ kind: "stopped" });
+    expect(await api.describe(arn)).toMatchObject({ lastStatus: "STOPPED", stopCode: "UserInitiated" });
+    docker.twoAtOnce = name;
+    await Promise.all([api.sweep(), other.sweep()]);
+    // Both saw it ended and read its log; the slower kept its record after the faster took the mark.
+    expect(docker.calls.filter((call) => call === `GET /containers/${name}/logs`)).toHaveLength(2);
+    expect(docker.calls.filter((call) => call === `DELETE /containers/${name}`)).toHaveLength(2);
+    expect(docker.boxes.size).toBe(0);
+    for (const runner of [api, other]) {
+      expect(await runner.describe(arn)).toMatchObject({ lastStatus: "STOPPED", stopCode: "UserInitiated", stoppedReason: "Task stopped by user", exitCode: 143 });
+    }
+  }, 15_000);
+
+  it("gives up on a worker whose stop keeps failing after its rounds, and does not count it", async () => {
+    const stuck = (await start("efefefefefef")).split("/").pop()!;
+    const fine = (await start("fafafafafafa")).split("/").pop()!;
+    const lines: string[] = [];
+    const counted = new DockerRunner({
+      engine: new DockerEngine(path.join(dir, "d.sock")),
+      image: "example/worker:latest",
+      recordsDir: path.join(dir, "workers"),
+      install: "autopilot",
+      workerEnvironment: async () => workerEnv,
+      say: (line) => lines.push(line),
+    });
+    // Its last stop's answer is lost, though it ends: a last look counts it and tidies it away.
+    const third = (await start("acacacacacac")).split("/").pop()!;
+    docker.failStop.set(`autopilot-worker-${stuck}`, { times: Number.POSITIVE_INFINITY });
+    docker.failStop.set(`autopilot-worker-${third}`, {
+      times: 3,
+      get endsAnyway() {
+        return this.times === 0;
+      },
+    });
+    expect(await counted.stopAll(1_000)).toBe(2);
+    expect(docker.calls.filter((call) => call === `POST /containers/autopilot-worker-${stuck}/stop`)).toHaveLength(3);
+    expect(docker.calls.filter((call) => call === `POST /containers/autopilot-worker-${third}/stop`)).toHaveLength(3);
+    expect([...docker.boxes.keys()]).toEqual([`autopilot-worker-${stuck}`]);
+    expect(await counted.describe(`docker:task/${fine}`)).toMatchObject({ lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE });
+    expect(await counted.describe(`docker:task/${third}`)).toMatchObject({ lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE });
+    expect(lines).toContain("1 worker could not be stopped and is still running");
+  });
+
+  /** A runner as the install's stop makes it (stop-workers): it watches no worker's end. */
+  const stopper = (say?: (line: string) => void) =>
+    new DockerRunner({
+      engine: new DockerEngine(path.join(dir, "d.sock")),
+      image: "example/worker:latest",
+      recordsDir: path.join(dir, "workers"),
+      install: "autopilot",
+      workerEnvironment: async () => workerEnv,
+      watch: false,
+      ...(say ? { say } : {}),
+    });
+  const launchOn = async (on: DockerRunner, runId: string) =>
+    (await on.launch({ issueKey: "ENG-42", clientToken: `run-${runId}`, environment: { AUTOPILOT_RUN_ID: runId } })).split("/").pop()!;
+  const removals = (taskId: string) => docker.calls.filter((call) => call === `DELETE /containers/autopilot-worker-${taskId}`).length;
+
+  it("removes in its next round a worker whose removal failed, its record the same and its mark gone, a person's Stop still theirs", async () => {
+    const lines: string[] = [];
+    const install = stopper((line) => lines.push(line));
+    const flaky = await launchOn(install, "abcabcabcabc");
+    const person = await launchOn(install, "bcdbcdbcdbcd");
+    const fine = await launchOn(install, "cdecdecdecde");
+    docker.boxes.get(`autopilot-worker-${flaky}`)!.logs.push(`${new Date().toISOString()} saved, and stopping`);
+    await mkdir(path.join(dir, "workers"), { recursive: true });
+    await writeFile(path.join(dir, "workers", `${person}.stop`), new Date().toISOString());
+    // The removal of two fails once, as a busy engine's does: their records are kept, their marks taken.
+    docker.failRemove.set(`autopilot-worker-${flaky}`, 1);
+    docker.failRemove.set(`autopilot-worker-${person}`, 1);
+    expect(await install.stopAll(1_000)).toBe(3);
+    expect([removals(flaky), removals(person), removals(fine)]).toEqual([2, 2, 1]);
+    expect(docker.boxes.size).toBe(0);
+    for (const taskId of [flaky, fine]) {
+      const described = await install.describe(`docker:task/${taskId}`);
+      expect(described).toMatchObject({ lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE, stoppedReason: "Autopilot was stopped or upgraded", exitCode: 143 });
+      expect(described).not.toHaveProperty("containerReason");
+    }
+    expect(await install.describe(`docker:task/${person}`)).toMatchObject({ lastStatus: "STOPPED", stopCode: "UserInitiated", stoppedReason: "Task stopped by user", exitCode: 143 });
+    expect(await install.describe(`docker:task/${person}`)).not.toHaveProperty("containerReason");
+    // The log kept by the first try is the one kept: the second could not read it again.
+    expect((await install.read(flaky))?.lines.map((line) => line.message)).toEqual(["worker started", "saved, and stopping"]);
+    expect((await readdir(path.join(dir, "workers"))).filter((file) => file.endsWith(".stop"))).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+
+  it("says once, and does not throw, when a worker's container cannot be removed at all; the others are stopped and removed", async () => {
+    const lines: string[] = [];
+    const install = stopper((line) => lines.push(line));
+    const stuck = await launchOn(install, "defdefdefdef");
+    const fine = await launchOn(install, "efaefaefaefa");
+    docker.failRemove.set(`autopilot-worker-${stuck}`, Number.POSITIVE_INFINITY);
+    // Its stop went through: it counts as stopped.
+    expect(await install.stopAll(1_000)).toBe(2);
+    // Tried in each of the three rounds and in the last look; the other, once.
+    expect([removals(stuck), removals(fine)]).toEqual([4, 1]);
+    expect([...docker.boxes.keys()]).toEqual([`autopilot-worker-${stuck}`]);
+    expect(await install.describe(`docker:task/${stuck}`)).toMatchObject({ lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE, exitCode: 143 });
+    expect(await install.describe(`docker:task/${fine}`)).toMatchObject({ lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE, exitCode: 143 });
+    expect(lines).toEqual([expect.stringMatching(/^A worker that ended could not be removed: Docker answered 500: unable to remove filesystem/)]);
+  });
+
+  it("says how a worker ended as its first tidy kept it when its removal failed, not by the removal's error", async () => {
+    const quiet = stopper();
+    const arn = await quiet.launch({ issueKey: "ENG-42", clientToken: "run-fbfbfbfbfbfb", environment: { AUTOPILOT_RUN_ID: "fbfbfbfbfbfb" } });
+    const taskId = arn.split("/").pop()!;
+    const name = `autopilot-worker-${taskId}`;
+    docker.end(name, 1);
+    docker.failRemove.set(name, 1);
+    expect(await quiet.sweep()).toBe("");
+    // Left dead, with the removal's error as its own: that is not why the worker ended.
+    expect(docker.boxes.get(name)).toMatchObject({ status: "dead", error: expect.stringContaining("unable to remove filesystem") });
+    const described = await quiet.describe(arn);
+    expect(described).toMatchObject({ lastStatus: "STOPPED", stopCode: "EssentialContainerExited", exitCode: 1, runId: "fbfbfbfbfbfb" });
+    expect(described).not.toHaveProperty("containerReason");
+    const listed = (await quiet.recentTasks()).find((one) => one.taskId === taskId);
+    // The next tidy keeps the same, and removes it.
+    expect(await quiet.sweep()).toBe("1 ended worker(s) removed");
+    expect(docker.boxes.size).toBe(0);
+    expect(await quiet.describe(arn)).toEqual(described);
+    expect((await quiet.recentTasks()).find((one) => one.taskId === taskId)).toEqual(listed);
+    expect((await quiet.read(taskId))?.lines.map((line) => line.message)).toEqual(["worker started"]);
+  });
+
+  it("starts a worker its own launch made and never started, when the same launch comes again", async () => {
+    // The answer to the create is lost, as when the API stops between the create and the start.
+    docker.loseCreateAnswer = true;
+    await expect(start("adadadadadad")).rejects.toThrow();
+    const [name] = [...docker.boxes.keys()];
+    expect(docker.boxes.get(name!)!.status).toBe("created");
+    docker.loseCreateAnswer = false;
+    const arn = await start("adadadadadad");
+    expect(docker.boxes.get(name!)!.status).toBe("running");
+    expect(await runner.describe(arn)).toMatchObject({ lastStatus: "RUNNING", runId: "adadadadadad" });
+    // Once started, the same launch again starts nothing more.
+    const starts = docker.calls.filter((call) => call.endsWith("/start")).length;
+    expect(await start("adadadadadad")).toBe(arn);
+    expect(docker.calls.filter((call) => call.endsWith("/start"))).toHaveLength(starts);
+    // Its end is watched, as a worker's own launch watches it.
+    docker.end(name!, 0);
+    for (let i = 0; i < 50 && docker.boxes.size > 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(docker.boxes.size).toBe(0);
+  });
+
+  it("says a worker made and never started failed to start, and removes it: it no longer counts as running", async () => {
+    let now = Date.now();
+    const timed = new DockerRunner({
+      engine: new DockerEngine(path.join(dir, "d.sock")),
+      image: "example/worker:latest",
+      recordsDir: path.join(dir, "workers"),
+      install: "autopilot",
+      workerEnvironment: async () => workerEnv,
+      now: () => now,
+    });
+    docker.loseCreateAnswer = true;
+    const failed = await timed.launch({ issueKey: "ENG-42", clientToken: "run-aeaeaeaeaeae", environment: { AUTOPILOT_RUN_ID: "aeaeaeaeaeae" } }).catch(() => null);
+    expect(failed).toBeNull();
+    docker.loseCreateAnswer = false;
+    const [name] = [...docker.boxes.keys()];
+    const arn = `docker:task/${name!.replace("autopilot-worker-", "")}`;
+    expect(await timed.countRunning()).toBe(1);
+    // Within the grace, a launch may still start it.
+    await timed.sweep();
+    expect(docker.boxes.size).toBe(1);
+    now += CREATED_GRACE_MS + 1_000;
+    expect(await timed.sweep()).toContain("1 ended worker(s) removed");
+    expect(docker.boxes.size).toBe(0);
+    expect(await timed.countRunning()).toBe(0);
+    expect(await timed.findForIssue("ENG-42")).toEqual([]);
+    expect(await timed.describe(arn)).toMatchObject({ lastStatus: "STOPPED", stopCode: "TaskFailedToStart", runId: "aeaeaeaeaeae" });
   });
 
   it("says a worker that could not start failed to start, as ECS does", async () => {

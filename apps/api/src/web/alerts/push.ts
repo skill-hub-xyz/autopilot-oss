@@ -13,7 +13,8 @@ import { publicBaseUrl, type HttpRequest } from "../../http";
 import type { Deps } from "../../ports";
 import type { TaggedObjects } from "../ops/port";
 import { NO_LIST, entryOf, keptMembers } from "../team/members";
-import { assigneeOfTicket, ownView, sees } from "../team/mine";
+import { UpstreamError } from "../../home";
+import { assigneeOfTicket, ownView, peopleForAlerts, sees, sentByOf } from "../team/mine";
 
 /**
  * Alerts on a person's computer when Claude asks, with Autopilot open or not: Web Push. A
@@ -332,10 +333,13 @@ const ticketOfAlert = (alert: Pick<PushAlert, "path">): string | null => /^\/(?:
 
 /**
  * The browsers of the people who see the alert's ticket: an admin's as a member's, by their own
- * view. When Linear cannot say whose the ticket is, everyone it would have gone to gets it: an
- * alert lost is worse than one too many.
+ * view, and by the one rule (team/mine.ts): an unassigned ticket someone sent, or created, is
+ * theirs. Null when that cannot be read now (Linear, who sent it, or the people's links): the
+ * alert then goes to nobody and is not given, so the tick tries it again (moments.ts,
+ * retryAlerts) until it can be read, and gives it up as any other. Its words hold a line of the
+ * ticket, which the door would refuse another member.
  */
-async function toWhoseTicket(deps: Deps, alert: Pick<PushAlert, "path">, owners: Owners): Promise<Owners> {
+async function toWhoseTicket(deps: Deps, alert: Pick<PushAlert, "path">, owners: Owners): Promise<Owners | null> {
   const raw = ticketOfAlert(alert);
   if (raw === null) return owners;
   let key: string;
@@ -345,17 +349,23 @@ async function toWhoseTicket(deps: Deps, alert: Pick<PushAlert, "path">, owners:
     return owners;
   }
   let assignee: Awaited<ReturnType<typeof assigneeOfTicket>>;
+  let sender: string | null = null;
+  let people: Awaited<ReturnType<typeof peopleForAlerts>>;
   try {
     assignee = await assigneeOfTicket(deps, key);
+    if (assignee === null) {
+      sender = (await sentByOf(deps, key))?.login ?? null;
+      if (sender === null) return owners;
+    }
+    people = await peopleForAlerts(deps);
   } catch (error) {
-    deps.recent.note("push", `whose ${key} is could not be read, so its alert goes to everyone: ${safeReason(error)}`);
-    return owners;
+    deps.recent.note("push", `whose ${key} is could not be read: ${safeReason(error instanceof UpstreamError ? error.cause : error)}`);
+    return null;
   }
-  if (assignee === null) return owners;
   const allowed: PushBrowser[] = [];
   for (const browser of owners.allowed) {
     if (browser.accountId === undefined) continue;
-    if (sees(await ownView(deps, { id: browser.accountId, role: "member" }), assignee)) allowed.push(browser);
+    if (sees(await ownView(deps, { id: browser.accountId, role: "member", login: browser.login }, people), assignee, sender)) allowed.push(browser);
   }
   return { ...owners, allowed };
 }
@@ -501,15 +511,21 @@ export async function sendAlert(deps: Deps, alert: Omit<PushAlert, "v">, contact
  * may use Autopilot now). Not given when the bucket, the key or the list of accounts could not
  * be read, or no push service took it: worth trying again.
  */
-export async function deliverAlert(deps: Deps, alert: Omit<PushAlert, "v">, contact: string): Promise<boolean> {
-  return (await pushAlert(deps, alert, contact)).given;
+export async function deliverAlert(deps: Deps, alert: Omit<PushAlert, "v">, contact: string, to?: readonly number[]): Promise<boolean> {
+  return (await pushAlert(deps, alert, contact, undefined, to)).given;
 }
 
+/**
+ * `to`: the accounts it is for, by GitHub's number (a review asked of one person, a review that
+ * landed for the ticket's person): only their browsers, among those who may use Autopilot now.
+ * Left out: the people whose view holds the alert's ticket.
+ */
 async function pushAlert(
   deps: Deps,
   alert: Omit<PushAlert, "v">,
   contact: string,
   only?: string,
+  to?: readonly number[],
 ): Promise<{ outcomes: PushOutcome[]; given: boolean }> {
   const port = deps.ui.alerts;
   const objects = port.objects;
@@ -528,7 +544,18 @@ async function pushAlert(
     }
     // An alert of a ticket goes to the people whose ticket it is: its assignee, or anyone while
     // nobody is assigned (Team, step 2). A test alert, of no ticket, goes as before.
-    owners = only === undefined ? await toWhoseTicket(deps, alert, known) : known;
+    const whose =
+      to !== undefined
+        ? { ...known, allowed: known.allowed.filter((browser) => browser.accountId !== undefined && to.includes(browser.accountId)) }
+        : only === undefined
+          ? await toWhoseTicket(deps, alert, known)
+          : known;
+    // Whose its ticket is could not be read: sent to nobody now, and not given.
+    if (whose === null) {
+      deps.recent.note("push", `${alert.id} not sent: whose its ticket is could not be read`);
+      return { outcomes: [], given: false };
+    }
+    owners = whose;
     const key = owners.allowed.length > 0 ? await pushKey(objects, false) : null;
     const payload = Buffer.from(JSON.stringify({ v: 1, ...alert } satisfies PushAlert));
     sent = key === null ? [] : await Promise.all(

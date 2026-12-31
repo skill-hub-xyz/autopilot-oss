@@ -819,6 +819,48 @@ describe("the task of a scan or a gathering that was lost", () => {
       expect((await http(asApp("POST", "/api/security/scans", JSON.stringify({ repo: SHOP })), deps)).statusCode).toBe(200);
       expect(launches).toHaveLength(1);
     });
+
+    it("holds the claim back too, when the hold comes on after the summary was first read", async () => {
+      const ask = { repository: seen(SHOP_ID, SHOP), trigger: "schedule" as const, by: null, baseUrl: ORIGIN };
+      // A tick gives the twentieth up as lost while GitHub is asked for the head.
+      const { deps, saved, launches } = secured();
+      saved.set(SECURITY_KEYS.data, manifest());
+      saved.set(SECURITY_KEYS.summary, { ...summaryIn(saved), lostTasks: ids(LOST_SCANS_HOLD - 1) });
+      deps.ui.security.head = async () => {
+        saved.set(SECURITY_KEYS.summary, { ...summaryIn(saved), lostTasks: ids(LOST_SCANS_HOLD) });
+        return COMMIT_1;
+      };
+      expect(await launchScan(deps, ask)).toEqual({ refused: SECURITY_SAID.lostStopping, reason: "lostStopping" });
+      expect(launches).toHaveLength(0);
+      expect(summaryIn(saved).repositories[String(SHOP_ID)]?.going ?? null).toBeNull();
+
+      // The tick's write lands between the claim's read and its write: the claim reads again, and is held.
+      const raced = secured();
+      raced.saved.set(SECURITY_KEYS.data, manifest());
+      raced.saved.set(SECURITY_KEYS.summary, { ...summaryIn(raced.saved), lostTasks: ids(LOST_SCANS_HOLD - 1) });
+      const putJsonIf = raced.objects.putJsonIf;
+      let ticked = false;
+      raced.objects.putJsonIf = async (key, value, condition) => {
+        if (key === SECURITY_KEYS.summary && !ticked) {
+          ticked = true;
+          raced.saved.set(SECURITY_KEYS.summary, { ...summaryIn(raced.saved), lostTasks: ids(LOST_SCANS_HOLD) });
+        }
+        return await putJsonIf(key, value, condition);
+      };
+      const refused = await http(asApp("POST", "/api/security/scans", JSON.stringify({ repo: SHOP })), raced.deps);
+      expect(refused.statusCode).toBe(409);
+      expect(bodyOf(refused)).toEqual({ error: SECURITY_SAID.lostStopping });
+      expect(ticked).toBe(true);
+      expect(raced.launches).toHaveLength(0);
+      expect(summaryIn(raced.saved).repositories[String(SHOP_ID)]?.going ?? null).toBeNull();
+
+      // Under the hold all along, the scan is claimed and started as before.
+      const fine = secured();
+      fine.saved.set(SECURITY_KEYS.data, manifest());
+      fine.saved.set(SECURITY_KEYS.summary, { ...summaryIn(fine.saved), lostTasks: ids(LOST_SCANS_HOLD - 1) });
+      expect(await launchScan(fine.deps, ask)).toMatchObject({ started: { trigger: "schedule", commit: COMMIT_1 } });
+      expect(fine.launches).toHaveLength(1);
+    });
   });
 
   it("reads a list kept from before as it was, and only a list past the hard bound is cut, to its newest", () => {

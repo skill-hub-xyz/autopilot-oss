@@ -6,13 +6,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseRunEventLine, type RunEvent } from "@autopilot/core";
+import { DEFAULT_CLAUDE, parseRunEventLine, type RunEvent } from "@autopilot/core";
 import { RunEvents } from "../src/emit";
 import { exec } from "../src/exec";
 import { RunLog } from "../src/log";
 import { decideSignIn, needsClaudeToken, runTaskMode, type TaskContext } from "../src/modes";
 import { runCredentialTest } from "../src/modes/connector-test";
 import { runPlanRead } from "../src/modes/plan-read";
+import { runModelCheck } from "../src/modes/model-check";
 
 /**
  * The test Settings starts after Claude's token or Codex's key changed: one word from each, with
@@ -64,6 +65,12 @@ if (mode === "refuse") {
   }
   process.exit(1);
 }
+if (who === "claude" && mode === "no-model") {
+  // As an Enterprise plan with the model not turned on answers: the API's own reason.
+  const asked = args[args.indexOf("--model") + 1];
+  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: 400, result: "API Error: 400 model " + asked + " is not enabled for this organization" }));
+  process.exit(1);
+}
 if (who === "claude" && mode === "read") {
   const at = new Date().toISOString();
   process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "s1", apiKeySource: "none" }) + "\n");
@@ -96,7 +103,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function mode(who: "claude" | "codex", what: "ok" | "refuse" | "hang" | "read") {
+function mode(who: "claude" | "codex", what: "ok" | "refuse" | "hang" | "read" | "no-model") {
   writeFileSync(path.join(root, `${who}-mode.txt`), what);
 }
 
@@ -214,6 +221,24 @@ describe("the worker's test of Claude and Codex", () => {
     expectNoCredential(t.everything());
   });
 
+  it("asks Claude on the model runs start on, at low effort", async () => {
+    const t = task();
+    expect(await runCredentialTest(t.ctx)).toBe(0);
+    const args = t.seen("claude").args;
+    expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 2)).toEqual(["--model", DEFAULT_CLAUDE.model]);
+    expect(args.slice(args.indexOf("--effort"), args.indexOf("--effort") + 2)).toEqual(["--effort", "low"]);
+    expect(DEFAULT_CLAUDE.model).toBe("claude-opus-5-6");
+  });
+
+  it("fails with the API's own reason when the sign-in cannot use the model runs start on", async () => {
+    mode("claude", "no-model");
+    const off = task();
+    expect(await runCredentialTest(off.ctx)).toBe(1);
+    const [result] = off.results as [{ claude: { ok: boolean; detail: string } }];
+    expect(result.claude.ok).toBe(false);
+    expect(result.claude.detail).toContain("model claude-opus-5-6 is not enabled for this organization");
+  });
+
   it("does not let one failing hide the other's result", async () => {
     mode("claude", "refuse");
     const t = task();
@@ -320,6 +345,59 @@ describe("the read of the plan", () => {
     expect(await runPlanRead(ctx)).toBe(1);
     expect((results[0] as { failed: string }).failed).toMatch(/\S/);
     expectNoCredential(everything());
+  });
+});
+
+describe("the check of a model an admin asked to add (Settings, Models)", () => {
+  /** A task whose input names `model`, as the control function hands it. */
+  const checking = (model: unknown) => {
+    const made = task();
+    made.ctx.control.input = async () => ({ model, repositories: [] });
+    return made;
+  };
+
+  it("asks Claude for one word on the model it is handed, one this build does not know, at low effort, and asks Codex nothing", async () => {
+    const t = checking("claude-opus-9-1");
+    expect(await runModelCheck(t.ctx)).toBe(0);
+    const args = t.seen("claude").args;
+    expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 2)).toEqual(["--model", "claude-opus-9-1"]);
+    expect(args.slice(args.indexOf("--effort"), args.indexOf("--effort") + 2)).toEqual(["--effort", "low"]);
+    expect(existsSync(path.join(root, "codex-seen.json"))).toBe(false);
+    expect(t.results).toEqual([{ claude: { ok: true, detail: "Claude answered with the Claude plan token this worker was given." } }]);
+    // Its use is handed in as the test's.
+    expect(t.usedSteps).toEqual(["connector_test"]);
+    expect(t.events().at(-1)).toMatchObject({ kind: "end", status: "done" });
+  });
+
+  it("fails with the lab's own reason when the model cannot be used, without the token", async () => {
+    mode("claude", "no-model");
+    const t = checking("claude-opus-9-1");
+    expect(await runModelCheck(t.ctx)).toBe(1);
+    const [result] = t.results as [{ claude: { ok: boolean; detail: string } }];
+    expect(result.claude.ok).toBe(false);
+    expect(result.claude.detail).toContain("model claude-opus-9-1 is not enabled for this organization");
+    expect(t.events().at(-1)).toMatchObject({ kind: "end", status: "failed" });
+  });
+
+  it("scrubs the token when Claude echoes it in a refusal", async () => {
+    mode("claude", "refuse");
+    const refused = checking("claude-opus-9-1");
+    expect(await runModelCheck(refused.ctx)).toBe(1);
+    expect((refused.results[0] as { claude: { detail: string } }).claude.detail).toContain("[redacted]");
+    expectNoCredential(refused.everything());
+  });
+
+  it("runs nothing when it is handed no model's id, or one of another shape", async () => {
+    for (const model of [undefined, "--dangerously-skip-permissions", "claude opus"]) {
+      const t = checking(model);
+      expect(await runModelCheck(t.ctx)).toBe(1);
+      expect(t.results).toEqual([{ claude: { ok: false, detail: "The control function named no model to check." } }]);
+      expect(existsSync(path.join(root, "claude-seen.json"))).toBe(false);
+    }
+  });
+
+  it("is a kind that runs Claude Code and needs its token", () => {
+    expect(needsClaudeToken("model-check")).toBe(true);
   });
 });
 

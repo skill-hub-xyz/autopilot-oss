@@ -5,8 +5,9 @@ import type { RepoChecks } from "./repo-checks";
 import type { TaskState, TaskSummary } from "@autopilot/connectors/aws";
 import type { GitHubPerson, MergedPull, PullState, RepoAccess } from "@autopilot/connectors/github";
 import type { FetchLike } from "@autopilot/connectors/http";
-import type { BlockingIssue, TicketBlocks, BoardIssue, BoardNote, LinearAssignee, LinearComment, LinearIssue, OpenIssue, TicketPeople } from "@autopilot/connectors/linear";
+import type { BlockingIssue, LinkedTickets, TicketBlocks, TicketFilesRead, BoardIssue, BoardNote, LabelledTicket, LinearAssignee, LinearComment, LinearIssue, OpenIssue, TicketPeople } from "@autopilot/connectors/linear";
 import type { ControlSecrets, EnvConfig } from "./config";
+import type { OwnNotes } from "./own-notes";
 import type { Recent } from "./recent";
 import type { PortRuntime } from "./runtime";
 import type { ConfigStore } from "./store";
@@ -90,9 +91,35 @@ export interface LinearPort {
    * asked of a pull request: nothing in them is read for how a run stands.
    */
   comments(issueId: string): Promise<LinearComment[]>;
-  createComment(issueId: string, body: string): Promise<void>;
+  /**
+   * Writes a note on the ticket. Autopilot's own record keeps it first and posts it to Linear
+   * (own-notes.ts): this throws only when the record cannot be written. `short`: what Linear is
+   * given in its place if it refuses the note for being too long, Linear's reason at REFUSAL_SLOT.
+   */
+  createComment(issueId: string, body: string, options?: { short?: string }): Promise<void>;
+  /**
+   * Posts a note under the id Autopilot made for it, and answers the id Linear keeps it under:
+   * that one, or Linear's own when Linear would not take it (LinearClient.postNote). `since`:
+   * when the note was kept, so that a post without the id that got there before is found, not
+   * made twice. Left out: a stand-in that posts by createComment alone. Only the record
+   * (own-notes.ts) calls it.
+   */
+  postNote?(issueId: string, id: string, body: string, since?: string): Promise<string>;
+  /** The comments the key's account wrote on the ticket, with their ids, oldest first: what the record is first made from. Null: no such ticket. */
+  ownComments?(issueId: string): Promise<BoardNote[] | null>;
   /** The tickets Linear has as blocking this one, as they stand now. */
   blockedBy(issueId: string): Promise<BlockingIssue[]>;
+  /**
+   * The tickets linked to this one in Linear: the one it is a part of, those that block it, and
+   * those related to it, either way. Null when Linear has no such ticket. Left out: only what blocks it is read (blockedBy).
+   */
+  linkedTickets?(issueId: string): Promise<LinkedTickets | null>;
+  /**
+   * The ticket's pictures and files, from its text and its attachments (core's ticket-files.ts).
+   * With `expiresInSeconds`, their addresses signed for that long: secrets, handed only to the
+   * run's runner. Null when Linear has no such ticket. Left out: a run is given none.
+   */
+  ticketFiles?(issueId: string, expiresInSeconds?: number): Promise<TicketFilesRead | null>;
   /** The ticket's state, labels and blockers in one request: a held ticket's look. Null when Linear has no such ticket. */
   ticketBlocks(issueId: string): Promise<TicketBlocks | null>;
   viewer(): Promise<{ id: string; name: string }>;
@@ -106,6 +133,11 @@ export interface LinearPort {
   }): Promise<BoardIssue[]>;
   /** Every note on one ticket, oldest first. */
   notes(issueId: string, marker: string): Promise<BoardNote[]>;
+  /**
+   * A page of the board's tickets, lightly (which each is and how it stands), and the next page's
+   * cursor, null at the end: for Insights, to judge the rows of tickets off the board. Left out: not read.
+   */
+  labelledTickets?(input: { teamKey: string; label: string; first: number; after: string | null }): Promise<{ tickets: LabelledTicket[]; next: string | null }>;
   /** A page of the team's tickets with Autopilot's notes, changed since `since`, for Insights' fill of the past. Left out: none can be listed. */
   pastTickets?(input: { teamKey: string; marker: string; since: string; first: number; notes: number; after: string | null }): Promise<{ issues: BoardIssue[]; next: string | null }>;
   /** The team's open tickets, at most `first`, and whether there are more. */
@@ -149,8 +181,15 @@ export interface RepoPort {
   pull(number: number): Promise<PullState | null>;
   /** Every pull request whose changes are on this repository's own branch, open or not, newest first. */
   pullsOnBranch(branch: string): Promise<PullState[]>;
+  /**
+   * Opens a pull request with the token the client was made with: the App's, for a run's pull
+   * request that cannot be opened in its person's name (run-pull.ts). Throws HttpError when GitHub refuses.
+   */
+  openPull(input: { title: string; head: string; base: string; body: string }): Promise<{ url: string; number: number }>;
   /** What a pull request changes, as a diff. Null when the repository has none with that number. */
   pullDiff(number: number): Promise<string | null>;
+  /** What the commit `head`, by its id, changes against the branch `base` (three dots), as a diff. Null when GitHub has no such branch or commit. */
+  commitDiff(base: string, head: string): Promise<string | null>;
   /** How many pull requests are open. `more`: there are more than were counted. */
   /** How many are open; with how many are drafts and when the oldest was opened, when the reader says. */
   openPulls(): Promise<{ count: number; more: boolean; drafts?: number; oldestAt?: string | null }>;
@@ -224,6 +263,8 @@ export interface WebMemory {
   repos?: number;
   /** Whether this copy has read the repositories once: until then it does no repository-scoped work. */
   reposRead?: boolean;
+  /** When this copy last read the models kept in Settings, Models, by its own clock in ms (web/settings/models.ts). */
+  models?: number;
   /** The install seed as this copy last read it, its absence too, and when (web/settings/install-seed.ts). */
   seed?: { at: number; seed: InstallSeed | null };
   /** When this copy last failed to read the install seed, by its own clock in ms. */
@@ -239,12 +280,21 @@ export interface WebMemory {
   webhookFreshAt?: number;
   /** The UTC day this copy kept Home's numbers for in Insights' daily lines, and how many of the four it knew (insights-days.ts). */
   homeDay?: { day: string; known: number };
-  /** The UTC day the tick last tried to keep them, when no Home build had (insights-days.ts). */
-  homeDayTried?: string;
+  /**
+   * The tick's last try to keep them, when no Home build had (insights-days.ts): its UTC day, when
+   * it began by this copy's clock in ms, and whether its build is still going.
+   */
+  homeDayTried?: { day: string; at: number; going: boolean };
   /** Home's four numbers a week before the UTC day `day`, read once a day from Insights' daily lines. Null: not kept yet. */
   homeWeekAgo?: { day: string; value: WeekAgo | null };
   /** When this copy last put Home's board into Insights' rows (dropped tickets), epoch ms. */
   rowsBoardAt?: number;
+  /** When this copy last looked for runs whose record is ahead of their row, epoch ms (insights-mend.ts). */
+  rowsMendAt?: number;
+  /** When this copy last read each such run's record, by run id, epoch ms (insights-mend.ts). */
+  rowsMendLooked?: Map<string, number>;
+  /** When this copy last read the whole list of labelled tickets for Insights' rows, epoch ms (insights-mend.ts). */
+  labelledAt?: number;
   /** The organization's members as this copy last read them from the bucket, by its own clock in ms (web/team/members.ts). */
   members?: { at: number; doc: import("./web/team/members").KeptMembers | null };
   /** When this copy last asked GitHub who is in the organization, by its own clock in ms. */
@@ -253,14 +303,25 @@ export interface WebMemory {
   people?: { at: number; doc: import("./web/team/people").PeopleDoc };
   /** Whose each ticket is, as Linear last said, by ticket key, by this copy's clock in ms (web/team/mine.ts). */
   assignees?: Map<string, { at: number; assignee: LinearAssignee | null }>;
-  /** Who sent each ticket, by key, from Insights' rows, by this copy's clock in ms (web/team/mine.ts). */
-  senders?: { at: number; byKey: Map<string, string> };
-  /** The ticket each run is of, by run id: null when it is of none, kept a minute (web/team/mine.ts). */
-  runTickets?: Map<string, { at: number; ticket: string | null }>;
+  /**
+   * Whose each unassigned ticket is, by key, from Insights' rows, by this copy's clock in ms; with
+   * `linksAt`, when the people's links a creator was found by were read (web/team/mine.ts).
+   */
+  senders?: { at: number; byKey: Map<string, import("./web/team/mine").SentBy>; linksAt?: number };
+  /** Who put the label on each ticket with a Send, by key, as its pick says, null for nobody, by this copy's clock in ms (web/team/mine.ts). */
+  sentPicks?: Map<string, { at: number; by: string | null }>;
+  /** Whose each run is, by run id, by this copy's clock in ms; `lasting` ones for good (web/team/run-door.ts). */
+  runPlaces?: Map<string, { at: number; place: import("./web/team/run-door").RunPlace; lasting: boolean }>;
+  /** The run each agent worker's task was started for, by task id (web/team/run-door.ts). */
+  taskRuns?: Map<string, string>;
+  /** Who asked for the draft kept under each run id, null for none, by this copy's clock in ms (web/team/run-door.ts). */
+  draftAskers?: Map<string, { at: number; asker: import("./web/team/run-door").DraftAsker | null }>;
   /** The Linear team's people as this copy last read them, by its own clock in ms (web/team/people.ts). */
   linearPeople?: { at: number; team: string; people: import("@autopilot/connectors/linear").LinearTeamPerson[] };
   /** Whether the install's role may keep personal Claude tokens, as AWS last said (team/claude-token.ts). */
   ownTokensAllowed?: { at: number; allowed: boolean };
+  /** When this copy last tidied the people's GitHub permissions, by its own clock in ms (team/github-token.ts). */
+  githubTidyAt?: number;
   /** Pull requests known to be merged, by repository and number. That never changes back. */
   merged: Map<string, PullState>;
   /** A read-only token for one repository, until shortly before it expires. */
@@ -356,6 +417,8 @@ export interface Deps {
   sleep(ms: number): Promise<void>;
   /** The last few decisions, kept in memory for the self-check. */
   recent: Recent;
+  /** Autopilot's own record of its notes (own-notes.ts), behind `linear`. Left out: there is no storage, and Linear's notes are read. */
+  ownNotes?: OwnNotes;
   /**
    * Who is signing in to the web app: trades GitHub's code for the person's identity.
    * Null when GitHub does not accept the code.
@@ -375,4 +438,6 @@ export interface Deps {
   fetchGitHub?: FetchLike;
   /** The reads of OpenAI's billing with the admin key (openai-billing.ts). Unset: the platform's fetch. Tests set a stand-in. */
   fetchOpenAI?: FetchLike;
+  /** GitHub as a person: their permission renewed, and what they do (team/github-token.ts). Unset: the platform's fetch. Tests set a stand-in. */
+  fetchGitHubAsPerson?: FetchLike;
 }

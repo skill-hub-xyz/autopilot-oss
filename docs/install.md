@@ -76,11 +76,19 @@ them here.
 | On Kubernetes | | A storage class for the data's claim if the cluster has no default one; an ingress class and a TLS Secret for an address of its own; a ReadWriteMany storage class if run saves are wanted ([Run saves on Kubernetes](#run-saves-on-kubernetes)) |
 
 The owner also needs, ready to type at setup: a Linear API key, a Claude token (`claude
-setup-token`) or an Anthropic API key, and, for Codex's reviews, an OpenAI API key.
+setup-token`) or an Anthropic API key, and, for Codex's reviews, an OpenAI API key. Autopilot's
+default model is Opus 5.6. Tell the owner: on a Claude Enterprise plan an admin turns the 5.6
+models on first, and an organization with zero data retention checks Anthropic's data retention
+requirements for Opus 5.6. **Test** in Settings, Connectors, tries that model. A newer model is
+added later by an admin in Settings, Models, after a quick check: nothing to install or deploy.
 [Connect the services](connectors.md) says where each comes from.
 
 On this machine: Docker with Compose 2.30 or newer and `curl`; or, for a cluster, `kubectl`
 signed in to it and Helm 3.8 or newer. Nothing else: the images are pulled, not built.
+
+Where workers' outbound traffic is limited, allow `uploads.linear.app` over HTTPS, from which a
+coding run's worker downloads its ticket's pictures and files; when it cannot be reached, the run
+goes on with the ticket's text and says what it could not fetch.
 
 ## Steps with Docker Compose
 
@@ -158,11 +166,15 @@ kubectl version
 helm version
 kubectl auth can-i create deployments -n autopilot
 kubectl auth can-i create roles -n autopilot
+kubectl auth can-i patch jobs -n autopilot
+kubectl auth can-i create secrets -n autopilot
 kubectl get storageclass
 ```
 
-**Check:** Kubernetes is 1.27 or newer and Helm 3.8 or newer; both `can-i` say yes; a storage
-class is marked `(default)`, or the owner named one. The nodes may be amd64 or arm64.
+**Check:** Kubernetes is 1.27 or newer and Helm 3.8 or newer; every `can-i` says yes; a storage
+class is marked `(default)`, or the owner named one. The nodes may be amd64 or arm64. The last
+two are rights the chart's Role gives the API, and Kubernetes lets someone grant only rights they
+hold.
 
 ### 2. Settings, in a values file
 
@@ -306,21 +318,33 @@ saves:
 page in Autopilot shows Claude's steps. Some minutes later the ticket's page has a pull request,
 Codex's verdict and the fix explained. The owner merges it there, or closes it.
 
-Autopilot is installed. The Settings that are left (agent tools, runs at once, skills,
-security) are the owner's, in the web app. Figma, for tickets that link a design, and other MCP
-servers are in [Connect the services](connectors.md#figma). Linear's webhook, for an address
-Linear can reach, is in [Connect the services](connectors.md#linear).
+Autopilot is installed. The Settings that are left are the owner's, in the web app: agent tools,
+skills, security, Models (an admin adds a Claude model by its id; Autopilot checks it in a
+worker, then offers it in the pickers) and Runs (how many go at once, and the card Automatic:
+Approve plans automatically, Take Claude's recommended answers and Merge automatically, all off
+by default). Figma, for tickets that link a design, and other MCP servers are in [Connect the
+services](connectors.md#figma). Linear's webhook, for an address Linear can reach, is in
+[Connect the services](connectors.md#linear).
 
 ## Where data and secrets live
 
 - **Docker Compose:** in two volumes. `autopilot-data` holds Autopilot's files (settings,
-  explanations, findings, the runs' records), the workers' logs, its secrets (every key typed at
+  explanations, findings, the runs' records, the work handed over and not done yet, such as a
+  ticket's start, which a restart takes up again), the workers' logs, its secrets (every key typed at
   setup or in Settings, encrypted with AES-256-GCM), and the key they are encrypted with,
   `.secret-key`, made at the first start unless `AUTOPILOT_SECRET_KEY` is set. `autopilot-saves`
   holds the runs' saves, the work of runs that are going.
 - **Kubernetes:** the same files on the volume claim `autopilot-data`, mounted by the API alone,
   and the key in the Secret `autopilot-key`, which the chart makes at install and keeps on every
-  upgrade. With saves on, the runs' saves are on the claim `autopilot-saves`.
+  upgrade. With saves on, the runs' saves are on the claim `autopilot-saves`. The keys a run
+  needs (the Claude token, the Codex key, the MCP servers' tokens, the run's own token) are in a
+  Secret of its own, named as its Job, which the Job reads by reference and Kubernetes removes
+  with the Job: the Job and its pod hold none of them, so someone who may only view the
+  namespace's Jobs and pods cannot read them. The API may create a Secret, never read one.
+- **Each person's GitHub permission**, from their sign-in, is one more of those secrets
+  (`autopilot/people/github/<GitHub id>`), so that what they do from Autopilot is theirs on
+  GitHub. Nothing to set or press for it; it is dropped on sign-out, Disconnect in Settings,
+  Your account, or 30 days without a sign-in.
 - **Nothing is kept anywhere else.** No service's key goes in `.env` or the chart's values,
   and none is sent back to the browser but its last four characters.
 
@@ -353,7 +377,7 @@ going, or accept that a run going finishes after the copy was made.
 
 ## Upgrading
 
-A run that is going carries on in its own worker, with the image it started with.
+A run that is going goes on by itself: no run needs to be started again by hand.
 
 - **Docker Compose:** fetch the newer release's `docker-compose.yml` (step 2, with its tag or
   `main`), or set `AUTOPILOT_VERSION` in `.env` to its version, then:
@@ -363,7 +387,15 @@ A run that is going carries on in its own worker, with the image it started with
   docker compose up -d
   ```
 
-  `.env` and both volumes are kept.
+  `.env` and both volumes are kept. Compose stops the API to replace it, and the API stops the
+  runs going first, as Autopilot's own stop and not a person's Stop: each starts again by itself
+  once the new API is up, from its saves. What was handed to the API and not done yet, such as a
+  ticket labelled a moment before, is kept on `autopilot-data` and done after the start.
+
+  From 0.1.0, fetch the newer `docker-compose.yml` first: the runs going then carry on in their
+  workers while the API is replaced. With only `AUTOPILOT_VERSION` changed, 0.1.0's own
+  `docker-compose.yml` has 0.1.0 stop each run as a person's Stop: those runs stop for good, and
+  **Try again** on each ticket starts them anew.
 - **Kubernetes**, with the same values file as the install:
 
   ```sh
@@ -371,21 +403,38 @@ A run that is going carries on in its own worker, with the image it started with
   ```
 
   (`--version` for a given release, such as the one installed, for a change of settings only.)
-  The key is kept on every upgrade.
+  The key is kept on every upgrade. Nothing stops a run's Job when the API's pod is replaced: the
+  runs going carry on in their workers, with the image they started with.
+
+  From 0.1.0, whoever runs `helm upgrade` needs `patch` on Jobs and `create` on Secrets in the
+  namespace (the last two checks of [step 1](#1-check-the-cluster)): the chart's Role gives them
+  to the API, and Kubernetes lets someone grant only rights they hold.
+
+From 0.1.0, either way:
+
+- **Each person signs in once more.** 0.1.0 kept no one's GitHub permission; merges, reviews,
+  Update branch and Ask for review go out in each person's own name. Until a person who
+  signed in before the upgrade signs in again, those buttons offer **Sign in again** in their
+  place, and their runs' pull requests carry the App's name.
+- **Workers download from `uploads.linear.app`** over HTTPS, a ticket's pictures and files. Where
+  workers' outbound traffic is limited, allow that host; when it cannot be reached, a run goes on
+  with the ticket's text and says what it could not fetch.
 
 **Check:** `/health` answers with the new version as its `build`, and Runners, Test the runner
 passes.
 
 ## Stopping and removing
 
-- **Docker Compose:** `docker compose down` first stops the runs still going, as Stop does in the
-  web app, then stops Autopilot, and keeps both volumes; `docker compose up -d` starts it again
-  as it was. `docker compose down -v` deletes both volumes too, and the saved secrets with them:
+- **Docker Compose:** `docker compose down` (and `docker compose stop`) first stops the runs
+  still going, as Autopilot's own stop and not a person's Stop, then stops Autopilot, and keeps
+  both volumes; `docker compose up -d` starts it again as it was, and each of those runs starts
+  again by itself, from its saves. `docker compose down -v` deletes both volumes too, and the saved secrets with them:
   only with the owner's yes.
 - **Kubernetes:** `helm uninstall autopilot -n autopilot` removes everything but the data's
   volume claim and its key, on purpose: installing again under the same name finds everything
   as it was. Runs still going are Jobs the API made, not the release's: stop them first, in the
-  web app, or with `kubectl -n autopilot delete jobs -l autopilot.install=autopilot`. To delete
+  web app, or with `kubectl -n autopilot delete jobs -l autopilot.install=autopilot` (each run's
+  Secret goes with its Job). To delete
   the data and the key too, only with the owner's yes:
 
   ```sh
@@ -399,6 +448,29 @@ passes.
 
 ## Later
 
+- **Merge rules** are set on GitHub, by an owner or admin of the repository: rulesets (read in
+  full) or branch protection (read through each pull request's state). Autopilot has none of its
+  own, reads them before every merge and never merges past one; the ticket's page says what each
+  pull request still needs. A private repository on GitHub Free cannot have rules. Nothing to set
+  in Autopilot, and no App permission to add.
+- **Who may merge**: a merge or Update branch from Autopilot goes out in the name of the person
+  who presses, so they need write access to the repository on GitHub, given there. With Settings,
+  Runs' Merge automatically on (off by default), a merge Autopilot makes by itself goes out for
+  the person the run is for, only while they are in this Autopilot, as their own press would go
+  (they need the same access; a run for nobody is never merged by itself), and the App's own
+  account says so in a comment on the pull request. Codex's approval then stands in for a
+  person's look, taken from Autopilot's own record of the review, never from a comment alone
+  (anyone who can write to the repository can edit those); anything in doubt waits for a person.
+  Where a person must look at every change, require a review in that repository's rules on
+  GitHub. The pull requests a run opens
+  carry the name of the person whose ticket it is. Where the install cannot keep people's
+  permission, merges and pull requests go in the App's name, as before. No App permission to add.
+- **Reviewers** are whoever GitHub lists on a ticket's pull request, asked to review or having
+  reviewed; they open the ticket in Autopilot and review it there, in their own name. Nothing to
+  set: each signs in as a member of the organization and needs access to the repository on
+  GitHub (asked teams are read with the Members permission the App already has). On GitHub Free a
+  private repository may take only one asked reviewer at a time; when GitHub says so, Autopilot
+  shows GitHub's words.
 - **Keys**: Settings, Connectors ([Connect the services](connectors.md) says where each one
   comes from). The Claude token lasts a year: make a new one with `claude setup-token` and
   replace it there. Each person's own token is theirs to replace, in Settings, Your account.

@@ -25,9 +25,11 @@ import type { TaskState } from "@autopilot/connectors/aws";
  * What Autopilot writes on the Linear ticket. The product doc gives no wording, only that
  * M0 "posts the link back to Linear" and that decisions are recorded as comments.
  *
- * Every comment ends with a line that names its run. Autopilot keeps no records of its own,
- * so that line is also its memory: a delivery whose run is already named on the ticket has
- * been handled, and a run the ticket says has ended takes no more calls from its worker.
+ * Every note ends with a line that names its run. The notes are kept first in Autopilot's own
+ * record of them, in its storage (own-notes.ts), and read back from there: a delivery whose run
+ * is already named there has been handled, and a run it says has ended takes no more calls from
+ * its worker. The same notes go to the ticket in Linear as a timeline for people, never read
+ * back. Without a bucket or a volume there is no record, and Linear's notes are read instead.
  */
 
 const RELABEL = `remove the \`${TRIGGER_LABEL}\` label and add it back`;
@@ -46,6 +48,64 @@ const runLine = (runId: string, state: RunState) => `Run ${runId} ${state}.`;
  */
 export function mentionsRun(comment: string, runId: string): boolean {
   return readNote(comment)?.runId === runId;
+}
+
+/**
+ * Autopilot's note that a person started the ticket over from its page (features.ts): the next
+ * run starts afresh on a new branch. It names no run, so no reader takes it for one.
+ */
+export function startOverComment(login: string): string {
+  if (!GITHUB_LOGIN.test(login)) throw new Error("not a GitHub login");
+  return `${NOTE_MARKER} will start this ticket over, as ${login} asked in Autopilot: the next run starts afresh on a new branch.`;
+}
+
+const START_OVER = /^\*\*Autopilot\*\* will start this ticket over, as ([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?) asked in Autopilot: the next run starts afresh on a new branch\.$/;
+
+/** Who started the ticket over, when the comment is Autopilot's note that they did. Null for any other. */
+export function startedOverBy(comment: string): string | null {
+  return START_OVER.exec(comment.trim())?.[1] ?? null;
+}
+
+/**
+ * The notes from the ticket's newest start over on, the note itself left out: every choice about
+ * its next run reads these alone (the repository check and plan, the branch, a session or saved
+ * work to go on from, a pull request to add to, the history handed over). All of them when it was
+ * never started over. Whether a request was handled already, and the launch's token, read all.
+ *
+ * A note after it about a run named before it is left out too: a run that began before the start
+ * over is over for the ticket, whatever comes of it later (an ending written when its task was
+ * found stopped, a result that came late), so nothing of it is taken as the new run's.
+ */
+export function sinceStartOver(said: readonly string[]): readonly string[] {
+  return afterStartOver(said, (body) => body) ?? said;
+}
+
+/** sinceStartOver, of anything with words: null when none of them is a start over. */
+export function afterStartOver<T>(items: readonly T[], bodyOf: (item: T) => string): T[] | null {
+  const at = items.findLastIndex((item) => startedOverBy(bodyOf(item)) !== null);
+  if (at < 0) return null;
+  const earlier = new Set(items.slice(0, at).flatMap((item) => readNote(bodyOf(item))?.runId ?? []));
+  return items.slice(at + 1).filter((item) => !earlier.has(readNote(bodyOf(item))?.runId ?? ""));
+}
+
+/**
+ * How many times the ticket was started over: its start-over notes, every one. Each press writes
+ * one, and a note is never taken out of Autopilot's record, so the count only goes up. A launch
+ * reads it with the ticket, and its run carries it (its token, and launch-count.ts).
+ */
+export function startOversIn(said: readonly string[]): number {
+  return said.filter((body) => startedOverBy(body) !== null).length;
+}
+
+/**
+ * True when the ticket was started over after one of these runs was named on it, or, given `read`,
+ * more times than the run's launch had read when it read the ticket: that run began before the
+ * start over, and is over for the ticket (sinceStartOver), whichever note landed first.
+ */
+export function startedOverSince(said: readonly string[], runs: readonly string[], read?: number): boolean {
+  if (read !== undefined && startOversIn(said) > read) return true;
+  const at = said.findLastIndex((body) => startedOverBy(body) !== null);
+  return at > 0 && said.slice(0, at).some((body) => runs.includes(readNote(body)?.runId ?? ""));
 }
 
 /** True when a comment is Autopilot's note that this run is over, whoever said so. */
@@ -140,6 +200,18 @@ export function lastEndedRun(bodies: readonly string[]): string | null {
 /** How every comment of Autopilot's begins. The web app finds its notes by this. */
 export const NOTE_MARKER = "**Autopilot**";
 
+/**
+ * The first line of a post a person makes from the web app (postComment in features.ts): its
+ * kind's head, then who. Never as Autopilot's notes begin: a run that carries on reads people's
+ * comments and skips its notes.
+ */
+export const WEB_POST_HEAD = /^\*\*(Answer|Changes requested|Try again)\*\* by ([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?) from the web app[:.]$/;
+
+/** Autopilot's own writing on a ticket: one of its notes, or a post from the web app. */
+export function autopilotWrote(body: string): boolean {
+  return body.startsWith(NOTE_MARKER) || WEB_POST_HEAD.test(body.replace(/\r\n?/g, "\n").split("\n")[0]?.trim() ?? "");
+}
+
 /** What a note says happened. One for each comment this file writes. */
 export type NoteKind =
   | "started"
@@ -160,7 +232,8 @@ export type NoteKind =
   | "stopped"
   /**
    * AWS stopped the worker's task before it had a pull request, and the worker said so in its
-   * result. The run starts again by itself, once (restart.ts).
+   * result. The run starts again by itself, once (restart.ts). On a self-hosted install, the
+   * install stopped it as it was stopped or upgraded (Note.by): it starts again however often.
    */
   | "interrupted"
   /**
@@ -196,9 +269,14 @@ export interface Note {
   repos?: RepoKey[];
   /** With "pull_over": whether the pull request was merged or closed. */
   over?: "merged" | "closed";
+  /** With "interrupted": a self-hosted install stopped the worker as it was stopped or upgraded, not AWS. */
+  by?: "install";
   /** The first line without the marker and without markdown, for showing as it is. */
   headline: string;
 }
+
+/** A run's line when a self-hosted install stopped its worker as it was stopped or upgraded (restart.ts), after the marker. */
+const INSTALL_CUT = /^'s worker was stopped before it finished, when Autopilot was stopped or upgraded\./;
 
 /** What each first line begins with after the marker, and what its last line must say. */
 const OPENINGS: readonly [RegExp, NoteKind, RunState][] = [
@@ -224,6 +302,7 @@ const OPENINGS: readonly [RegExp, NoteKind, RunState][] = [
   [/^ could not finish this run\./, "failed", "ended"],
   [/^ stopped this run before it finished\./, "stopped", "ended"],
   [/^'s worker was stopped by AWS before it finished\./, "interrupted", "ended"],
+  [INSTALL_CUT, "interrupted", "ended"],
   [/^ stopped this run: its pull request was (?:merged|closed|merged or closed) on GitHub\./, "pull_over", "ended"],
   [/^'s worker task did not start/, "worker_not_started", "ended"],
   [/^'s worker stopped without reporting a result/, "worker_quiet", "ended"],
@@ -270,6 +349,7 @@ export function readNote(body: string): Note | null {
     const link = /^ (?:opened a|added to its) pull request: (https:\/\/github\.com\/[^\s]+)$/.exec(rest);
     if (link) note.prUrl = link[1];
   }
+  if (note.kind === "interrupted" && INSTALL_CUT.test(rest)) note.by = "install";
   if (note.kind === "pull_over") {
     const over = /pull request was (merged|closed) on GitHub\./.exec(rest)?.[1];
     if (over === "merged" || over === "closed") note.over = over;
@@ -316,6 +396,11 @@ export function startedComment(input: {
   /** The model and effort Claude Code was started with. */
   claude?: ClaudeChoice;
   /**
+   * The skill picked is an imported one: its name is the outside world's word, and the ticket's
+   * note never says it, only that an imported skill was picked.
+   */
+  skillImported?: boolean;
+  /**
    * The run whose Claude Code session it picks up: that run stopped with Claude's questions, at
    * its time limit, or because it could not finish.
    */
@@ -330,7 +415,7 @@ export function startedComment(input: {
     "",
     `- Repository: \`${input.repo}\``,
     `- Branch: \`${input.branch}\``,
-    ...modelLine(input.claude),
+    ...modelLine(input.claude, input.skillImported),
     ...(input.addsTo === undefined ? [] : [addsToLine(input.addsTo.url, input.addsTo.sha)]),
     ...(input.resumes === undefined ? [] : [`- Picks up the session of run ${input.resumes}, where it stopped`]),
     ...(input.taskId === undefined ? [] : [`- ECS task: \`${input.taskId}\``]),
@@ -386,11 +471,11 @@ export function mergedByIn(body: string): string | null {
 }
 
 /** A start note's line naming the model and effort. The run page reads it back (web/runs/notes.ts). */
-const modelLine = (claude: ClaudeChoice | undefined): string[] =>
+const modelLine = (claude: ClaudeChoice | undefined, skillImported = false): string[] =>
   claude
     ? [
         `- Model: \`${claude.model}\` at \`${claude.effort}\` effort`,
-        ...(claude.skill ? [`- Skill: \`${claude.skill}\`, as picked when it was sent`] : []),
+        ...(claude.skill ? [skillImported ? "- Skill: an imported skill, as picked when it was sent" : `- Skill: \`${claude.skill}\`, as picked when it was sent`] : []),
       ]
     : [];
 
@@ -428,10 +513,7 @@ export function planComment(
   secrets: readonly (string | undefined)[] = [],
 ): string {
   const { parts, outside, summary } = record.plan;
-  const several = parts.length > 1;
-  const lines = [
-    `**Autopilot** picked ${parts.length} ${several ? "repositories" : "repository"} for this ticket: ${parts.map((part) => part.repo).join(", ")}.`,
-  ];
+  const lines = [planHead(record)];
   if (summary) lines.push("", ...quoted(plain(summary, 1_500, secrets)));
   parts.forEach((part, index) => {
     const target = repoByKey(part.repo);
@@ -461,9 +543,7 @@ export function planComment(
   }
   lines.push(
     "",
-    several
-      ? "Part 1's coding run starts now. Each part gets a pull request of its own, built on the parts before it. Merge them in this order."
-      : "The coding run starts now. Its pull request is posted here.",
+    planStartsLine(record),
     "",
     "Autopilot's own copy of this choice. Leave it as it is:",
     "",
@@ -474,6 +554,34 @@ export function planComment(
     runLine(record.runId, "ended"),
   );
   return lines.join("\n");
+}
+
+/**
+ * A plan's note as Linear is given it when it will not take the whole: what was picked, and where
+ * the plan is. Autopilot's own record of its notes keeps the whole, and the plan goes ahead
+ * (own-notes.ts). `reason` is where Linear's reason goes.
+ */
+export function planShortComment(record: PlanRecord, reason: string): string {
+  return [
+    planHead(record),
+    "",
+    ...quoted(`The plan was made, but Linear did not take the comment that holds it: the plan is in Autopilot, on the ticket's page.\n\n${reason}`),
+    "",
+    planStartsLine(record),
+    "",
+    runLine(record.runId, "ended"),
+  ].join("\n");
+}
+
+function planHead(record: PlanRecord): string {
+  const { parts } = record.plan;
+  return `**Autopilot** picked ${parts.length} ${parts.length > 1 ? "repositories" : "repository"} for this ticket: ${parts.map((part) => part.repo).join(", ")}.`;
+}
+
+function planStartsLine(record: PlanRecord): string {
+  return record.plan.parts.length > 1
+    ? "Part 1's coding run starts now. Each part gets a pull request of its own, built on the parts before it. Merge them in this order."
+    : "The coding run starts now. Its pull request is posted here.";
 }
 
 /**
@@ -607,6 +715,15 @@ export function needsTokenComment(runId: string, login: string | null): string {
   );
 }
 
+export function holdUnknownComment(runId: string): string {
+  return notStarted(
+    runId,
+    "**Autopilot** did not start: it could not read whether this ticket waits for others sent with it, and it does not start without knowing.",
+    "",
+    `To try again, ${RELABEL}.`,
+  );
+}
+
 export function pauseUnknownComment(runId: string): string {
   return notStarted(
     runId,
@@ -675,13 +792,16 @@ export const saysStartsAgain = (comment: string): boolean => comment.split("\n")
 
 /**
  * The task ran and stopped, and the worker never reported. `byAws`: ECS says AWS stopped it,
- * not a person and not the worker itself.
+ * not a person and not the worker itself; "install": a self-hosted install stopped it as it was
+ * itself stopped or upgraded.
  */
-export function workerWentQuietComment(runId: string, state: TaskState, again: Again = "no", byAws = false): string {
+export function workerWentQuietComment(runId: string, state: TaskState, again: Again = "no", byAws: boolean | "install" = false): string {
   return [
-    byAws
-      ? "**Autopilot**'s worker stopped without reporting a result: AWS stopped its task, so this run is over."
-      : "**Autopilot**'s worker stopped without reporting a result, so this run is over.",
+    byAws === "install"
+      ? "**Autopilot**'s worker stopped without reporting a result: Autopilot was stopped or upgraded, so this run is over."
+      : byAws
+        ? "**Autopilot**'s worker stopped without reporting a result: AWS stopped its task, so this run is over."
+        : "**Autopilot**'s worker stopped without reporting a result, so this run is over.",
     "",
     ...fenced(whatEcsSays(state), 800),
     "",
@@ -770,15 +890,16 @@ export function resultComment(
   result: RunResult,
   secrets: readonly (string | undefined)[] = [],
   after?: string,
-  byAws = false,
+  byAws: boolean | "install" = false,
   kept: boolean | "shared" = false,
 ): string {
   const lines: string[] = [];
   // A run its worker was told to stop says so, unless it got as far as a pull request: then
   // the pull request leads, and the stop is said under it. `byAws`: ECS says AWS stopped the
-  // task, not a person.
+  // task, not a person; "install": a self-hosted install stopped it as it was stopped or upgraded.
   const cut = isCut(result);
-  if (cut && byAws) lines.push("**Autopilot**'s worker was stopped by AWS before it finished.");
+  if (cut && byAws === "install") lines.push("**Autopilot**'s worker was stopped before it finished, when Autopilot was stopped or upgraded.");
+  else if (cut && byAws) lines.push("**Autopilot**'s worker was stopped by AWS before it finished.");
   else if (cut) lines.push("**Autopilot** stopped this run before it finished. Its worker was told to stop.");
   else switch (result.status) {
     case "pr_opened":

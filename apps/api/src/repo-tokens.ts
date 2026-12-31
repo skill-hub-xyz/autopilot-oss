@@ -12,12 +12,14 @@ const TOKEN_MARGIN_MS = 5 * 60_000;
  * "review" reads a pull request together with its code: what a pull request's diff needs. A
  * diff is the repository's code, so GitHub refuses it to "pulls" in a private repository
  * (403, "Resource not accessible by integration"), though "pulls" reads the pull request itself.
+ *
+ * "gates" reads a pull request with its checks: what GitHub's merge rules need of it, in one question.
  */
 export async function keptRepoToken(
   deps: Deps,
   owner: string,
   name: string,
-  access: "pulls" | "read" | "actions" | "checks" | "review" | "meta",
+  access: "pulls" | "read" | "actions" | "checks" | "review" | "meta" | "gates",
 ): Promise<string> {
   const key = `${access} ${owner}/${name}`.toLowerCase();
   const kept = deps.webMemory.tokens.get(key);

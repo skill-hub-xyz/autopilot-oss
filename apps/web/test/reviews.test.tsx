@@ -242,7 +242,7 @@ describe("the sample request for changes", () => {
     const answered = await route.answer({ params: { key: "ENG-911" }, query: new URLSearchParams(), body: undefined, scenario: "long-review" });
     const groups = openFindingsOn(answered.body as FeatureDetail);
     const ticked = tickedFindings(groups, {});
-    expect(ticked).toEqual([{ repo: "example-org/web", pull: 14, ids: ["F2", "F3"] }]);
+    expect(ticked).toEqual([{ repo: "example-org/web", pull: 14, review: "7b1c2d3e4f50", ids: ["F2", "F3"] }]);
     expect(notFitting(groups, {}, 0)).toBe(0);
     const sized = groups.map((group) => ({
       ...group,

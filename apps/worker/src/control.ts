@@ -2,8 +2,7 @@ import {
   CLAUDE_TOKEN_ROUTE,
   COMMIT_SHA,
   MAX_PLAN_PARTS,
-  MAX_REQUESTED,
-  MAX_REQUESTED_CHARS,
+  REQUESTED_WIDE,
   RUN_ID,
   isAutopilotBranch,
   isRecord,
@@ -12,7 +11,10 @@ import {
   readHistory,
   readBaseUnits,
   readKeptSession,
+  readLinked,
+  readOthers,
   readRunSkills,
+  readTicketFilesAnswer,
   type AnswerReads,
   type AskPlan,
   type AskQuestion,
@@ -24,8 +26,12 @@ import {
   type PartOfPlan,
   type PlanInput,
   type PlanRepo,
+  type RepositoryAsk,
+  type RepositoryGrant,
+  type RequestedTakes,
   type ResumePoint,
   type TicketHistory,
+  type TicketLookup,
   type SharedResume,
   type RunExplained,
   type RunInput,
@@ -43,6 +49,7 @@ import {
 } from "@autopilot/core";
 import type { SignedUpload } from "@autopilot/core/security";
 import { HttpError, requestJson, type FetchLike } from "@autopilot/connectors/http";
+import type { FilesPort } from "./ticket-files";
 
 /** The worker's only line to the outside besides GitHub: the control function. */
 export interface ControlPort {
@@ -58,11 +65,25 @@ export interface ControlPort {
    */
   skillCopy?(copy: string): Promise<unknown>;
   /**
+   * Has the control function open the run's pull request from its branch (POST /runs/pull): in
+   * the name of the run's person where it can, else in the App's. Null when this control function
+   * opens none (one from before it did, during an update): the worker opens it itself, with the
+   * App's token, as it did before. Throws as any call does. Left out: the worker opens it itself.
+   */
+  openPull?(pull: { title: string; head: string; base: string; body: string }): Promise<OpenedPull | null>;
+  /**
    * A reading of the plan as it comes, with how the agents signed in so far (POST /runs/limit):
    * tried once, quickly, its failure dropped; the result hands every reading in again. Left out:
    * none is sent.
    */
   limit?(reading: LimitReading, seen: SignInSeen): Promise<void>;
+}
+
+/** The run's pull request as the control function opened it, and in whose name. */
+export interface OpenedPull {
+  url: string;
+  number: number;
+  as: "person" | "app";
 }
 
 /**
@@ -186,6 +207,47 @@ export interface BaseFailuresPort {
   keepBase(commit: string, units: readonly BaseUnitVerdict[]): Promise<void>;
 }
 
+/** A ticket's pictures and files, with addresses signed for the runner to download (ticket-files.ts). */
+export type { FilesPort };
+
+/**
+ * What a coding run may find out beyond its own repository (context.ts): another ticket's card,
+ * and a token that reads one other repository. A refusal comes as `{ refused }`, in words for
+ * Claude. Each throws when the control function does not answer, or answers what does not read.
+ */
+export interface ContextPort {
+  lookUp(key: string): Promise<TicketLookup>;
+  readRepository(ask: RepositoryAsk): Promise<RepositoryGrant>;
+}
+
+/** POST /runs/ticket's answer, checked. */
+export function checkLookup(said: unknown): TicketLookup {
+  if (isRecord(said) && typeof said.card === "string") return { card: said.card };
+  if (isRecord(said) && typeof said.refused === "string") return { refused: said.refused.slice(0, 1_000) };
+  throw new Error("The control function's answer to a lookup does not read");
+}
+
+/** POST /runs/repository's answer, checked: a grant with an address, a ref and a token, or a refusal. */
+export function checkGrant(said: unknown): RepositoryGrant {
+  if (isRecord(said) && typeof said.refused === "string") return { refused: said.refused.slice(0, 1_000) };
+  if (!isRecord(said) || !isRecord(said.ref)) throw new Error("The control function's answer to a read does not read");
+  const { name, owner, repo, cloneUrl, token, expiresAt, ref } = said;
+  if (typeof name !== "string" || !NAME.test(name) || typeof owner !== "string" || !NAME.test(owner) || typeof repo !== "string" || !NAME.test(repo)) {
+    throw new Error("The control function's answer to a read names no repository");
+  }
+  if (typeof cloneUrl !== "string" || typeof token !== "string" || token === "") throw new Error("The control function's answer to a read gives no address or token");
+  const pull = ref.pull;
+  const branch = ref.branch;
+  const checked =
+    typeof pull === "number" && Number.isSafeInteger(pull) && pull > 0
+      ? { pull }
+      : typeof branch === "string" && BRANCH.test(branch) && !branch.startsWith("-")
+        ? { branch }
+        : null;
+  if (checked === null) throw new Error("The control function's answer to a read gives no ref");
+  return { name, owner, repo, cloneUrl, ref: checked, token, expiresAt: String(expiresAt ?? "") };
+}
+
 /**
  * What Security's work says to the control function besides an input and a result
  * (packages/core/src/security/tasks.ts): a scan and the gathering of the vulnerability data,
@@ -296,9 +358,15 @@ export function controlClient(
   ArchivePort &
   ExplanationPort &
   BaseFailuresPort &
+  ContextPort &
+  FilesPort &
   Pick<SecurityCalls, "say"> {
   const call = caller(baseUrl, runToken, options);
   return {
+    lookUp: async (key) => checkLookup(await call<unknown>("/runs/ticket", { key })),
+    readRepository: async (ask) => checkGrant(await call<unknown>("/runs/repository", ask)),
+    // Signed addresses come back: the answer is the runner's alone (ticket-files.ts).
+    ticketFiles: async (ticket) => readTicketFilesAnswer(await call<unknown>("/runs/files", ticket === undefined ? {} : { ticket })),
     readBase: async (commit) => {
       try {
         const said = await call<unknown>("/runs/base-failures", { commit });
@@ -332,7 +400,9 @@ export function controlClient(
       return isRecord(said) && Array.isArray(said.messages) ? said.messages : [];
     },
     input: async () => {
-      const read = await call<unknown>("/runs/input");
+      // Says what it takes of the changes people asked for: a control function from before
+      // workers said reads no body here, and sends what every worker takes.
+      const read = await call<unknown>("/runs/input", { requested: REQUESTED_TAKES });
       // A coding run's protected paths and tests come with it: a run cannot go on without them.
       if (!takeRepositories(read)) {
         throw new Error("The control function gave no repositories with the input: Autopilot was being updated as the run started. Start it again.");
@@ -351,6 +421,21 @@ export function controlClient(
     },
     result: async (result) => {
       await call<unknown>("/runs/result", withPlan(result, options));
+    },
+    openPull: async (pull) => {
+      let said: unknown;
+      try {
+        said = await call<unknown>("/runs/pull", pull);
+      } catch (error) {
+        // A control function from before it opened pull requests has no such call, and one that
+        // cannot take a body this big: the worker opens it itself, as it did then.
+        if (error instanceof HttpError && (error.status === 404 || error.status === 413)) return null;
+        throw error;
+      }
+      if (!isRecord(said) || typeof said.url !== "string" || !/^https:\/\/github\.com\//.test(said.url) || typeof said.number !== "number") {
+        throw new Error("The control function did not say which pull request it opened");
+      }
+      return { url: said.url, number: said.number, as: said.as === "person" ? "person" : "app" };
     },
     explained: async (told) => {
       await call<unknown>("/runs/explanation", told);
@@ -738,7 +823,15 @@ export function checkRunInput(value: unknown): RunInput {
     // Whose settings those are, and whether the ticket's own pick chose the author (RunInput.settingsOf).
     ...(typeof value.settingsOf === "string" && /^[0-9a-f]{12}$/.test(value.settingsOf) ? { settingsOf: value.settingsOf } : {}),
     ...(value.authorPicked === true ? { authorPicked: true as const } : {}),
+    // What the run may find out beyond its repository (run-context.ts): what does not read is left out.
+    ...withList("linked", readLinked(value.linked)),
+    ...withList("others", readOthers(value.others)),
   };
+}
+
+/** A list of the input, left out when it is. */
+function withList<K extends string, T>(key: K, list: T[] | undefined): { [P in K]?: T[] } {
+  return (list === undefined ? {} : { [key]: list }) as { [P in K]?: T[] };
 }
 
 /**
@@ -843,13 +936,19 @@ function runPageOf(value: unknown, key: string): { runPage?: string } {
 }
 
 /**
- * What people asked of the pull request a run adds to: at most MAX_REQUESTED texts, each within
- * MAX_REQUESTED_CHARS. They go into a prompt as data, and nowhere else.
+ * How much of what people asked of the pull request this worker takes: it says so as it asks
+ * for its input, and holds the input to it (checkRequested), so the two cannot drift apart.
+ */
+export const REQUESTED_TAKES: Readonly<RequestedTakes> = REQUESTED_WIDE;
+
+/**
+ * What people asked of the pull request a run adds to: at most REQUESTED_TAKES.texts texts, each
+ * within REQUESTED_TAKES.chars. They go into a prompt as data, and nowhere else.
  */
 function checkRequested(value: unknown): string[] {
-  if (!Array.isArray(value) || value.length > MAX_REQUESTED) return fail("requested");
+  if (!Array.isArray(value) || value.length > REQUESTED_TAKES.texts) return fail("requested");
   return value.map((text) =>
-    typeof text === "string" && text.length <= MAX_REQUESTED_CHARS ? text : fail("requested"),
+    typeof text === "string" && text.length <= REQUESTED_TAKES.chars ? text : fail("requested"),
   );
 }
 

@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { TRIGGER_LABEL, isRecord, mapTitleToRepo } from "@autopilot/core";
 import type { TaskState } from "@autopilot/connectors/aws";
+import { INSTALL_STOP_CODE } from "@autopilot/connectors/docker";
 import type { LinearIssue } from "@autopilot/connectors/linear";
 import { safeReason } from "./errors";
 import type { BoardNote } from "@autopilot/connectors/linear";
-import { STARTS_AGAIN, couldNotStartComment, mentionsRun, readNote, readNotes, type Again } from "./messages";
+import { STARTS_AGAIN, afterStartOver, couldNotStartComment, mentionsRun, readNote, readNotes, type Again } from "./messages";
 import type { Deps } from "./ports";
 import { TASK_LINE } from "./web/runs/notes";
 
@@ -32,6 +33,11 @@ import { TASK_LINE } from "./web/runs/notes";
  * note of its own (brokenPromiseComment). A run that was itself started again is not
  * started a third time: whatever stops it is left for a person. Nor is a run started again on a
  * ticket that is over in Linear (overInLinear): nobody waits for it.
+ *
+ * A self-hosted install stops its runs' workers itself when it is stopped or upgraded (Docker
+ * Compose's `down`, `stop`, and the recreation of an upgrade: docker.ts, stopAll). Such a stop is
+ * neither a person's nor the run's own doing: the run starts again by itself however often it
+ * happens, from its saves, once Autopilot is back.
  */
 
 export type StopCause =
@@ -39,6 +45,8 @@ export type StopCause =
   | "person"
   /** AWS stopped it: maintenance, a lost machine, a scheduler. */
   | "aws"
+  /** A self-hosted install stopped it as it was itself stopped or upgraded (INSTALL_STOP_CODE). */
+  | "install"
   /** The worker's container ended by itself without a result: out of memory, or a crash. */
   | "died"
   /** The task never ran: an image, a secret or capacity was missing. */
@@ -55,6 +63,8 @@ export function causeOf(state: TaskState | null): StopCause {
       return "never_ran";
     case "UserInitiated":
       return "person";
+    case INSTALL_STOP_CODE:
+      return "install";
     case "EssentialContainerExited":
       // 124 is the container's own time limit (see the worker's Dockerfile): the run took too long.
       return state.exitCode === 124 ? "unknown" : "died";
@@ -193,8 +203,9 @@ export async function startAgain(
 
 /** What comes of a run that stopped so: it starts again, it did once already, or neither. */
 export function againOf(cause: StopCause, runId: string, said: readonly string[], issueId: string, canStart: boolean): Again {
-  if (cause !== "aws" && cause !== "died") return "no";
-  if (wasStartedAgain(runId, said, issueId)) return "once_already";
+  if (cause !== "aws" && cause !== "died" && cause !== "install") return "no";
+  // Once, for a stop of the run's own or AWS's; the install's stop is neither, and is not counted.
+  if (cause !== "install" && wasStartedAgain(runId, said, issueId)) return "once_already";
   return canStart ? "again" : "no";
 }
 
@@ -273,17 +284,23 @@ export interface OpenPromise {
  * restart starts as (restartRunId) is there yet. Whatever the start job does with it (a start, a
  * refusal, a run already going), it writes such a note, as does brokenPromiseComment. Only a
  * run's ending counts, and only Autopilot's own line in it: notes from every version read so.
+ *
+ * Only since the ticket's newest start over: a run from before it is not started again by itself
+ * (sinceStartOver in messages.ts), so its promise is neither kept nor said broken. A restart whose
+ * launch was under way as the ticket was started over is stopped by its launch, writes nothing, and
+ * is never handed over again.
  */
 export function openPromises(notes: readonly BoardNote[], issueId: string): OpenPromise[] {
   if (!issueId) return [];
-  const read = readNotes(notes.map((note) => note.body));
+  const since = afterStartOver(notes, (note) => note.body) ?? notes;
+  const read = readNotes(since.map((note) => note.body));
   const mentioned = new Set(notes.flatMap((note) => readNote(note.body)?.runId ?? []));
   const ended = new Set<string>();
   const open: OpenPromise[] = [];
   read.forEach((note, index) => {
     if (note?.state !== "ended" || ended.has(note.runId)) return;
     ended.add(note.runId);
-    const { body, createdAt } = notes[index]!;
+    const { body, createdAt } = since[index]!;
     if (promisesRestart(body) && !mentioned.has(restartRunId(note.runId, issueId))) open.push({ runId: note.runId, at: createdAt });
   });
   return open;

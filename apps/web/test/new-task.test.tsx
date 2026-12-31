@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NOT_YOUR_RUN } from "@autopilot/core/screens";
+import { SignedOutError } from "../src/api/client";
 import type {
   CreatedTickets,
   DraftState,
@@ -9,9 +11,10 @@ import type {
   TicketDraft,
   TicketView,
 } from "../src/api/types";
+import { getDraft, saveDraft } from "../src/screens/new-task/api";
 import { NewTaskPage } from "../src/screens/new-task/NewTaskPage";
 import { DRAFT_POLL_MS, EVENTS_POLL_MS } from "../src/screens/new-task/useDraft";
-import { NOW, held, resetBrowser, serve, shellData, signedIn, type Call, type Reply } from "./support";
+import { NOW, TOKEN, TOKEN_KEY, held, resetBrowser, serve, shellData, signedIn, type Call, type Reply } from "./support";
 
 /**
  * New task, against a stand-in server: the composer, the draft as its task writes it, the
@@ -722,5 +725,34 @@ describe("fixing a ticket", () => {
     server({ "GET /api/tickets/ENG-999": { status: 404, body: { error: "no such ticket" } } });
     await open("/new?fix=ENG-999");
     expect(screen.getByText("Linear has no such ticket in the team.")).toBeTruthy();
+  });
+});
+
+describe("another person's draft", () => {
+  const REFUSED = { status: 403, body: { error: NOT_YOUR_RUN } };
+
+  it("is a refusal of that page that names nobody: the person stays signed in", async () => {
+    server({ [`GET /api/drafts/${ID}`]: REFUSED, "POST /api/tickets": REFUSED });
+    await expect(getDraft(ID)).rejects.toThrow("This draft is someone else's.");
+    await expect(getDraft(ID)).rejects.not.toBeInstanceOf(SignedOutError);
+    await expect(saveDraft({ draftId: ID, start: false }, null)).rejects.toThrow("This draft is someone else's.");
+    expect(localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  it("opens New task as the same plain page, and nothing of the draft", async () => {
+    server({ [`GET /api/drafts/${ID}`]: REFUSED });
+    await open(`/new?draft=${ID}`);
+    expect(screen.getByText("This draft is someone else's.")).toBeTruthy();
+    expect(screen.getByText(/^Only they and an admin can open it\./)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Go to Home" }).getAttribute("href")).toBe("/");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    // Not asked again on its own, and its run's steps are not asked for.
+    await act(async () => {
+      vi.advanceTimersByTime(3 * DRAFT_POLL_MS);
+    });
+    await settle();
+    expect(made("GET", `/api/drafts/${ID}`)).toHaveLength(1);
+    expect(made("GET", `/api/runs/${ID}/events`)).toEqual([]);
   });
 });

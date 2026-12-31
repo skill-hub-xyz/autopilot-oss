@@ -1,19 +1,25 @@
 import { createHash } from "node:crypto";
 import {
   COPY_HASH,
+  COPY_JSON_BYTES,
   IMPORTED_KEY,
+  jsonBytes,
+  boundImports,
+  isLibraryName,
   copyCanonical,
   copyKey,
-  liveImport,
   lookKey,
   readImportedDoc,
   readSkillCopy,
   readSkillLook,
   runImportOf,
   type ImportedDoc,
+  type ImportMissing,
   type ReadCopyFile,
   type RepoSkillSettings,
   type RunImport,
+  type RunSkills,
+  type SkillCopy,
   type SkillLook,
 } from "@autopilot/core";
 import { safeReason } from "./errors";
@@ -74,35 +80,91 @@ export async function readImportedOnly(objects: Pick<ConditionalObjects, "getJso
 
 /** The record now, or null when there is none to read, it cannot be read, or the bucket fails: then no import is offered or given. Never throws. */
 export async function importedNow(deps: Deps, where: string): Promise<ImportedDoc | null> {
+  const now = await importedState(deps, where);
+  return now === "unread" || now.skills.length === 0 ? null : now;
+}
+
+/**
+ * The record now, told apart from one that could not be read: none kept (or no bucket) is an
+ * empty library; a record that cannot be read, or a bucket that fails, is "unread". Never throws.
+ */
+export async function importedState(deps: Deps, where: string): Promise<ImportedDoc | "unread"> {
   const objects = deps.ui?.objects ?? null;
-  if (!objects) return null;
+  if (!objects) return { v: 1, skills: [] };
   try {
     const value = await objects.getJson(IMPORTED_KEY);
-    if (value === null || value === undefined) return null;
+    if (value === null || value === undefined) return { v: 1, skills: [] };
     const doc = readImportedDoc(value);
     if (doc === null) deps.recent.note(where, `${IMPORTED_KEY} cannot be read, so no imported skill is given`);
-    return doc;
+    return doc ?? "unread";
   } catch (error) {
     deps.recent.note(where, `the imported skills could not be read, so none is given: ${safeReason(error)}`);
-    return null;
+    return "unread";
   }
 }
 
-/** The imported skills a run of the repository is given: those switched on that are live, pinned. */
-export function runImportsOf(settings: Pick<RepoSkillSettings, "imported">, doc: ImportedDoc | null): RunImport[] {
-  const out: RunImport[] = [];
-  for (const name of settings.imported ?? []) {
-    const record = liveImport(doc, name);
-    if (record) out.push(runImportOf(record));
-  }
-  return out;
+/**
+ * Whether a skill's name is an imported skill's: one the run's settings name as imported, or one
+ * the library has a record of, live or removed. A name of Autopilot's own never is. Said so, the
+ * ticket's note never names it (messages.ts, startedComment).
+ */
+export async function namesAnImport(deps: Deps, name: string, skills: Pick<RunSkills, "imported" | "runImports"> | undefined, where: string): Promise<boolean> {
+  if (isLibraryName(name)) return false;
+  if ((skills?.imported ?? []).includes(name) || (skills?.runImports ?? []).some((one) => one.name === name)) return true;
+  const doc = await importedState(deps, where);
+  return doc !== "unread" && doc.skills.some((one) => one.name === name);
+}
+
+/**
+ * The imported skills switched on that a run cannot be given, said on its page: every one when the
+ * library could not be read; else its default import when that is gone (removed, or added again
+ * after it was switched on). Others removed are not said: a removed skill is meant to be gone.
+ */
+export function importsMissingOf(
+  settings: Pick<RepoSkillSettings, "imported" | "defaultImport">,
+  doc: ImportedDoc | "unread",
+  given: readonly RunImport[],
+): ImportMissing[] {
+  const on = settings.imported ?? [];
+  if (doc === "unread") return on.map((name) => ({ name, why: "unread" as const }));
+  const gone = settings.defaultImport;
+  return gone !== undefined && on.includes(gone) && !given.some((one) => one.name === gone) ? [{ name: gone, why: "removed" }] : [];
+}
+
+/**
+ * The imported skills a run of the repository is given: those switched on that are live, pinned,
+ * each the very record it was switched on for (boundImport): never a later add of the same name.
+ */
+export function runImportsOf(settings: Pick<RepoSkillSettings, "imported" | "importedIds" | "importedUpTo">, doc: ImportedDoc | null): RunImport[] {
+  return boundImports(settings, doc).map(runImportOf);
+}
+
+/**
+ * A copy's JSON, read up to COPY_JSON_BYTES: a copy may be larger than the bucket's usual read
+ * (its files in base64), and is never written larger (keepCopy).
+ */
+async function copyJson(deps: Deps, hash: string): Promise<unknown> {
+  const objects = (deps.ui?.objects ?? null) as (Deps["ui"]["objects"] & Partial<ConditionalObjects>) | null;
+  if (!objects) return null;
+  if (typeof objects.getJsonTagged !== "function") return await objects.getJson(copyKey(hash));
+  return (await objects.getJsonTagged(copyKey(hash), { maxBytes: COPY_JSON_BYTES }))?.value ?? null;
+}
+
+/**
+ * Keeps a copy at its key, once: one already there holds the same. False, and nothing written,
+ * when it would be larger than its readers read (which a folder inside the limits never is).
+ */
+export async function keepCopy(objects: ConditionalObjects, hash: string, copy: SkillCopy): Promise<boolean> {
+  if (jsonBytes(copy) > COPY_JSON_BYTES) return false;
+  await objects.putJsonIf(copyKey(hash), copy, { ifNoneMatch: "*" }, { maxBytes: COPY_JSON_BYTES });
+  return true;
 }
 
 /** A kept copy, checked against its key and read by the rules. Null when there is none, or it does not match. */
 export async function readKeptCopy(deps: Deps, hash: string): Promise<ReadCopyFile[] | null> {
   const objects = deps.ui?.objects ?? null;
   if (!objects || !COPY_HASH.test(hash)) return null;
-  const value = await objects.getJson(copyKey(hash));
+  const value = await copyJson(deps, hash);
   if (value === null || value === undefined) return null;
   const read = readSkillCopy(value);
   if ("why" in read) return null;
@@ -113,7 +175,7 @@ export async function readKeptCopy(deps: Deps, hash: string): Promise<ReadCopyFi
 export async function keptCopyValue(deps: Deps, hash: string): Promise<unknown | null> {
   const objects = deps.ui?.objects ?? null;
   if (!objects || !COPY_HASH.test(hash)) return null;
-  const value = await objects.getJson(copyKey(hash));
+  const value = await copyJson(deps, hash);
   if (value === null || value === undefined) return null;
   const read = readSkillCopy(value);
   if ("why" in read || copyHashOf(read.files) !== hash) return null;

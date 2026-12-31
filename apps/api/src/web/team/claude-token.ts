@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   CLAUDE_PLAN_ENV,
+  OWN_TOKEN_BUSY,
   OWN_TOKEN_NOT_ALLOWED,
   OWN_TOKEN_UNREADABLE,
   PERSON_TOKEN_KEY,
@@ -23,11 +24,15 @@ import { json, publicBaseUrl, type HttpResponse } from "../../http";
 import { launchTask } from "../../launch";
 import type { Deps } from "../../ports";
 import { moveStamp } from "../../stamp";
+import type { TaggedObjects } from "../ops/port";
 import type { WebCall, WebRoute } from "../route";
 import { TEST_LOST_MS, readDoc } from "../settings/connector-config";
 import { readFieldValue } from "../settings/connector-fields";
+import { withPersonLease } from "./github-token";
 import { changePeople, newPerson, readPeople, type KeptClaudeToken, type PeopleDoc } from "./people";
 import { readStatus } from "../../usage-status";
+import { readWaitsRecord } from "../../waits";
+import type { OwnTokenSecrets } from "./port";
 
 /**
  * Team, step 3: each person's own Claude token, and which token a run uses
@@ -188,7 +193,7 @@ export const PERMISSION_KEEP_MS = 5 * 60_000;
  * (DescribeSecret), which AWS refuses without the permission, kept a few minutes by this copy.
  * A save AWS refused counts too. True when AWS could not be asked: the save then says.
  */
-async function mayKeep(deps: Deps, name: string): Promise<boolean> {
+export async function mayKeep(deps: Deps, name: string): Promise<boolean> {
   const memory = deps.webMemory;
   const held = memory.ownTokensAllowed;
   if (held && deps.now() - held.at < PERMISSION_KEEP_MS) return held.allowed;
@@ -313,18 +318,51 @@ async function changeOwn(call: WebCall, change: (kept: KeptClaudeToken | null) =
 }
 
 /**
+ * A save or a removal of the person's own token: two writes, their secret and then their record
+ * in people.json, made while this copy holds the person's lease (withPersonLease), so that two at
+ * once (two tabs, a second press, on two copies) go one after the other, and the record and the
+ * secret agree once both have ended. One that does not have its turn within a short wait is
+ * refused, to be tried again; one whose bucket cannot be asked is answered that AWS could not be.
+ */
+async function ownTurn(call: WebCall, objects: TaggedObjects, what: string, work: (held: () => Promise<boolean>) => Promise<HttpResponse>): Promise<HttpResponse> {
+  const { deps, who } = call;
+  let turn: { done: HttpResponse } | null;
+  try {
+    turn = await withPersonLease(deps, objects, who.id, work);
+  } catch (error) {
+    deps.recent.note(NOTE, `${who.login}'s Claude token could not be ${what}: the lease could not be taken: ${safeReason(error)}`);
+    return json(502, { error: "upstream", connector: "AWS" });
+  }
+  if (turn !== null) return turn.done;
+  deps.recent.note(NOTE, `${who.login}'s Claude token was not ${what}: another change to it was under way`);
+  return refuse(OWN_TOKEN_BUSY);
+}
+
+/**
  * POST /api/settings/account/claude-token: the person's own token, `{ value }`. Checked for its
  * shape, kept in their own secret (made the first time), then what may be shown of it is kept
- * with them. Each person sets only their own. While the install's role may not keep personal
- * tokens, AWS refuses, and the answer says so plainly: nothing else changes.
+ * with them, under the person's lease (ownTurn). Each person sets only their own. While the
+ * install's role may not keep personal tokens, AWS refuses, and the answer says so plainly:
+ * nothing else changes.
  */
 async function saveOwn(call: WebCall): Promise<HttpResponse> {
-  const { deps, who } = call;
+  const { deps } = call;
   const read = readFieldValue("claude-token", call.body);
   if (read === null) return json(400, { error: "not the right shape" });
   const port = deps.ui.team.claudeTokens;
-  if (deps.ui.team.objects === null) return refuse("Autopilot has no bucket to keep the setting in yet");
+  const objects = deps.ui.team.objects;
+  if (objects === null) return refuse("Autopilot has no bucket to keep the setting in yet");
   if (port === null) return refuse(OWN_TOKEN_NOT_ALLOWED);
+  return await ownTurn(call, objects, "kept", (held) => saveHeld(call, port, read, held));
+}
+
+async function saveHeld(
+  call: WebCall,
+  port: OwnTokenSecrets,
+  read: NonNullable<ReturnType<typeof readFieldValue>>,
+  held: () => Promise<boolean>,
+): Promise<HttpResponse> {
+  const { deps, who } = call;
   const value = read.values[PERSON_TOKEN_KEY]!;
   const name = personSecretName(port.prefix, who.id);
   try {
@@ -355,6 +393,12 @@ async function saveOwn(call: WebCall): Promise<HttpResponse> {
   deps.webMemory.ownTokensAllowed = { at: deps.now(), allowed: true };
   const at = new Date(deps.now()).toISOString();
   const kind = claudeTokenKind(value);
+  // The record says a token is kept only while no other change can have come since: a save that
+  // ran past its lease leaves it, and the secret it wrote is used by nothing until the next save.
+  if (!(await held())) {
+    deps.recent.note(NOTE, `${who.login}'s Claude token was written, but its turn ran out before its record was`);
+    return refuse(OWN_TOKEN_BUSY);
+  }
   try {
     await changeOwn(call, () => ({ last4: read.last4 ?? "", kind, at, proof: "unproven", test: null }));
   } catch (error) {
@@ -366,12 +410,22 @@ async function saveOwn(call: WebCall): Promise<HttpResponse> {
   return said("Saved. Your runs use it from now on, and any waiting for it start within a minute. Test it to prove it.");
 }
 
-/** POST /api/settings/account/claude-token/remove: the person's own token taken out, at once. */
+/**
+ * POST /api/settings/account/claude-token/remove: the person's own token taken out, at once, under
+ * the person's lease (ownTurn). Once the secret is gone its record goes too, even after the lease
+ * ran out: a record that says a token is kept while the secret is gone would start runs that fail.
+ */
 async function removeOwn(call: WebCall): Promise<HttpResponse> {
-  const { deps, who } = call;
+  const { deps } = call;
   const port = deps.ui.team.claudeTokens;
-  if (deps.ui.team.objects === null) return refuse("Autopilot has no bucket to keep the setting in yet");
+  const objects = deps.ui.team.objects;
+  if (objects === null) return refuse("Autopilot has no bucket to keep the setting in yet");
   if (port === null) return refuse(OWN_TOKEN_NOT_ALLOWED);
+  return await ownTurn(call, objects, "removed", () => removeHeld(call, port));
+}
+
+async function removeHeld(call: WebCall, port: OwnTokenSecrets): Promise<HttpResponse> {
+  const { deps, who } = call;
   try {
     await port.remove(personSecretName(port.prefix, who.id));
   } catch (error) {
@@ -541,6 +595,19 @@ export async function taskOwnToken(deps: Deps, task: TaskClaims): Promise<HttpRe
       return json(502, { error: "upstream", connector: "AWS" });
     }
     if (!going) return json(409, { error: "another read took this one's place" });
+    return await runOwnToken(deps, task.person, task.runId);
+  }
+  // The check of a batch's order (batches.ts): while it is the batch's check, and the batch is that person's.
+  if (task.kind === "queue-order" && task.person !== undefined) {
+    let going: boolean;
+    try {
+      const batch = (await readWaitsRecord(deps)).batches.find((each) => each.id === task.batch);
+      going = batch !== undefined && batch.state === "checking" && batch.check?.runId === task.runId && batch.person === task.person;
+    } catch (error) {
+      deps.recent.note("runs", `check ${task.runId} could not have its person's Claude token: ${safeReason(error)}`);
+      return json(502, { error: "upstream", connector: "AWS" });
+    }
+    if (!going) return json(409, { error: "the order is no longer being worked out by this check" });
     return await runOwnToken(deps, task.person, task.runId);
   }
   if (task.kind !== "connector-test" || task.person === undefined) return json(409, { error: OWN_TOKEN_UNREADABLE.shared });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  SHIPPED_MODELS,
   repositories,
   repoFullName,
   signSession,
@@ -157,6 +158,10 @@ describe("the sidebar's data", () => {
         { key: "mobile", repo: "acme/app", name: "app", kind: "mobile", prefix: "[FE-RN]" },
         { key: "web", repo: "acme/site", name: "site", kind: "web", prefix: "[FE-web]" },
       ],
+      // The Claude models a person may pick: what comes with Autopilot, while nobody added one.
+      models: SHIPPED_MODELS,
+      // Settings, Runs' two switches: both off while nobody turned one on.
+      runAuto: { approvePlans: false, takeRecommended: false, autoMerge: false },
     });
   });
 
@@ -360,6 +365,7 @@ describe("a run that continues an open pull request", () => {
     deps,
     issue: ISSUE,
     said: [],
+    all: [],
     runId: "0123456789ab",
     baseUrl: BASE,
     issuedAt: NOW,
@@ -442,7 +448,7 @@ describe("a repository's skills, for the Send sheet's skill pill", () => {
       // Autopilot's own, in their group: see skill-list.test.ts.
       library: [{ name: "ap-feature", summary: expect.any(String) }],
       defaultSkill: "ap-feature",
-      author: { model: "claude-opus-5-5", effort: "max" },
+      author: { model: "claude-opus-5-6", effort: "max" },
       generatedAt: new Date(NOW).toISOString(),
     });
     // Read with a token that cannot write, and kept: a second look does not ask GitHub again.

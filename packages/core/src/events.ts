@@ -248,6 +248,12 @@ export interface RunEvent {
   /** Who answered, or wrote the message: a GitHub login. */
   by?: string;
   /**
+   * On an `answer` event: Autopilot gave the answer by itself, by a switch in Settings, Runs, and
+   * no person did (`by` is ask.ts's AUTO_BY). Never shown or counted as a person's. Left out of a
+   * person's, and by a worker from before the switches.
+   */
+  auto?: true;
+  /**
    * On an `answer` or `message` whose words were longer than the note shows: how many characters
    * the person wrote in all. The note is their start; the page offers the whole from the bucket.
    */
@@ -451,6 +457,7 @@ export function readRunEvent(value: unknown): RunEvent | null {
     if (note === undefined || note.trim() === "") return null;
     if (counted(value.whole, 10_000_000) && value.whole > 0) event.whole = value.whole;
     if (kind === "message" && counted(value.msg, 999_999_999) && value.msg > 0) event.msg = value.msg;
+    if (kind === "answer" && value.auto === true) event.auto = true;
   }
   if (typeof value.by === "string" && LOGIN.test(value.by)) event.by = value.by;
   if (typeof value.skill === "string" && SKILL_NAME.test(value.skill)) event.skill = value.skill;

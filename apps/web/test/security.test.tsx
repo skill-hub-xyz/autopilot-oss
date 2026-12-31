@@ -1398,7 +1398,7 @@ describe("Settings, Security", () => {
       render(<App arrival={arrive()} />);
       expect(await screen.findByRole("heading", { level: 2, name: "When scans run" })).toBeTruthy();
       expect(screen.getByRole("tab", { name: "Security" }).getAttribute("aria-selected")).toBe("true");
-      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Connectors", "Repositories", "Agent tools", "Skills", "Runs", "Security", "Team", "Your account"]);
+      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Connectors", "Repositories", "Agent tools", "Skills", "Models", "Runs", "Security", "Team", "Your account"]);
       expect(shown).toEqual(["Security"]);
       fireEvent.click(screen.getByRole("tab", { name: "Runs" }));
       expect(shown).toEqual(["Security", "Runs"]);

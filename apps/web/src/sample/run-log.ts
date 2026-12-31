@@ -804,6 +804,15 @@ function finishedAgent(id: string): RunPlan {
   };
 }
 
+/**
+ * The workers whose run is one person's own (a draft), by their id on Runners, with who asked for
+ * it: a member who is someone else is refused its log, as the server refuses it.
+ */
+export const SAMPLE_OWN_RUNS: Readonly<Record<string, string>> = { "agent-5e6f7a8b": "sample-approver" };
+
+/** That worker's draft, by its id, with who asked for it: anyone else but an admin is refused it on New task. */
+export const SAMPLE_OWN_DRAFTS: Readonly<Record<string, string>> = { "5e6f7a8b9c0d": "sample-approver" };
+
 /** A worker that drafted tickets: no repository, no branch. */
 function draftingAgent(id: string): RunPlan {
   const start = Date.now() - 9 * HOUR;

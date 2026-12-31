@@ -44,10 +44,28 @@ export function textLines(text: string): string[] {
 type Edit = { kind: "same" | "add" | "del"; a: number; b: number };
 
 /**
+ * What a comparison may still do, shared by every file of one comparison of two copies: each
+ * step of the search, each line walked along a diagonal, and each number kept for the way back
+ * counts one. Spent, the files not yet compared are left out (FileChange.left).
+ */
+export interface ComparisonWork {
+  left: number;
+}
+
+/**
+ * The most work one comparison of two copies does, all files together. One file at the line and
+ * edit limits needs about a third of it, so SKILL.md (compared first) is always compared; two
+ * copies of many files each too different to compare spend it after a few, and the rest are left
+ * out, so one page's answer stays a fraction of a second of work.
+ */
+export const COMPARISON_WORK = 25_000_000;
+
+/**
  * The shortest list of lines added and removed that makes `a` into `b` (Myers' comparison), or
  * null when it needs more than `maxEdits`: the work is bounded by (lines on both sides) × maxEdits.
+ * "spent" when `work` ran out first. Each step keeps only the part of the search the way back reads.
  */
-function shortestEdits(a: readonly string[], b: readonly string[], maxEdits: number): Edit[] | null {
+function shortestEdits(a: readonly string[], b: readonly string[], maxEdits: number, work: ComparisonWork): Edit[] | null | "spent" {
   const n = a.length;
   const m = b.length;
   const limit = Math.min(maxEdits, n + m);
@@ -55,30 +73,37 @@ function shortestEdits(a: readonly string[], b: readonly string[], maxEdits: num
   const v = new Int32Array(2 * limit + 3);
   const trace: Int32Array[] = [];
   for (let d = 0; d <= limit; d++) {
-    trace.push(v.slice());
+    // The diagonals step d reads, -d-1 to d+1: trace[d][i] is v[offset - d - 1 + i].
+    trace.push(v.slice(offset - d - 1, offset + d + 2));
+    work.left -= 2 * d + 3;
     for (let k = -d; k <= d; k += 2) {
       let x = k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!) ? v[offset + k + 1]! : v[offset + k - 1]! + 1;
       let y = x - k;
+      const from = x;
       while (x < n && y < m && a[x] === b[y]) {
         x++;
         y++;
       }
       v[offset + k] = x;
-      if (x >= n && y >= m) return backtrack(trace, offset, n, m, d);
+      work.left -= 1 + x - from;
+      if (x >= n && y >= m) return backtrack(trace, n, m, d);
+      if (work.left < 0) return "spent";
     }
   }
   return null;
 }
 
-function backtrack(trace: readonly Int32Array[], offset: number, n: number, m: number, last: number): Edit[] {
+function backtrack(trace: readonly Int32Array[], n: number, m: number, last: number): Edit[] {
   const out: Edit[] = [];
   let x = n;
   let y = m;
   for (let d = last; d > 0; d--) {
-    const v = trace[d]!;
+    // Diagonal k of step d is at index k + d + 1 of its part of the search.
+    const t = trace[d]!;
+    const at = (k: number) => t[k + d + 1]!;
     const k = x - y;
-    const prevK = k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!) ? k + 1 : k - 1;
-    const prevX = v[offset + prevK]!;
+    const prevK = k === -d || (k !== d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
+    const prevX = at(prevK);
     const prevY = prevX - prevK;
     while (x > prevX && y > prevY) {
       out.push({ kind: "same", a: x - 1, b: y - 1 });
@@ -104,11 +129,18 @@ function backtrack(trace: readonly Int32Array[], offset: number, n: number, m: n
  * compare in a bounded time.
  */
 export function diffLines(before: string, after: string, context: number = DIFF_LIMITS.context): DiffLine[] | null {
+  const lines = diffWithin(before, after, { left: Number.POSITIVE_INFINITY }, context);
+  return lines === "spent" ? null : lines;
+}
+
+/** As diffLines, out of a comparison's shared work: "spent" when it ran out first. */
+function diffWithin(before: string, after: string, work: ComparisonWork, context: number = DIFF_LIMITS.context): DiffLine[] | null | "spent" {
   const a = textLines(before);
   const b = textLines(after);
   if (a.length > DIFF_LIMITS.lines || b.length > DIFF_LIMITS.lines) return null;
-  const edits = shortestEdits(a, b, DIFF_LIMITS.edits);
-  if (edits === null) return null;
+  if (work.left < 0) return "spent";
+  const edits = shortestEdits(a, b, DIFF_LIMITS.edits, work);
+  if (edits === null || edits === "spent") return edits;
   const lines: Exclude<DiffLine, { kind: "gap" }>[] = edits.map((edit) =>
     edit.kind === "same"
       ? { kind: "same", old: edit.a + 1, new: edit.b + 1, text: a[edit.a]! }
@@ -154,8 +186,9 @@ export interface FileChange {
   /** Too large or too different to compare: the new text as it now is, whole. Null otherwise. */
   whole: string | null;
   /**
-   * Its lines are left out: the comparison as a whole had passed COMPARISON_BYTES. Path, status,
-   * program flags and sizes stay; lines and whole are null.
+   * Its lines are left out: the comparison as a whole had passed COMPARISON_BYTES, or used up its
+   * work (COMPARISON_WORK) before this file. Path, status, program flags and sizes stay; lines and
+   * whole are null.
    */
   left?: true;
 }
@@ -183,7 +216,8 @@ export const COMPARISON_BYTES = 2_000_000;
 const sizeOf = (change: FileChange) => new TextEncoder().encode(JSON.stringify(change)).length;
 
 /** Two versions of a skill's folder, file by file: what was added, removed or changed, and the programs among them. */
-export function compareCopies(from: readonly ReadCopyFile[], to: readonly ReadCopyFile[], limit: number = COMPARISON_BYTES): CopyComparison {
+export function compareCopies(from: readonly ReadCopyFile[], to: readonly ReadCopyFile[], limit: number = COMPARISON_BYTES, budget: number = COMPARISON_WORK): CopyComparison {
+  const work: ComparisonWork = { left: budget };
   const before = new Map(from.map((file) => [file.path, file]));
   const after = new Map(to.map((file) => [file.path, file]));
   const paths = [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => (a === "SKILL.md" ? -1 : b === "SKILL.md" ? 1 : a < b ? -1 : a > b ? 1 : 0));
@@ -200,18 +234,27 @@ export function compareCopies(from: readonly ReadCopyFile[], to: readonly ReadCo
       continue;
     }
     if (old && !now) {
+      // Every line removed, however many: listing them needs no comparison, and the bound on the
+      // whole comparison's size leaves out what does not fit.
       const text = old.text !== null;
-      const lines = text && textLines(old.text!).length <= DIFF_LIMITS.lines ? allLines(old.text!, "del") : null;
-      files.push({ path, status: "removed", program: old.program, wasProgram: old.program, text, bytes, lines, whole: null });
+      files.push({ path, status: "removed", program: old.program, wasProgram: old.program, text, bytes, lines: text ? allLines(old.text!, "del") : null, whole: null });
       continue;
     }
     const text = old!.text !== null && now!.text !== null;
-    const lines = text ? diffLines(old!.text!, now!.text!) : null;
+    const lines = text ? diffWithin(old!.text!, now!.text!, work) : null;
+    if (lines === "spent") {
+      files.push({ path, status: "changed", program: now!.program, wasProgram: old!.program, text, bytes, lines: null, whole: null, left: true });
+      continue;
+    }
     files.push({ path, status: "changed", program: now!.program, wasProgram: old!.program, text, bytes, lines, whole: text && lines === null ? now!.text : null });
   }
   // Past the bound, a file's lines are left out; every file stays named, and so does every program.
   let used = 0;
   for (const [index, change] of files.entries()) {
+    if (change.left) {
+      used += sizeOf(change);
+      continue;
+    }
     const size = sizeOf(change);
     if (used + size <= limit) {
       used += size;

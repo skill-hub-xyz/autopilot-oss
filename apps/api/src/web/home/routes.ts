@@ -5,6 +5,7 @@ import { tokenWelcome } from "../team/claude-token";
 import { unlinkedFor } from "../team/link";
 import { ownView, viewOf } from "../team/mine";
 import { searchFor } from "../team/shown";
+import { withReviewAsks } from "../reviews/lists";
 import { homeScreen } from "./screen";
 import { search } from "./search";
 
@@ -14,7 +15,12 @@ export const HOME_ROUTES: readonly WebRoute[] = [
     method: "GET",
     path: "/api/home",
     handle: async (call) => {
-      const [home, unlinked, token] = await Promise.all([homeScreen(call.deps, await viewOf(call)), unlinkedFor(call), tokenWelcome(call.deps, call.who)]);
+      const [home, unlinked, token] = await Promise.all([
+        // With the reviews asked of the person: Needs your review (reviews/lists.ts).
+        homeScreen(call.deps, await viewOf(call)).then((read) => withReviewAsks(call.deps, read, call.who)),
+        unlinkedFor(call),
+        tokenWelcome(call.deps, call.who),
+      ]);
       return json(200, { ...home, ...(unlinked === null ? {} : { unlinked }), ...(token === null ? {} : { token }) });
     },
   },

@@ -12,10 +12,12 @@ import { runPlanRead } from "./plan-read";
 import { runDraft } from "./draft";
 import { runExplain } from "./explain";
 import { runToolTest } from "./mcp-test";
+import { runModelCheck } from "./model-check";
 import { runReview } from "./review";
 import { runScan } from "./scan";
 import { runSkillReading } from "./skill-reading";
 import { runnerCheckMode } from "./runner-check";
+import { runQueueOrder } from "./queue-order";
 
 /**
  * The tasks that belong to no ticket, one mode each. main.ts picks the mode from
@@ -81,6 +83,8 @@ export const MODES: Readonly<Record<TaskClaimsKind, TaskMode>> = {
   "skill-reading": runSkillReading,
   "plan-read": runPlanRead,
   "runner-check": runnerCheckMode,
+  "model-check": runModelCheck,
+  "queue-order": runQueueOrder,
 };
 
 /**
@@ -88,7 +92,7 @@ export const MODES: Readonly<Record<TaskClaimsKind, TaskMode>> = {
  * sign-in is decided before anything else (decideSignIn); the others never check it. A test
  * fails when a mode reaches `signIn()` and is not on this list.
  */
-export const CLAUDE_KINDS: readonly TaskClaimsKind[] = ["draft", "explain", "conflicts", "connector-test", "plan-read"];
+export const CLAUDE_KINDS: readonly TaskClaimsKind[] = ["draft", "explain", "conflicts", "connector-test", "plan-read", "model-check", "queue-order"];
 
 /** Whether a kind of task, "run" included, runs Claude Code. */
 export function runsClaude(kind: string): boolean {

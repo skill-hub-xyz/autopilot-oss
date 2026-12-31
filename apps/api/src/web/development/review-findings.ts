@@ -46,8 +46,11 @@ async function keptReviewOf(deps: Deps, repo: string, pull: number): Promise<Kep
 /**
  * The text of a request for changes that sends the code review's findings back, written from
  * Autopilot's own record of each review: never from the browser's words. Each finding named must
- * be one a review left open on one of the ticket's open pull requests (`open`); anything else
- * means the page was read before the review changed, and nothing is sent (`stale`). The text
+ * be one the review kept now left open on one of the ticket's open pull requests (`open`), and
+ * the page must have read it from that very review: each run numbers its findings from F1, so
+ * the same id in a newer run's review is another finding. Anything else, a page that does not
+ * say which review it read included, means the page was read before the review changed, and
+ * nothing is sent (`stale`). The text
  * comes as the comments it is posted as (requestedParts): one when it fits, more when not, none
  * cut. Only past REQUESTED_PARTS_MAX comments do findings stay behind, the worst going first;
  * `left` counts them.
@@ -64,7 +67,7 @@ export async function requestedFromReviews(
     const pull = open.find((one) => one.state === "open" && one.repo.toLowerCase() === each.repo.toLowerCase() && one.number === each.pull);
     if (!pull) return { stale: true };
     const kept = await keptReviewOf(deps, pull.repo, pull.number);
-    if (kept === null || kept.didNotRun !== null) return { stale: true };
+    if (kept === null || kept.didNotRun !== null || each.review !== kept.runId) return { stale: true };
     const findings = [];
     for (const id of each.ids) {
       const finding = kept.findings.find((one) => one.id === id);

@@ -7,10 +7,8 @@ import {
   mergeRollups,
   peopleUse,
   personInView,
-  planLimitKey,
   planWindows,
   readInsightsRows,
-  readPlanLimitDoc,
   ticketOwners,
   signInsOf,
   usagePage,
@@ -32,7 +30,7 @@ import {
 } from "@autopilot/core";
 import { safeReason } from "./errors";
 import { json, publicBaseUrl } from "./http";
-import { askFreshRead, limitOfPlan, type ReadTarget } from "./plan-limit";
+import { askFreshRead, limitOfPlan, readKeptLimit, type ReadTarget } from "./plan-limit";
 import type { Deps } from "./ports";
 import { chargedView } from "./openai-billing";
 import { readAllRollups, readRollup } from "./usage-rollup";
@@ -176,8 +174,8 @@ async function peopleOf(
     const plans = new Map<PlanId, PlanUse>();
     await Promise.all(
       ids.map(async (plan) => {
-        const there = await objects?.getJsonTagged(planLimitKey(plan));
-        const readings = (there ? readPlanLimitDoc(there.value) : null)?.readings ?? [];
+        // Kept readings that do not read throw: the page shows the rest, never their week as empty.
+        const readings = (objects ? await readKeptLimit(objects, plan) : null)?.readings ?? [];
         const doc = docs.get(plan) ?? null;
         if (doc === null && readings.length === 0) return;
         plans.set(plan, { doc, kind: plan === "shared" ? sharedKind : ownKindOf(people, plan), readings });

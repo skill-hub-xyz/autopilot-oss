@@ -79,7 +79,7 @@ type Step = Omit<RunEvent, "v" | "seq" | "ts" | "runId"> & { at: number };
 const WORK_USED: SessionUsage = {
   company: "anthropic",
   step: "work",
-  model: "claude-opus-5-5",
+  model: "claude-opus-5-6",
   effort: "max",
   costUsd: 3.4172,
   tokens: { input: 1_840, output: 41_260, cacheRead: 2_318_400, cacheWrite: 96_310 },
@@ -89,7 +89,7 @@ const WORK_USED: SessionUsage = {
 const EXPLAIN_USED: SessionUsage = {
   company: "anthropic",
   step: "explain",
-  model: "claude-opus-5-5",
+  model: "claude-opus-5-6",
   effort: "max",
   costUsd: 0.4268,
   tokens: { input: 220, output: 3_940, cacheRead: 412_900, cacheWrite: 8_150 },
@@ -373,7 +373,7 @@ function streamingRun(key: string): RunSummary {
     branch: BRANCH,
     planning: false,
     stoppedBy: stoppedAt === null ? null : "sample-approver",
-    claude: { model: "claude-opus-5-5", effort: "max" },
+    claude: { model: "claude-opus-5-6", effort: "max" },
     // Its end note's record once it has ended; while it goes, the page adds up its events.
     usage: end ? usageTotal(events.flatMap((event) => (event.used ? [event.used] : []))) : null,
   };

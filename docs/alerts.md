@@ -1,7 +1,8 @@
 # Alerts: on the computer when Claude asks, a run stops, or a ticket is ready to merge
 
 When Claude asks a question, or has a plan waiting for an OK, when a run stops and needs a
-person, and when a ticket is ready to merge, Autopilot alerts the people who turned alerts on. The button is in the top bar ("Alerts on" / "Alerts off" / "Alerts blocked").
+person, when a ticket is ready to merge, and when a review is asked or given, Autopilot alerts
+the people who turned alerts on. The button is in the top bar ("Alerts on" / "Alerts off" / "Alerts blocked").
 It opens a panel that says how alerts reach this browser, turns them on or off, and sends a
 test alert. Alerts are kept per browser.
 
@@ -34,6 +35,11 @@ through the one send, whatever sends it, and the check is there.
   the next visit to Autopilot from that browser, signed in as that login, asks where its alerts
   stand, and the account number of that session is kept. One still without an owner 30 days
   after it was saved is forgotten.
+- **An alert of a ticket** goes to the browsers of the ticket's person, or of everyone allowed
+  while the ticket is nobody's (docs/how-it-works.md, "Whose tickets each person sees"). While
+  whose it is cannot be read (Linear, who sent it, or the people's links with no copy kept), it
+  goes to nobody, as its words hold a line of the ticket, and counts as not given: it is tried
+  again each minute (below), Claude's question or plan as a stop is.
 - **Without the list** (the web app off, or set wrong) nothing is sent, and nothing forgotten. An alert's tag is the ask's id, so the same ask never
 shows twice. A click opens Autopilot on the ticket's page (`/features/ENG-1`), whatever asks. The ticket's page takes every answer, a session's question too, which it shows at its
 top. The run's page is the live view.
@@ -90,11 +96,12 @@ A browser that is pushed to makes no alerts of its own. So it checks that pushes
 
 ## What is pushed
 
-- **A session asks** (`POST /runs/ask` from the worker): "Claude asks on ENG-1" with the first
-  question, or "Claude has a plan for your OK on ENG-1" with the plan's summary.
-- **A run stops to ask** (`POST /runs/result`, blocked, with questions): "Claude asks on ENG-1"
-  with the first question. A session that paused with its question open is not pushed again:
-  that alert went out when Claude asked.
+- **A session asks** (`POST /runs/ask` from the worker, `session:<run>:<ask>`): "Claude asks on
+  ENG-1" with the first question, or "Claude has a plan for your OK on ENG-1" with the plan's
+  summary. The same ask sent again (its answer lost) is not alerted again.
+- **A run stops to ask** (`POST /runs/result`, blocked, with questions, `<ticket>:<run>`):
+  "Claude asks on ENG-1" with the first question. A session that paused with its question open
+  is not pushed again: that alert went out when Claude asked.
 
 - **A scan finds critical findings** (after a merge of what a look found): one alert per merge,
   "3 new critical findings in owner/name", for findings that are critical, or high and known to
@@ -133,7 +140,9 @@ the screen alerts once.
 - **A ticket is ready to merge** (`merge:<ticket>:<commits>`): "ENG-1 is ready to merge", with
   the ticket's title, and "A check failed: look before you merge." when the page shows one
   that failed. Ready means the ticket's page offers "Merge feature": every open pull request of
-  the ticket may be merged now. A ticket that spans repositories is one alert, once the whole of
+  the ticket may be merged now. With Settings, Runs' Merge automatically on, a ticket the page
+  says Autopilot merges by itself within a minute is not alerted (nobody needs to merge it); one
+  the switch holds back is alerted as before. A ticket that spans repositories is one alert, once the whole of
   it is ready. A new commit that becomes ready is alerted again. Nothing calls Autopilot when
   checks end on GitHub, so the tick looks each minute (`watchReady`), while any browser takes
   alerts and the copy of the function has read the team set in Settings. It reads Home's cards
@@ -150,15 +159,40 @@ the screen alerts once.
   just started goes on from there. For ten tickets waiting a weekend, that is about 120 page
   reads an hour before this rule and none after, unless a list cannot be read (then 20).
 
+- **Reviews** (docs/how-it-works.md, "Reviewers"), each to one person's browsers only, by
+  account number:
+  - **A review asked** (`review-asked:<pull>:<login>:<commit>`): "Review asked: ENG-1", to the
+    person asked, by name or as a member of an asked team (the first 30 of a team), with the
+    ticket's title and the pull request.
+  - **A review given** (`review:<pull>:<login>:<state>:<commit>`): "qa-tester approved ENG-1",
+    "backend-dev asked for changes on ENG-1" or "backend-dev commented on ENG-1", to the ticket's
+    person (not when they reviewed it themselves). A review made in Autopilot alerts at once, with the
+    same id. A reviewer's Request changes says the agent is making the changes, which the person
+    can stop from the ticket's page, when it started; else "The agent did not start on them. Open
+    the ticket to decide." (from someone GitHub does not let write to the repository, it never
+    starts).
+  - **An approval that no longer counts** (`review-stale:<pull>:<login>:<commit>`): "qa-tester's
+    approval no longer counts on ENG-1", to the ticket's person, when GitHub dismissed it after
+    a new commit.
+
+  Asked and given on GitHub or in Autopilot alike, found by the tick from the open pull
+  requests' lists Home reads anyway (`watchReviews` in `apps/api/src/web/reviews/watch.ts`),
+  each minute while any browser takes alerts and the copy has read the team, at most ten a tick.
+  What the lists said at the last look is kept in `config/review-watch.json`; its first look,
+  and one after ten minutes without one, alerts nothing: nothing for what already stood.
+
 All but the scan open `/features/ENG-1`.
 
-**Once each.** A stop or a ready commit is claimed before it is sent, with a write over the
-version read of `config/alerted.json` (the last 300 alerts), so two copies of the function, or a
-worker that reports twice, send one alert. A claim holds for a minute. The alert counts as given
+**Once each.** Every alert of a ticket (Claude's question or plan, a stop, a start not made, a
+ready commit, a review) is claimed before it is sent, with a write over the version read of
+`config/alerted.json` (the last 300 alerts), so two copies of the function, or a worker that
+reports or asks twice, send one alert. A claim that cannot be written is noted, and the call it
+rides on goes on. A claim holds for a minute. The alert counts as given
 once a push service took it for at least one browser, or when there was nobody to send it to.
-One that no push service took (a time-out, a key or list that could not be read) is let go,
-and the tick tries it again (a stop is claimed even when the list of browsers could not be read
-at the stop, so it is kept for these tries; only a list that names no browser ends it there) each minute, for ten minutes after the first try (none more once a
+One that no push service took (a time-out, a key or list that could not be read, or whose
+ticket's person could not be read, below) is let go,
+and the tick tries it again (an alert is claimed even when the list of browsers could not be read
+as it is sent, so it is kept for these tries; only a list that names no browser ends it there) each minute, for ten minutes after the first try (none more once a
 tick's tries have taken ten seconds: the rest wait for the next minute); after that it is
 given up, and said in the self-check's recent notes. **Not for what already waited.** The tick keeps when
 it last looked. Its first look, and one after ten minutes without one (alerts just went live, or
@@ -194,7 +228,9 @@ write. No infrastructure changed.
 
 - `config/push-key.json`: Autopilot's P-256 key pair. It is made once, on first use, and the
   private half never leaves the control function.
-- `config/alerted.json`: the stops, refused starts and ready commits alerted of, the last 300;
+- `config/review-watch.json`: what each open pull request of a ticket said at the tick's last
+  look for reviews: its head commit, who was asked, and each person's newest review.
+- `config/alerted.json`: Claude's asks, the stops, refused starts, ready commits and reviews alerted of, the last 300;
   those claimed and not given yet (`pending`: the alert, since when it is tried, and until when
   the copy sending it holds it);
   when the tick last looked for tickets ready to merge; and when it last read each waiting

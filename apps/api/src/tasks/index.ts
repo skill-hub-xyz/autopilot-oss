@@ -7,11 +7,13 @@ import { handleDraftTask } from "./draft";
 import { handleExplainTask } from "./explain";
 import { handleCredentialTestTask } from "./connector-test";
 import { handleToolTestTask } from "./mcp-test";
+import { handleModelCheckTask } from "./model-check";
 import { handleReviewTask } from "./review";
 import { handleScanTask } from "./scan";
 import { handleSkillReadingTask } from "./skill-reading";
 import { handlePlanReadTask } from "./plan-read";
 import { handleRunnerCheckTask } from "./runner-check";
+import { handleQueueOrderTask } from "./queue-order";
 
 /**
  * The worker calls of the tasks that belong to no ticket: a draft, a review, an explanation of
@@ -78,5 +80,9 @@ export async function handleTaskRoute(
       return handlePlanReadTask({ route, claims, token, body, deps });
     case "runner-check":
       return handleRunnerCheckTask({ route, claims, token, body, deps });
+    case "model-check":
+      return handleModelCheckTask({ route, claims, token, body, deps });
+    case "queue-order":
+      return handleQueueOrderTask({ route, claims, token, body, deps });
   }
 }

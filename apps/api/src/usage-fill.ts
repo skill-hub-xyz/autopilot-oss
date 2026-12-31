@@ -1,8 +1,6 @@
 import {
   INSIGHTS_TICKETS_KEY,
   LEDGER_VERSION,
-  PLAN_LIMIT_KEY,
-  readPlanLimitDoc,
   rebuiltLedger,
   USAGE_ROLLUP_KEY,
   StreamUse,
@@ -24,7 +22,7 @@ import {
 } from "@autopilot/core";
 import { safeReason } from "./errors";
 import { FILL_BACKOFF_MS, FILL_MS, FILL_RESERVE_MS, FILL_TRIES, isLive } from "./insights-fill";
-import { keepFilledReadings } from "./plan-limit";
+import { keepFilledReadings, readKeptLimit } from "./plan-limit";
 import type { Deps } from "./ports";
 import { moveStamp } from "./stamp";
 import { changeRollup } from "./usage-rollup";
@@ -332,15 +330,16 @@ function weeklyOnly(readings: readonly LimitReading[]): LimitReading[] {
  * The weekly ledger rebuilt once from the readings the plan-limit document keeps with their runs,
  * when the roll-up's ledger is of an older version (core's rebuiltLedger). True when rebuilt. A
  * roll-up of this version is only read. With no readings kept there is nothing to rebuild from:
- * the version is marked, and the ledger left as it is.
+ * the version is marked, and the ledger left as it is. Kept readings that do not read are not
+ * none: it throws, and the rebuild waits.
  */
 async function rebuildLedgerOnce(deps: Deps): Promise<boolean> {
   const objects = deps.ui.development.writes!;
   const there = await objects.getJsonTagged(USAGE_ROLLUP_KEY);
   const doc = there === null ? null : readUsageRollup(there.value);
   if (doc === null || (doc.ledgerVersion ?? 1) >= LEDGER_VERSION) return false;
-  const kept = await objects.getJsonTagged(PLAN_LIMIT_KEY);
-  const readings = (kept === null ? null : readPlanLimitDoc(kept.value))?.readings ?? [];
+  // Kept readings that do not read throw: the ledger is not marked rebuilt from none.
+  const readings = (await readKeptLimit(objects, "shared"))?.readings ?? [];
   const notes: string[] = [];
   const changed = await changeRollup(deps, (now) => {
     notes.length = 0;

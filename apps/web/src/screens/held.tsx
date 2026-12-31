@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { useSignedIn } from "../api/signed-in";
 import type { HeldBlocker, HeldWord } from "../api/types";
 import { Button, ButtonLink } from "../components/Button";
@@ -7,12 +7,17 @@ import { ExternalLink } from "../components/ExternalLink";
 import { StatusMark } from "../components/StatusPill";
 import { Link, pathTo, routeTo } from "../lib/router";
 import { PATHS, isReady } from "../routes";
+import { PlusIcon } from "../components/icons";
+import { addWait, removeWait } from "./queue/api";
+import { WaitRows, useChange } from "./queue/Queue";
+import { WaitPicker } from "./queue/WaitPicker";
 import "./feature/feature.css";
 
 /**
- * A ticket Autopilot holds because Linear has it as blocked by tickets whose change is not in
- * yet. Home, Development, the ticket's page and its run page say it in the same words: what it
- * waits for, a circle of tickets that wait for one another, or its turn once nothing blocks it.
+ * A ticket Autopilot holds because it waits for tickets whose change is not in yet: blocked in
+ * Linear, or set in Autopilot to start after them. Home, Development, the ticket's page and its
+ * run page say it in the same words: what it waits for, a circle of tickets that wait for one
+ * another, or its turn once nothing holds it.
  */
 
 /** The team part of a key: "ENG" of "ENG-633". */
@@ -68,6 +73,13 @@ export function HeldLine({ held, ticketKey }: { held: HeldWord; ticketKey: strin
     const whose = held.token?.login ?? "its person";
     return <>Needs a Claude token: it waits for {whose} to add theirs in Settings, Your account, then starts by itself.</>;
   }
+  // Sent with others to Let Autopilot decide: its order first.
+  if (held.ordering === "working") {
+    return <>Sent with other tickets: Autopilot is working out their order. It starts in a couple of minutes, unless it must wait for another to merge.</>;
+  }
+  if (held.ordering === "failed") {
+    return <>Sent with other tickets, and Autopilot could not work out their order, so nothing starts it by itself. Try again, or start them together, in the Queue.</>;
+  }
   if (held.circle !== null && held.circle.length > 1) {
     const others = held.circle.filter((key) => key !== ticketKey);
     const byKey = new Map(held.blockers.map((blocker) => [blocker.key, blocker]));
@@ -88,7 +100,7 @@ export function HeldLine({ held, ticketKey }: { held: HeldWord; ticketKey: strin
   const link = (blocker: HeldBlocker) => <BlockerLink key={blocker.key} blocker={blocker} from={ticketKey} />;
   const merge = held.blockers.filter((blocker) => blocker.waits === "merge");
   const done = held.blockers.filter((blocker) => blocker.waits === "done");
-  if (merge.length === 0 && done.length === 0) return <>Waits for the tickets that block it in Linear.</>;
+  if (merge.length === 0 && done.length === 0) return <>Waits for the tickets it starts after.</>;
   return (
     <>
       Waits for{" "}
@@ -100,7 +112,7 @@ export function HeldLine({ held, ticketKey }: { held: HeldWord; ticketKey: strin
 }
 
 /** Whether it starts by itself: not in a circle. */
-export const startsByItself = (held: HeldWord) => held.circle === null || held.circle.length <= 1;
+export const startsByItself = (held: HeldWord) => held.ordering !== "failed" && (held.circle === null || held.circle.length <= 1);
 
 /** How a held ticket's state reads at the top of its page, in the place of its last state. */
 export const HeldPill = () => <StatusMark tone="neutral" label="Held" variant="pill" />;
@@ -146,22 +158,106 @@ export function HeldCard({
     );
   }
   const alone = startsByItself(held);
+  // Waiting for tickets: each one listed, with where the wait was set and how to take it off.
+  if (held.turn === null && (held.blockers.length > 0 || (held.setAside ?? []).length > 0)) {
+    return <WaitingCard held={held} ticketKey={ticketKey} starting={starting} disabled={disabled} onStart={onStart} />;
+  }
   return (
     <Card title="Waiting to start">
       <p className="feature-text">
         <HeldLine held={held} ticketKey={ticketKey} />
       </p>
-      <p className="caption">
-        {alone
-          ? "Linear has it as blocked, so no run starts on it. It starts by itself within a few minutes of nothing blocking it."
-          : "Linear has these tickets as blocking one another. Start this one if it can go first."}
-      </p>
+
       {onStart !== undefined && (
         <div className="feature-confirm__actions">
           <Button variant={alone ? "secondary" : "primary"} disabled={disabled || starting} onClick={onStart}>
             {starting ? "Starting" : "Start anyway"}
           </Button>
         </div>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * Waiting to start, for a ticket that waits for tickets: each one, where the wait was set (in
+ * Autopilot, by whom and when; or a block in Linear), Remove for one set in Autopilot, Don't wait
+ * for it for a block in Linear and Wait for it again for one not waited for, Add a wait, Start
+ * anyway, and the way to the Queue, where it shows among the others.
+ */
+function WaitingCard({
+  held,
+  ticketKey,
+  starting,
+  disabled,
+  onStart,
+}: {
+  held: HeldWord;
+  ticketKey: string;
+  starting: boolean;
+  disabled: boolean;
+  onStart?: () => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const { said, busy, act } = useChange();
+  const canChange = onStart !== undefined;
+  const alone = startsByItself(held);
+  const linear = held.blockers.some((wait) => wait.from === undefined || wait.from.where === "linear") || (held.setAside ?? []).length > 0;
+  return (
+    <Card
+      title="Waiting to start"
+      end={
+        <Link className="text-link" href={`${PATHS.development}?tab=queue`}>
+          See it in the Queue
+        </Link>
+      }
+    >
+      <p className="feature-text">
+        <HeldLine held={held} ticketKey={ticketKey} />
+        {alone && held.blockers.length > 0 && " It starts by itself within a few minutes of the last one finishing."}
+      </p>
+      <WaitRows
+        ticketKey={ticketKey}
+        waits={held.blockers.map((wait) => ({ key: wait.key, title: wait.title, url: wait.url, from: wait.from ?? { where: "linear" } }))}
+        setAside={held.setAside ?? []}
+        now={Date.now()}
+        canChange={canChange}
+        busy={busy || disabled}
+        act={act}
+        page
+      />
+      {linear && (
+        <p className="caption">
+          Don't wait for it changes nothing in Linear: Linear still shows the block, and Autopilot starts the ticket without waiting for it.
+        </p>
+      )}
+      {canChange && (
+        <div className="feature-confirm__actions">
+          {adding ? (
+            <WaitPicker
+              forKey={ticketKey}
+              picked={held.blockers.map((wait) => wait.key)}
+              label={`Add a wait to ${ticketKey}`}
+              note={`${ticketKey} starts once every ticket ticked has merged.`}
+              onToggle={(key, on) =>
+                act(on ? addWait(ticketKey, key) : removeWait(ticketKey, key), on ? `${ticketKey} starts after ${key} too.` : `${ticketKey} no longer waits for ${key}.`)
+              }
+              onClose={() => setAdding(false)}
+            />
+          ) : (
+            <Button variant="tertiary" size="compact" icon={<PlusIcon />} disabled={busy} onClick={() => setAdding(true)}>
+              Add a wait
+            </Button>
+          )}
+          <Button variant={alone ? "secondary" : "primary"} size="compact" disabled={disabled || starting || busy} onClick={onStart}>
+            {starting ? "Starting" : "Start anyway"}
+          </Button>
+        </div>
+      )}
+      {said !== null && (
+        <p className="caption" role="status">
+          {said}
+        </p>
       )}
     </Card>
   );

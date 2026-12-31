@@ -103,6 +103,17 @@
   vertical-align: middle;
 }
 
+/* The option Claude recommends: the tag's chip in the agent's tint, after the option's label. */
+.ask-option__recommended {
+  margin-inline: 0;
+  background: var(--tint);
+  color: var(--tint-ink);
+}
+
+.ask-recommended {
+  color: var(--text-secondary);
+}
+
 /* A plan: its summary, its numbered steps, when it is done, and Codex's word. */
 .ask-plan {
   display: flex;

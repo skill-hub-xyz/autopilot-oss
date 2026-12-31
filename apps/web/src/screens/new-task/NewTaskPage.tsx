@@ -5,6 +5,7 @@ import { useResourceCache } from "../../api/resource";
 import type { CreatedTickets, DraftRequest, DraftState } from "../../api/types";
 import type { Params } from "../../lib/router";
 import { PATHS } from "../../routes";
+import { NotYours, isNotYours } from "../mine";
 import { ticketKeyOf } from "../send/ticket";
 import { DraftTaken, draftAddress, newDraftId, startDraft } from "./api";
 import { BLANK_ASK, Composer, type Ask } from "./Composer";
@@ -144,6 +145,15 @@ export function NewTaskPage(_props: { params: Params }) {
     setAsk(BLANK_ASK);
     keepInAddress(null);
   };
+
+  // Another person's draft, named in the address: the plain page, and nothing of the draft.
+  if (data === null && isNotYours(draft.error)) {
+    return (
+      <div className="new-task">
+        <NotYours line={draft.error} />
+      </div>
+    );
+  }
 
   return (
     <div className="new-task">

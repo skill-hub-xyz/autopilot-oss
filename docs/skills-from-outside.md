@@ -51,26 +51,28 @@ The run page says "Uses the imported skill safe-migrations, from example-org/age
 | The App's token: metadata read only, for one repository it is installed on, used for the rate limit only | `lookAtSkill` (`access: "meta"`) |
 | On 401, a 403 that is not a rate limit, or 404, the read is tried once without the token; if that works, the rest goes without it. The token goes to no other host and is in no message | `SkillSourceReader.get` |
 | One copy per content, keyed by a SHA-256 over a fixed form; verified on every read; written when Read it is shown | `copyCanonical`, `copyHashOf`, `readKeptCopy` |
+| A copy is never written larger than its readers read: a text file whose text takes more room as JSON than its bytes in base64 (control characters, quotes) is kept in base64, so any folder inside the limits fits 1.6 MB as JSON, and every reader of a copy reads that much | `makeSkillCopy`, `COPY_JSON_BYTES`, `keepCopy` (`apps/api/src/skill-imports.ts`) |
 | The record: `config/skills/imported.json`, written over the version read (two saves cannot lose each other); at most 50 live; Add sends the two keys only | `addImported` |
-| Remove is a mark. A record that could not be read back is never written: Add and Remove check it first and refuse in words | `removeImported`, `wouldNotRead` |
+| Remove is a mark. A record that could not be read back (by its rules, or over the 1 MB the bucket reads) is never written: Add, Remove and Move drop the oldest removed records to fit, check it first and refuse in words | `removeImported`, `fitImported`, `readsBack`, `wouldNotRead` |
 | Switches kept with the repository's other skill settings; at most 10 on; none with a name the repository's own skill has | `checkRepoSkillSettings`, `PUT /api/settings/skills` |
+| A switch is on for the very add it was turned on for: each add has its own id, the form sends the id of the row it shows, and the control function keeps it beside the name (`importedIds`). A later add of a removed skill's name is off everywhere until a person switches it on; a page read before the removal cannot carry the switch over. A switch saved before ids stands for the import of that name that was in the library when the repository's settings were saved, never one added after | `boundImport` (`packages/core/src/skill-import.ts`), `boundSettings`, `PUT /api/settings/skills` |
 | The run's input names each import on and live, pinned | `runImportsOf` (`apps/api/src/skill-imports.ts`) |
 | The worker fetches a copy by key with the run token, only for a run whose input names it; it checks it again and stages it as a repository's own skill | `POST /runs/skill-copy` (`apps/api/src/runs.ts`), `stageImported` (`apps/worker/src/skills.ts`) |
 | Staged only behind the relay; otherwise "The imported skill safe-migrations was left out: in this run Claude's sign-in is within the agent's reach." | `ClaudeAccess.throughRelay()` and the unforgeable `ThroughRelay` proof that `stageImported` requires |
-| The other ways of being left out, said on the page: a bad copy, a name the repository has, an `ap-` name | `importLeftOutText` |
+| The other ways of being left out, said on the page: a bad copy, a name the repository has, an `ap-` name, a default import removed before the run started, a library that could not be read as it started | `importLeftOutText`, `importsMissingOf` |
 | The author only. Reviews stay Autopilot's own, with its own rubrics | The worker gives it only to the author's Claude Code |
-| Outside text shown only as text, never a link, never in a log, note or event; errors name paths, never content | The screens (`SourceText`), the notes and logs give counts only |
+| Outside text shown only as text, never a link, never in a log, note or event; errors name paths, never content | The screens (`SourceText`), the notes and logs give counts only; a run's start note on the ticket says "Skill: an imported skill, as picked when it was sent", never the name (`namesAnImport`; notes written before stay as they are); a reading or a "what changed" whose Codex fails or hangs logs fixed words only, never what Codex printed, which may quote the skill (`runCodex`'s `outsideText`) |
 | External links: a new tab, no referrer | `ExternalLink`, "Places to look" |
 | Every action refreshes the page; the screens exist in sample mode with made-up skills | `apiPost`, `apps/web/src/sample/skill-import.ts` |
 | Newer versions: the tick only learns that a newer commit exists, once a day per source folder, a few skills a tick, each check at most 5 s and none started after 8 s of the tick; it fetches no file and starts no reading | `newerTick` (`apps/api/src/skill-newer.ts`), `dueChecks`, `CHECK_MS` |
 | A skill added at a commit's id, or at a tag, is never asked about | `isCommitRef`, `SkillSourceReader.refKind` (learned once) |
-| What the checks learn is kept apart from the record, written over the version read | `NEWER_KEY`, `changeNewer` |
+| What the checks learn is kept apart from the record, written over the version read; a result (the tick's, or a person's read) is written only over the very check it was worked out from: one that changed meanwhile (a later commit, a read, a commit that changes nothing) stays, the person is told "Another change to the library came first. Try once more.", and the tick asks again next time | `NEWER_KEY`, `changeNewer`, `sameCheck` |
 | One conditional request per check, sent with the last answer's ETag; a new commit taken only after the repository's record still says public | `SkillSourceReader.newestCommit` |
 | A rate refusal pauses every check until the time GitHub names; a source gone, renamed away or no longer public is not an error | `pausedUntil`, `newestCommit` (`gone`) |
 | A GET never reads GitHub and never writes; the newer version is read when a person opens its page, at the commit the source has then, exactly as Look reads a folder, and only when that commit is in the branch's history | `getNewer`, `readNewer` (`apps/api/src/web/settings/skill-newer.ts`), `SkillSourceReader.readAt` |
-| The line comparison: written in core, no dependency; at most 5,000 lines a side and 1,500 lines added and removed, past which a file is shown whole as it now is; a file that is not text says only its sizes; the whole comparison stops giving lines at 2,000,000 bytes as JSON (the page must fit the function's 6 MB), past which a file keeps its name, status, program flags and sizes, and every program stays named | `diffLines`, `compareCopies`, `COMPARISON_BYTES` (`packages/core/src/skill-newer.ts`) |
+| The line comparison: written in core, no dependency; at most 5,000 lines a side and 1,500 lines added and removed, past which a file is shown whole as it now is; a removed text file lists every line removed, however many (no comparison is needed for it); a file that is not text says only its sizes; the whole comparison stops giving lines at 2,000,000 bytes as JSON (the page must fit the function's 6 MB), past which a file keeps its name, status, program flags and sizes, and every program stays named; and it has one budget of work for all its files (25,000,000 steps; one file at the limits needs about a third, and SKILL.md is compared first), past which each file not yet compared is left out the same way, so a GET of the page stays a fraction of a second of work | `diffLines`, `compareCopies`, `COMPARISON_BYTES`, `COMPARISON_WORK` (`packages/core/src/skill-newer.ts`) |
 | What changed in what it tells the agent: Codex is given the difference Autopilot computed (at most 200 KB, fenced with a random mark), with no tool, by the reading's own means; the answer checked for shape and bounds (1 to 12 lines of 200 characters, each one line) by the worker and again by the control function, kept once per pair | `differenceText`, `apps/worker/src/modes/skill-change.ts`, `checkChangeLines`, `handleChange` |
-| Move needs the new copy's reading kept; it does not wait for the "what changed" lines; it refuses another name; written over the version read; never a record that would not read back | `moveNewer` |
+| Move needs the new copy's reading kept; it does not wait for the "what changed" lines; it refuses another name; it moves only to the newest commit known, checked inside the write (a check that learned of a later one since the page was read refuses it: "The source has moved on since this page was read. Open it again."); written over the version read; never a record that would not read back | `moveNewer` |
 | The Send sheet offers an import only when it is on for the repository, live, and not a name the repository's own skill has | `importedOffered` (`apps/api/src/web/tickets/skills.ts`) |
 | A pick only chooses among what the worker staged: a picked import is loaded first only when it was staged; otherwise it is a missed pick, said once, with why | `chooseSkill` (`packages/core/src/skill-library.ts`), given the staged and left-out imports |
 | An import never judges: the rubrics stay those of the repository's default skill of Autopilot's | `chooseSkill`'s `rubric`; reviews call it with no import |
@@ -96,7 +98,11 @@ The run page says "Uses the imported skill safe-migrations, from example-org/age
 - **The default import** (`defaultImport` in the repository's settings, beside `defaultSkill`,
   left out when none). With Autopilot deciding: a repository with no skill of its own loads the
   default import first when it was staged, else the default of Autopilot's, and the left-out
-  line says why; a repository with skills of its own lets Claude use the one that fits, or else
+  line says why (also when it was gone as the run started: "The imported skill safe-migrations
+  was left out: it was removed from the library before the run started.", or, when Autopilot
+  could not read its library, every import switched on is said so; the control function puts
+  them in the run's input as `importsMissing`, kept with the run's settings, so a run that goes
+  on from it says the same; a run from before has none); a repository with skills of its own lets Claude use the one that fits, or else
   the default import, or else the default of Autopilot's. The Send sheet's line for "Autopilot
   decides" names it, and what the run falls to without it.
 - **Reviews** keep the rubrics of `defaultSkill` in every case: an imported skill is never read
@@ -165,7 +171,9 @@ The run page says "Uses the imported skill safe-migrations, from example-org/age
   never disables Add.
 - **When it could not be made.** Codex's usage limit, a failed task, an answer that could not
   be read twice, no answer in 15 minutes, every slot taken, or a task that could not start: the
-  page says which and offers "Ask Codex again". A hand-in from an older task is refused.
+  page says which and offers "Ask Codex again". A hand-in from an older task is refused: the
+  marker is claimed again, over the version read, just before a reading or a "what changed" is
+  kept, so one replaced by Ask again while its hand-in was checked keeps nothing.
 - **A skill added before step 2** has no reading: its page says so, offers "Ask Codex to read
   it", and it stays usable as it is.
 
@@ -181,12 +189,16 @@ The run page says "Uses the imported skill safe-migrations, from example-org/age
 - **Each row.** The name and one line from the skill's own top block, read the way Read it reads
   it (`headerOfCopy`); files and programs by the tree's modes; "In the library" when a live
   import has the same source and folder; in amber, a name a repository Autopilot works on
-  already has (the lists the Send sheet reads, kept five minutes; one that cannot be read is not
-  said, and the switch checks again) and a name another listed skill has.
+  already has (the lists this copy of the function already keeps from the Send sheet's and the
+  form's reads: a listing reads no repository for it, so it costs no more than its Look; one not
+  kept is not said, and the switch checks again) and a name another listed skill has.
 - **The cost.** The listing costs what a Look costs plus one blob read per skill listed (its
   SKILL.md, six at a time, each checked against its git id and size). Without the App's token
   (none given, or GitHub refused it and the reader went on without) no top block is read: sixty
-  reads would use up the hour GitHub allows without a sign-in.
+  reads would use up the hour GitHub allows without a sign-in. A top block is read with the token
+  only, never asked again without it; the first refused stops the reading, and the rest are listed
+  without theirs. Any other read refused with the token is asked once without it, even when a read
+  at the same time has dropped the token meanwhile.
 - **Bounds.** At most 60 listed, the first by path, with a line saying how many were found. A
   tree GitHub cut short: "This repository is too large to list. Give the address of the skill's
   folder." Nothing of a listing is kept.
@@ -233,7 +245,11 @@ taken by its form alone (`parseSkillAddress`).
   answer's ETag in `If-None-Match`. A 304 changes nothing but the day asked. A new commit is
   kept as the newest; the mark shows when it is not the commit kept, is later than it, and is
   not one known to change nothing. A ref given by name is learned once to be a branch or a tag
-  (GitHub's matching refs); a tag or a commit's id is never asked about. A check that fails for
+  (GitHub's matching refs); a tag or a commit's id is never asked about. A branch means that
+  branch: a new commit is taken only while `refs/heads/<branch>` itself is there (one more
+  request, only when the answer is a new commit), and reading the folder for the page needs the
+  address to name that branch, so a tag that took a deleted branch's name is said as gone, and
+  is never read or moved to. A check that fails for
   no reason of the source's is asked again in an hour. It never fails the tick.
 - **On screen.** The library's row and the skill's own page: "A newer version exists. See what
   changed". A fixed version: "Added at a fixed version, a commit or a tag of your choosing, so
@@ -274,18 +290,23 @@ taken by its form alone (`parseSkillAddress`).
   with `retry-after` waits that many seconds; 60 requests an hour without a sign-in, 5,000 or
   more for an App installation.
 - Relied on beyond the text: that `sha` takes a branch name with a slash URL-encoded, and that a
-  branch and a tag of one name resolve to the branch (as GitHub's pages do). A refusal with the
+  branch and a tag of one name resolve to the branch (as GitHub's pages do); `sha` also takes a
+  tag's name, which is why the branch's own ref is checked before a new commit is taken. A refusal with the
   token is asked once without it and with no ETag, so a 304 without a sign-in still counts.
 
 ## What is kept, and its bounds
 
-- `config/skills/imported.json`: at most 50 live skills and 500 records. Removed ones stay as
-  marks; when 500 are kept, the oldest removed one goes to make room. Under `config/`, nothing
+- `config/skills/imported.json`: at most 50 live skills and 500 records, each add with an id of
+  its own (records from before have none). Removed ones stay as
+  marks; when 500 are kept, or the record would take more than 1 MB as JSON (what the bucket
+  reads of it), the oldest removed ones go to make room (`fitImported`). Under `config/`, nothing
   expires.
-- `config/skills/copies/<sha256>.json`: one per content, at most 1 MB of files each.
+- `config/skills/copies/<sha256>.json`: one per content, at most 1 MB of files each, and at most
+  1.6 MB as JSON (files kept in base64 where text would take more).
 - `config/skills/looks/<sha256>.json`: what a Look read (source, commit, licence), keyed by its
   own hash, so Add never trusts the browser for them.
-- In the repository's settings: at most 10 imported names on.
+- In the repository's settings: at most 10 imported names on, each with the id of the add it is
+  on for (`importedIds`; an add from before ids is named by when it was added).
 - A copy is never deleted; a removed skill's copy stays, unreferenced.
 - Beside each copy: at most one reading and one marker. Nothing else.
 - `config/skills/newer.json`: what the checks learned, one entry per live import (dropped with

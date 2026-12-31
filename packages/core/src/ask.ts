@@ -125,6 +125,14 @@ export type AskKind = (typeof ASK_KINDS)[number];
 export interface AskOption {
   label: string;
   description?: string;
+  /**
+   * Claude recommends this option: the ask tool's mark, never read from the label. At most one on
+   * a question where one option is picked; any number on one where several may be. A page shows
+   * it as "Recommended", and with Settings, Runs' "Take Claude's recommended answers" on, an ask
+   * whose every question has one is answered with them (autoAnswerOf). Left out by a worker from
+   * before the mark, whose questions then wait for a person.
+   */
+  recommended?: true;
 }
 
 export interface AskQuestion {
@@ -194,6 +202,56 @@ export interface AnswerRecord {
   answer: AskAnswer;
   by: string;
   at: string;
+  /**
+   * Autopilot gave it by itself, by a switch in Settings, Runs (autoAnswerOf), and no person did:
+   * `by` is then AUTO_BY. Every reader tells it from a person's by this mark, never by `by`. A
+   * worker from before the switches reads such a record as it reads a person's: it never looks
+   * at this field, and AUTO_BY is a login by its rule (LOGIN).
+   */
+  auto?: true;
+}
+
+/**
+ * Who an answer Autopilot gave is by: the words a page, Claude and a worker from before the
+ * switches say ("Autopilot approved the plan"). A login by LOGIN's rule, so such a worker takes
+ * the record. Not the mark: `auto` is.
+ */
+export const AUTO_BY = "Autopilot";
+
+/** The two switches of Settings, Runs that let Autopilot answer by itself. Both off by default. */
+export interface RunAuto {
+  /** Approve a plan once Codex has reviewed it, without waiting for a person. */
+  approvePlans: boolean;
+  /** Take Claude's recommended answers when every question of an ask has one. */
+  takeRecommended: boolean;
+}
+
+export const RUN_AUTO_OFF: RunAuto = { approvePlans: false, takeRecommended: false };
+
+/**
+ * The answer Autopilot gives by itself to an ask the moment it is opened, when a switch of
+ * Settings, Runs lets it; null when the ask waits for a person, as every ask did before.
+ * - A plan, with "Approve plans automatically": approved when Codex's review of it was made, so
+ *   it says approved or still asks for changes. A plan with no review (Codex did not run or gave
+ *   no verdict), or one a review calls blocked, waits for a person.
+ * - Questions, with "Take Claude's recommended answers": each question answered with exactly the
+ *   option(s) Claude marked, no words of its own, only when every question has a mark. One
+ *   question without a mark leaves the whole ask for a person: no half answers. The repository
+ *   check's question carries no mark (plan.ts's repoAskOf has none to give), and is never one.
+ */
+export function autoAnswerOf(ask: Ask, on: RunAuto): AskAnswer | null {
+  if (ask.kind === "plan") {
+    const verdict = ask.plan.review?.verdict;
+    return on.approvePlans && (verdict === "approved" || verdict === "changes") ? { kind: "plan", approved: true } : null;
+  }
+  if (!on.takeRecommended || isRepoAsk(ask)) return null;
+  const answers: QuestionAnswer[] = [];
+  for (const question of ask.questions) {
+    const picked = question.options.filter((option) => option.recommended === true).map((option) => option.label);
+    if (picked.length === 0 || (question.multiSelect !== true && picked.length > 1)) return null;
+    answers.push({ picked });
+  }
+  return { kind: "questions", answers };
 }
 
 /** Something the person wrote to Claude while the session runs. */
@@ -284,7 +342,14 @@ export function checkQuestions(value: unknown): Checked<AskQuestion[]> {
       labels.add(label.toLowerCase());
       const description = optional(option.description, L.description);
       if (description === null) return fail(`${o}'s description must be at most ${L.description} characters.`);
-      shaped.push({ label, ...(description === undefined ? {} : { description }) });
+      if (option.recommended !== undefined && typeof option.recommended !== "boolean") {
+        return fail(`${o}'s recommended must be true or false.`);
+      }
+      shaped.push({ label, ...(description === undefined ? {} : { description }), ...(option.recommended === true ? { recommended: true } : {}) });
+    }
+    // One option is picked: one recommendation at most. Several may be: as many as Claude recommends.
+    if (entry.multiSelect !== true && shaped.filter((option) => option.recommended === true).length > 1) {
+      return fail(`${n} takes one option, so mark at most one as recommended.`);
     }
     questions.push({
       question,
@@ -480,7 +545,8 @@ export function readAnswerRecord(value: unknown, ask: Ask): AnswerRecord | null 
   if (!isRecord(value) || value.v !== 1 || value.askId !== ask.askId) return null;
   if (typeof value.by !== "string" || !LOGIN.test(value.by) || !isTime(value.at)) return null;
   const checked = checkAnswer(value.answer, ask);
-  return checked.ok ? { v: 1, askId: ask.askId, answer: checked.value, by: value.by, at: value.at } : null;
+  if (!checked.ok) return null;
+  return { v: 1, askId: ask.askId, answer: checked.value, by: value.by, at: value.at, ...(value.auto === true ? { auto: true as const } : {}) };
 }
 
 /** A message's text, checked. `why` is said to the person. */
@@ -548,7 +614,7 @@ export function answerExcerpt(ask: Ask, answer: AskAnswer, most: number): { note
  * words, and what Claude should do next. The worker gives a long one as a file (its long-text.ts).
  * Null for a plan that was approved: that is one line, answerForClaude's.
  */
-export function answerParts(ask: Ask, answer: AskAnswer, by: string): { lead: string; whole: string; after?: string } | null {
+export function answerParts(ask: Ask, answer: AskAnswer, by: string, auto = false): { lead: string; whole: string; after?: string } | null {
   if (answer.kind === "plan") {
     return answer.approved
       ? null
@@ -568,13 +634,39 @@ export function answerParts(ask: Ask, answer: AskAnswer, by: string): { lead: st
     if (one.own !== undefined) lines.push(`${one.picked.length > 0 ? "In their words" : "A"}: ${one.own}`);
     blocks.push(lines.join("\n"));
   }
+  if (auto) {
+    return {
+      lead: "Nobody was asked: this Autopilot is set to take your recommended answers, so it picked the option you recommended for each question",
+      whole: blocks.join("\n\n"),
+      after: "Go on with these answers.",
+    };
+  }
   return { lead: `${by} answered`, whole: blocks.join("\n\n") };
 }
 
+/**
+ * A plan Autopilot approved by itself, as Claude is told it. When Codex's last look still asked
+ * for changes, its notes (cleaned and kept on the plan as its review) go with it, as notes to
+ * build by, not as a refusal: nobody else will raise them.
+ */
+function autoApproval(ask: Ask): string {
+  const lead =
+    "Autopilot approved the plan by itself: this Autopilot is set to approve a plan once Codex has reviewed it, without waiting for a person. Implement it now.";
+  const review = ask.kind === "plan" ? ask.plan.review : undefined;
+  if (review?.verdict !== "changes" || review.note === undefined || review.note.trim() === "") return lead;
+  return [
+    lead,
+    "",
+    "Codex's last look at the plan still had the notes below. They are not a refusal: the plan stands approved. Take them into account while you build, where they are right about the code or the ticket.",
+    "",
+    review.note,
+  ].join("\n");
+}
+
 /** The answer as Claude Code is told it: the tool's result, all of it in place. */
-export function answerForClaude(ask: Ask, answer: AskAnswer, by: string): string {
-  if (answer.kind === "plan" && answer.approved) return `${by} approved the plan. Implement it now.`;
-  const parts = answerParts(ask, answer, by);
+export function answerForClaude(ask: Ask, answer: AskAnswer, by: string, auto = false): string {
+  if (answer.kind === "plan" && answer.approved) return auto ? autoApproval(ask) : `${by} approved the plan. Implement it now.`;
+  const parts = answerParts(ask, answer, by, auto);
   if (parts === null) return "";
   return [`${parts.lead}:`, "", parts.whole, ...(parts.after ? ["", parts.after] : [])].join("\n");
 }

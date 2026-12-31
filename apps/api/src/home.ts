@@ -27,7 +27,7 @@ import type { PullState } from "@autopilot/connectors/github";
 import type { BoardIssue, OpenIssue } from "@autopilot/connectors/linear";
 import { readGitHub, ticketOf, type GitHubMirror } from "./github-mirror";
 import { foundPulls, openLists } from "./ground-truth";
-import { NOTE_MARKER, SAVED_LINE, readNotes, saysKept, type Note, type NoteKind } from "./messages";
+import { NOTE_MARKER, SAVED_LINE, afterStartOver, readNotes, saysKept, type Note, type NoteKind } from "./messages";
 import { homeWeekAgo, keepHomeDay } from "./insights-days";
 import { keepBoardDrops } from "./insights-rows";
 import { safeReason } from "./errors";
@@ -39,14 +39,16 @@ import { awsAnswers, runnerOf, setupOf, type RunnerName } from "./setup";
 import { sinceChange } from "./stamp";
 import { settleStopped } from "./watch";
 import { parkedGates, sessionGates } from "./web/runs/sessions";
+import { CopyUnreadable } from "./own-notes";
 import { homeSecurity } from "./web/security/notify";
 import { figmaConnected } from "./web/settings/tools";
 import { keepIssueAssignees } from "./web/team/mine";
 
 /**
  * The web app's Home screen, worked out from what is already written down elsewhere: the
- * labelled tickets and Autopilot's own notes on them in Linear, and the state of each pull
- * request on GitHub. Autopilot still keeps no records of its own.
+ * labelled tickets in Linear, Autopilot's own record of its notes on them in its storage
+ * (own-notes.ts: Linear's copy of the notes is a timeline, never read back), and the state of
+ * each pull request on GitHub.
  */
 
 /** How many tickets Home looks at: the most recently changed ones that carry the label. */
@@ -209,7 +211,10 @@ export function questionsIn(body: string): string[] {
  * pins to one repository.
  */
 interface Reading {
+  /** The notes where the ticket stands is read from: those since its newest start over, if any. */
   seen: Seen[];
+  /** Every note, a start over's earlier ones too: what happened, for the activity. */
+  all: Seen[];
   /** The note that says where the ticket stands. */
   last?: Seen;
   /** The repositories of the plan the ticket is on, in the plan's order. */
@@ -234,7 +239,9 @@ interface Reading {
 }
 
 function read(issue: BoardIssue): Reading {
-  const seen = notesOf(issue);
+  const all = notesOf(issue);
+  // A ticket a person started over stands as a newly sent one does, from that note on.
+  const seen = notesOf(sinceStartedOver(issue));
   const last = standing(seen);
   let plan: RepoKey[] | undefined;
   let partOf = new Map<string, number>();
@@ -243,7 +250,13 @@ function read(issue: BoardIssue): Reading {
     partOf = new Map();
     pullOf = new Map();
   };
+  // Every pull request the notes ever named, from before a start over too: none of them is taken
+  // for one a person opened for the ticket.
   const named = new Set<string>();
+  for (const { note } of all) {
+    const ask = note.kind === "pr_opened" ? readPullLink(note.prUrl) : null;
+    if (ask) named.add(pullKey(ask));
+  }
   const startedAt = new Map<string, string>();
   /** The newest pull request the notes name in each repository, by the repository's name. */
   const newestIn = new Map<string, PullAsk>();
@@ -262,7 +275,6 @@ function read(issue: BoardIssue): Reading {
     } else if (note.kind === "pr_opened") {
       const ask = readPullLink(note.prUrl);
       if (!ask) continue;
-      named.add(pullKey(ask));
       newestIn.set(ask.name, ask);
       const part = plan ? partOf.get(note.runId) : undefined;
       if (part !== undefined) pullOf.set(part, ask);
@@ -273,6 +285,7 @@ function read(issue: BoardIssue): Reading {
     const partAsks = plan.map((_, index) => pullOf.get(index + 1));
     return {
       seen,
+      all,
       last,
       plan,
       part: last ? partOf.get(last.note.runId) : undefined,
@@ -291,7 +304,17 @@ function read(issue: BoardIssue): Reading {
   const ask =
     (pinned !== undefined ? newestIn.get(pinned) : undefined) ??
     (last?.note.kind === "pr_opened" ? readPullLink(last.note.prUrl) : null);
-  return { seen, last, asks: ask ? [ask] : [], named, since };
+  return { seen, all, last, asks: ask ? [ask] : [], named, since };
+}
+
+/**
+ * The ticket with its notes from its newest start over on, the note left out, and those about a
+ * run named before it (sinceStartOver in messages.ts). As it is when it was never started over.
+ */
+export function sinceStartedOver(issue: BoardIssue): BoardIssue {
+  const raws = [...issue.notes].sort((a, b) => time(a.createdAt) - time(b.createdAt));
+  const after = afterStartOver(raws, (raw) => raw.body);
+  return after === null ? issue : { ...issue, notes: after };
 }
 
 /** The pull requests the tickets' notes name. Home asks GitHub about these. */
@@ -316,6 +339,9 @@ const ENDED_WITHOUT: Partial<Record<NoteKind, { status: Status; detail: string }
   worker_quiet: { status: "failed", detail: "The worker stopped without reporting a result." },
   could_not_start: { status: "failed", detail: "Autopilot could not start." },
 };
+
+/** A run a self-hosted install stopped as it was stopped or upgraded (Note.by), in ENDED_WITHOUT's place. */
+const INSTALL_STOPPED: { status: Status; detail: string } = { status: "failed", detail: "Autopilot was stopped or upgraded before the run finished." };
 
 /**
  * Why a run out of time, or that could not finish, needs a person, when it kept Claude's work:
@@ -345,7 +371,7 @@ const ACTIVITY_TEXT: Record<NoteKind, (key: string, note: Note) => string> = {
   timed_out: (key) => `Stopped ${key} at the time limit`,
   failed: (key) => `Could not finish ${key}`,
   stopped: (key) => `Stopped ${key} before it finished`,
-  interrupted: (key) => `AWS stopped the run on ${key} before it finished`,
+  interrupted: (key, note) => (note.by === "install" ? `Autopilot was stopped or upgraded before the run on ${key} finished` : `AWS stopped the run on ${key} before it finished`),
   pull_over: (key, note) => `Stopped the run on ${key}: its pull request was ${note.over ?? "merged or closed"} on GitHub`,
   worker_not_started: (key) => `The worker for ${key} did not start`,
   worker_quiet: (key) => `The worker for ${key} stopped without a result`,
@@ -491,7 +517,7 @@ function standingOf(
     return pullsStanding(mine, pulls, at, openTicket, "The run that was to add to it was stopped.");
   }
 
-  const ended = ENDED_WITHOUT[note.kind];
+  const ended = note.kind === "interrupted" && note.by === "install" ? INSTALL_STOPPED : ENDED_WITHOUT[note.kind];
   const asked = note.kind === "blocked" || note.kind === "no_plan" ? questionsIn(last.body) : [];
   if (ended && asked.length > 0) {
     return {
@@ -704,7 +730,7 @@ export function buildHome(
 
     const mapped = mapTitleToRepo(issue.title);
     const reading = read(issue);
-    const { seen, last } = reading;
+    const { last } = reading;
 
     const refOf = (ask: PullAsk | undefined): PullRef | null => {
       const pull = ask ? pulls.get(pullKey(ask)) : undefined;
@@ -872,7 +898,7 @@ export function buildHome(
       });
     }
 
-    for (const { id, at, note } of seen) {
+    for (const { id, at, note } of reading.all) {
       events.push({
         id,
         at,
@@ -1038,12 +1064,15 @@ export async function readOpen(deps: Deps, linear: LinearPort): Promise<OpenTick
 
 /** Linear, GitHub or AWS could not be asked. The web app names the one that failed. */
 export class UpstreamError extends Error {
-  constructor(
-    readonly connector: "Linear" | "GitHub" | "AWS",
-    override readonly cause: unknown,
-  ) {
-    super(`${connector} could not be asked`);
+  readonly connector: "Linear" | "GitHub" | "AWS";
+  override readonly cause: unknown;
+  constructor(connector: "Linear" | "GitHub" | "AWS", cause: unknown) {
+    // Autopilot's own record of its notes is in its storage, read beside Linear: its failure is the storage's.
+    const store = cause instanceof CopyUnreadable;
+    super(`${store ? "AWS" : connector} could not be asked`);
     this.name = "UpstreamError";
+    this.connector = store ? "AWS" : connector;
+    this.cause = store ? cause.cause : cause;
   }
 }
 
@@ -1186,7 +1215,11 @@ async function readHome(deps: Deps): Promise<HomeScreen> {
     // when asked: the fixer leads back here through the task launcher.
     import("./web/development/fixing").then(async ({ readFixes, withFixes }) => ({ withFixes, fixes: await readFixes(deps) })),
     // Tickets held for the tickets that block them (held.ts): they wait, and ask nobody anything.
-    import("./held").then(async ({ readHeld, withHeld }) => ({ withHeld, entries: await readHeld(deps) })),
+    // With the batches whose order is worked out (batches.ts), for what Waiting to start says of theirs.
+    import("./held").then(async ({ readHeld, withHeld }) => {
+      const [entries, record] = await Promise.all([readHeld(deps), import("./waits").then(({ readWaitsRecordOrUnknown }) => readWaitsRecordOrUnknown(deps))]);
+      return { withHeld, entries, batches: record.batches };
+    }),
     // Security's card: one read of its summary. Home goes without it when that cannot be read.
     homeSecurity(deps).catch(() => undefined),
   ]);
@@ -1194,6 +1227,7 @@ async function readHome(deps: Deps): Promise<HomeScreen> {
   const fixed = held.withHeld(
     fixes.withFixes(withSessions(built, [...live, ...parked.filter((gate) => !live.some((one) => one.id === gate.id))]), fixes.fixes),
     held.entries,
+    held.batches,
   );
   // Insights' daily line: Home's four numbers as counted now, the first build of the day. Its
   // read also gives the numbers a week ago.
@@ -1208,14 +1242,32 @@ async function readHome(deps: Deps): Promise<HomeScreen> {
   // Insights' rows: tickets over without a merge, from the board read above when it is whole.
   await keepBoardDrops(deps, issues, issues.length < HOME_TICKETS);
   const weekAgo = await homeWeekAgo(deps);
+  // A merge Autopilot made by itself (Settings, Runs' "Merge automatically") is Autopilot's line,
+  // not a person's. Read only when there is a merge to tell of.
+  const anyMerge = fixed.activity.some((event) => event.id.startsWith("pull:") && event.text.startsWith("Merged "));
+  const auto = anyMerge ? await import("./web/development/auto-merge").then(async ({ autoMergedIndex }) => await autoMergedIndex(deps)) : new Map();
   const data = {
     ...(security ? { ...fixed, security } : fixed),
+    ...(auto.size > 0 ? { activity: withAutoMerges(fixed.activity, auto) } : {}),
     // Insights' additions: the four numbers a week ago, and what the open pull requests are.
     ...(weekAgo ? { weekAgo } : {}),
     openPullsDetail: github?.openDetail ? { drafts: github.openDetail.drafts, oldestAt: github.openDetail.oldestAt } : null,
   };
   deps.webMemory.home = { at: deps.now(), data };
   return data;
+}
+
+/**
+ * Home's activity with each merge Autopilot made by itself told as its own: "Autopilot merged the
+ * pull request for ENG-310 by itself, in octo-cat's name", not as a person's merge.
+ */
+export function withAutoMerges(activity: readonly ActivityEvent[], auto: ReadonlyMap<string, { ticket: string; as: string | null }>): ActivityEvent[] {
+  return activity.map((event) => {
+    const merged = event.id.startsWith("pull:") ? auto.get(event.id.slice("pull:".length)) : undefined;
+    if (!merged || !event.text.startsWith("Merged ")) return event;
+    const name = merged.as === null ? "as its GitHub App" : `in ${merged.as}'s name`;
+    return { ...event, actor: "agent" as const, who: null, text: `Merged the pull request for ${merged.ticket} by itself, ${name}` };
+  });
 }
 
 /**

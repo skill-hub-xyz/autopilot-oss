@@ -2,7 +2,7 @@ import { isRepoAsk, readShownAsk, type RequestedFindings } from "@autopilot/core
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useActions, useUpdating, useWait } from "../../api/actions";
 import { failureWords, useResource } from "../../api/resource";
-import type { FeatureDetail, FeatureMergeResult } from "../../api/types";
+import type { AutoMergeLine, FeatureDetail, FeatureMergeResult } from "../../api/types";
 import { Button, ButtonLink } from "../../components/Button";
 import { Card } from "../../components/Card";
 import { DataAge } from "../../components/DataAge";
@@ -25,6 +25,7 @@ import {
   mergeFeature,
   requestChanges,
   startAnyway,
+  startOver,
   takeOffAutopilot,
   tryAgain,
 } from "../development/api";
@@ -43,11 +44,13 @@ import { fixingWords, pullKey, useConflicts } from "./conflicts";
 import { FileLinks, FilesChanged } from "./FilesChanged";
 import { FixExplained } from "./FixExplained";
 import { MergeConfirm, mergeFormOf } from "./MergeConfirm";
+import { SignInToMerge } from "./AsYou";
 import { openFindingsOf } from "./CodeReview";
 import { behindOf } from "./behind";
 import { RequestChangesCard } from "./RequestChanges";
+import { ReviewingCard } from "./Reviewing";
 import { SecurityCheck } from "./SecurityCheck";
-import { Evidence, PostForm, Repositories, Runs, Thread } from "./parts";
+import { Evidence, PostForm, Repositories, Runs, Thread, newPostKey } from "./parts";
 import "../development/development.css";
 import "./feature.css";
 import { NotYours, isNotYours } from "../mine";
@@ -84,7 +87,9 @@ type Mode =
   | { mode: "changes" }
   | { mode: "confirm_drop" }
   | { mode: "dropping" }
-  | { mode: "starting" };
+  | { mode: "starting" }
+  | { mode: "confirm_start_over" }
+  | { mode: "starting_over" };
 
 function FeatureView({
   detail,
@@ -103,7 +108,9 @@ function FeatureView({
   const [news, setNews] = useState<{ tone: "done" | "failed"; text: string } | null>(null);
   const confirmBox = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (mode.mode === "confirm_merge" || mode.mode === "confirm_drop") confirmBox.current?.querySelector("button")?.focus();
+    if (mode.mode === "confirm_merge" || mode.mode === "confirm_drop" || mode.mode === "confirm_start_over") {
+      confirmBox.current?.querySelector("button")?.focus();
+    }
   }, [mode.mode]);
 
   // Every action here has the page, and whatever else is on screen, read again the moment the
@@ -220,6 +227,34 @@ function FeatureView({
       },
     );
   };
+  // A ticket that stopped, started over: its next run begins afresh on a new branch, and is waited
+  // for as a Try again's is. The press keeps its key until it gets there: pressed again after a
+  // failure, the ticket's note is not written twice.
+  const overKey = useRef<string | null>(null);
+  const [overFailed, setOverFailed] = useState<string | null>(null);
+  // Words in Try again's box: Start over sends none, and its confirm says so.
+  const [retryWords, setRetryWords] = useState(false);
+  const startAfresh = () => {
+    overKey.current ??= newPostKey();
+    setMode({ mode: "starting_over" });
+    setOverFailed(null);
+    startOver(detail.key, overKey.current).then(
+      (posted) => {
+        overKey.current = null;
+        setMode({ mode: "idle" });
+        setNews({ tone: "done", text: posted.starting ? STARTING : "Sent. Autopilot starts the ticket over, on a new branch." });
+        runSent();
+      },
+      (cause: unknown) => {
+        setMode({ mode: "confirm_start_over" });
+        setOverFailed(failureWords(cause));
+      },
+    );
+  };
+  const closeOver = () => {
+    setMode({ mode: "idle" });
+    setOverFailed(null);
+  };
   // A held ticket, started now though what blocks it has not merged: the run is waited for as a Try again is.
   const startNow = () => {
     setMode({ mode: "starting" });
@@ -246,21 +281,64 @@ function FeatureView({
   const watchPath = runPage === null ? null : runLive ? runPage : waiting ? sentPath(detail.key, runWait.since) : null;
   // Older APIs leave these out.
   const account = detail.account ?? null;
+  // A reviewer reads the page as its person does, with nothing to steer (docs/how-it-works.md, "Reviewers").
+  const reviewer = detail.viewer === "reviewer";
   const canRetry = detail.can.retry === true;
   const canDrop = detail.can.drop === true;
+  // Sent: it is starting, so it is not offered again until the run shows, or 3 minutes go by.
+  const canStartOver = detail.can.startOver === true && !waiting;
+  const overWait = canStartOver || waiting ? null : (detail.can.startOverWait ?? null);
+  const overOpen = mode.mode === "confirm_start_over" || mode.mode === "starting_over";
+  // Its own confirm open, it stays as it is: a second press closes the confirm.
+  const overButton = canStartOver ? (
+    <Button
+      variant="secondary"
+      disabled={mode.mode !== "idle" && mode.mode !== "confirm_start_over"}
+      aria-expanded={overOpen}
+      onClick={() => (overOpen ? closeOver() : setMode({ mode: "confirm_start_over" }))}
+    >
+      Start over
+    </Button>
+  ) : overWait !== null ? (
+    <p className="caption">Start over waits. {overWait}</p>
+  ) : null;
+  // The confirm stands right under the row of the button it answers.
+  const overConfirm = overOpen && (
+    <div className="feature-confirm" ref={confirmBox}>
+      <p>
+        Start this ticket over? The next run begins from the ticket as it is now, on a new branch. Earlier runs stay listed;
+        their work is not carried over.{retryWords && " What you wrote above is not sent."}
+      </p>
+      {overFailed !== null && (
+        <p className="feature-confirm__failed" role="alert">
+          Not sent. {overFailed}
+        </p>
+      )}
+      <div className="feature-confirm__actions">
+        <Button variant="primary" disabled={mode.mode === "starting_over"} onClick={startAfresh}>
+          {mode.mode === "starting_over" ? "Starting over" : "Start over"}
+        </Button>
+        <Button variant="ghost" disabled={mode.mode === "starting_over"} onClick={closeOver}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
   // Linear has the ticket as Done while a part is open: the server reopens it before it posts.
   const reopens = detail.doneEarly;
   const changes = async (text: string, postKey: string, findings: RequestedFindings[]) => {
     const posted = await requestChanges(detail.key, text, postKey, findings);
     setMode({ mode: "idle" });
     // Ticked findings that did not fit in one request: they can be sent once this run is done.
+    // A press sent before says so too.
     const left = posted.left ?? 0;
     const behind = left === 0 ? "" : ` ${plural(left, "ticked finding")} did not fit and ${left === 1 ? "was" : "were"} not sent: send ${left === 1 ? "it" : "them"} after this run.`;
     setNews({
       tone: "done",
-      text: posted.starting
-        ? STARTING
-        : (reopens
+      text:
+        (posted.starting
+          ? STARTING
+          : reopens
             ? "Sent. The ticket is open again, the changes are on it, and Autopilot carries on in the open pull request."
             : "Sent. The changes are on the ticket, and Autopilot carries on in the open pull request.") + behind,
     });
@@ -404,7 +482,7 @@ function FeatureView({
             ticketKey={detail.key}
             starting={mode.mode === "starting"}
             disabled={mode.mode !== "idle"}
-            onStart={startNow}
+            onStart={reviewer ? undefined : startNow}
           />
         )}
         <ConflictCard
@@ -412,7 +490,10 @@ function FeatureView({
           pressing={mode.mode === "merging"}
           onMerge={canMergeAll ? openMerge : null}
         />
-        {asking !== null && <AskCard pending={asking} step={said} onSend={answering.send} now={now} />}
+        {/* Each open pull request's reviews: Approve, Request changes and Comment, and Ask for review. */}
+        <ReviewingCard detail={detail} />
+        {/* What Claude asks is its person's to answer: a reviewer reads it in the thread. */}
+        {asking !== null && !reviewer && <AskCard pending={asking} step={said} onSend={answering.send} now={now} />}
         {pending === null && detail.can.answer && (
           <Card title="Claude needs you">
             {detail.questions.length > 0 && (
@@ -447,18 +528,34 @@ function FeatureView({
                 button="Try again"
                 hint="What you write goes to the ticket, and Autopilot starts again with it. Leave it empty to try again as it is."
                 onPost={retry}
+                beside={overButton}
+                waits={overOpen}
+                onWords={setRetryWords}
               />
             )}
+            {canRetry && !waiting && overConfirm}
           </Card>
+        )}
+        {/* Not beside Try again (questions wait for an answer): on its own, under the cards that ask them. */}
+        {!(detail.stopped !== null && canRetry && !waiting) && overButton !== null && !reviewer && (
+          <div className="feature-start-over">
+            <div className="feature-confirm__actions">{overButton}</div>
+            {overConfirm}
+          </div>
         )}
         {detail.doneEarly && (
           <p className="caption">
             Linear marks a ticket Done when its first pull request merges. Its open pull requests can still be merged here.
           </p>
         )}
-        {detail.can.mergeWait !== null && (
-          <p className="caption">Merge waits. {detail.can.mergeWait}</p>
+        {/* Merge goes out in the reader's name: when Autopilot cannot act as them, one way of saying it. */}
+        {detail.can.asYou ? (
+          <SignInToMerge why={detail.can.asYou} />
+        ) : (
+          detail.can.mergeWait !== null && <p className="caption">Merge waits. {detail.can.mergeWait}</p>
         )}
+        {/* Settings, Runs' "Merge automatically", while it is on: merged at the next look, or what holds it. */}
+        {detail.autoMerge && <p className="caption">{autoMergeWords(detail.autoMerge)}</p>}
         <FileLinks>
           <Repositories detail={detail} />
           <FixExplained detail={detail} />
@@ -575,4 +672,14 @@ export function FeaturePage({ params }: { params: Params }) {
     );
   }
   return <FeatureView detail={data} error={error} loading={loading} reload={reload} />;
+}
+
+/**
+ * The line by Merge while Settings, Runs' "Merge automatically" is on: Autopilot merges the ticket
+ * at its next look, in whose name, or the one thing that holds it. Merge stays a person's to press.
+ */
+export function autoMergeWords(line: AutoMergeLine): string {
+  if (line.waits !== null) return `Merge automatically waits: ${line.on !== null ? `${line.on}: ` : ""}${line.waits}`;
+  const name = line.as === null ? "as its GitHub App" : `in ${line.as}'s name`;
+  return `Merge automatically is on: Autopilot merges it within a minute, ${name}, unless you merge it first.`;
 }

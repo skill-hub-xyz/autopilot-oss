@@ -154,7 +154,7 @@ export class ObjectStore {
     key: string,
     value: unknown,
     condition: { ifNoneMatch: "*" } | { ifMatch: string },
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; maxBytes?: number } = {},
   ): Promise<string | null> {
     const matching = "ifMatch" in condition;
     const body = JSON.stringify(value);
@@ -172,7 +172,8 @@ export class ObjectStore {
       );
     } catch (error) {
       if (!isConditionFailed(error) && !(matching && isNoSuchKey(error))) throw error;
-      const there = await this.readTagged(key, options.signal);
+      // Read back up to what its own readers read: a write may be larger than the usual 1 MB.
+      const there = await this.readTagged(key, options.signal, readLimit(options.maxBytes));
       return there !== null && there.text === body ? there.etag : null;
     }
     if (!result.ETag) throw new Error(`S3 gave no ETag for ${key}`);

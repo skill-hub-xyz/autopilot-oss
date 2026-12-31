@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { signSession, signTaskToken, verifyTaskToken, type ReviewClaims } from "@autopilot/core";
+import { codexWordKey, keepCodexWord, readCodexWord } from "../src/web/development/codex-word";
+import type { DevelopmentPort } from "../src/web/development/port";
 import type { PullState } from "@autopilot/connectors/github";
 import { HttpError } from "@autopilot/connectors/http";
 import { MAX_REVIEW_DIFF } from "../src/tasks/review";
 import type { PortBase } from "../src/ports";
 import { reviewPort, type PullComment, type ReviewPort } from "../src/web/review/port";
-import { BASE, NOW, RUN_KEY, http, httpEvent, setup, type World } from "./world";
+import { BASE, NOW, RUN_KEY, http, httpEvent, setup, taggedObjects, type World } from "./world";
 import { TEST_REPOS } from "../../../packages/core/test/repositories";
 
 /**
@@ -218,16 +220,20 @@ describe("a review task's calls", () => {
     expect(review.posted).toHaveLength(1);
   });
 
-  it("names the commit Codex read: the head the task was handed, reported back with the verdict", async () => {
-    const { deps, review } = ready();
+  it("names the commit Codex read: the head the task was handed, its diff made from that commit by its id, reported back with the verdict", async () => {
     const head = "c".repeat(40);
+    // The pull request's head moves on after its text is read: its own diff is another commit's now.
+    const { deps, review, asked } = ready({ diffs: { 7: "diff --git a/moved b/moved\n+pushed after\n" }, commitDiffs: { [head]: "diff --git a/x b/x\n+the commit read\n" } });
     const text = review.port.pullText;
     review.port.pullText = async (...args) => {
       const found = await text(...args);
       return found ? { ...found, headSha: head } : null;
     };
-    const input = bodyOf(await call("/runs/input", undefined, deps)).pull as { headSha?: string };
+    const input = bodyOf(await call("/runs/input", undefined, deps)).pull as { headSha?: string; diff: string };
     expect(input.headSha).toBe(head);
+    expect(input.diff).toBe("diff --git a/x b/x\n+the commit read\n");
+    expect(asked).toContain(`github compare site main...${head} with token-review`);
+    expect(asked.some((one) => one.startsWith("github diff site#7"))).toBe(false);
 
     const result = { status: "reviewed", verdict: "approve", text: "Sound.\nVerdict: approve", summary: "approve", sha: head };
     expect((await call("/runs/result", result, deps)).statusCode).toBe(200);
@@ -238,6 +244,107 @@ describe("a review task's calls", () => {
     // Anything but a full commit is refused.
     const bad = await call("/runs/result", { ...result, sha: "abc" }, deps);
     expect([bad.statusCode, bodyOf(bad)]).toEqual([400, { error: "sha" }]);
+
+    // The commit no longer there to compare: the pull request's own diff, and no commit named, so its word never approves.
+    const gone = ready({ diffs: { 7: "diff --git a/y b/y\n+y\n" } });
+    gone.review.port.pullText = async (...args) => {
+      const found = await text(...args);
+      return found ? { ...found, headSha: "d".repeat(40) } : null;
+    };
+    const fallback = bodyOf(await call("/runs/input", undefined, gone.deps)).pull as { headSha?: string; diff: string };
+    expect([fallback.headSha, fallback.diff]).toEqual([undefined, "diff --git a/y b/y\n+y\n"]);
+
+    // GitHub will not compare them (too much for it, or it failed): the review runs as before, on the pull request's own diff, no commit named.
+    const refused = ready({ diffs: { 7: "diff --git a/z b/z\n+z\n" }, commitDiffs: { [head]: "never handed over" } });
+    refused.review.port.pullText = async (...args) => {
+      const found = await text(...args);
+      return found ? { ...found, headSha: head } : null;
+    };
+    const repoOf = refused.deps.repo;
+    refused.deps.repo = (...args) => ({
+      ...repoOf(...args),
+      commitDiff: async () => {
+        throw new HttpError("GitHub", 422, '{"message":"this diff is taking too long to generate"}');
+      },
+    });
+    const still = bodyOf(await call("/runs/input", undefined, refused.deps)).pull as { headSha?: string; diff: string };
+    expect([still.headSha, still.diff]).toEqual([undefined, "diff --git a/z b/z\n+z\n"]);
+  });
+
+  it("keeps Codex's word before its comment: a word that cannot be kept leaves no comment, and the worker's retry keeps it, then comments", async () => {
+    const { deps, review } = ready();
+    const words = taggedObjects();
+    let down = true;
+    deps.ui.development = {
+      writes: {
+        getJsonTagged: words.getJsonTagged,
+        putJsonIf: async (...args: Parameters<typeof words.putJsonIf>) => {
+          if (down) throw new Error("S3 answered 503");
+          return words.putJsonIf(...args);
+        },
+      },
+    } as unknown as DevelopmentPort;
+    const result = { status: "reviewed", verdict: "approve", text: "Sound.\nVerdict: approve", summary: "approve", sha: "c".repeat(40) };
+    const first = await call("/runs/result", result, deps);
+    expect([first.statusCode, bodyOf(first)]).toEqual([502, { error: "Codex's word could not be kept" }]);
+    expect(review.posted).toEqual([]);
+    down = false;
+    expect(bodyOf(await call("/runs/result", result, deps))).toEqual({ ok: true });
+    expect(review.posted).toHaveLength(1);
+    expect(readCodexWord(words.saved.get(codexWordKey({ owner: "acme", name: "site" }, 7)))).toMatchObject({ verdict: "approve", by: "ask", at: new Date(NOW).toISOString() });
+  });
+
+  it("never goes back to a word it replaced: a report sent again after a newer review changes nothing", async () => {
+    const words = taggedObjects();
+    const KEY = codexWordKey({ owner: "acme", name: "site" }, 7);
+    const report = async (runId: string, verdict: "approve" | "request-changes", nowMs: number) => {
+      const { deps, review } = ready();
+      deps.now = () => nowMs;
+      deps.ui.development = { writes: words } as unknown as DevelopmentPort;
+      // The comments the earlier tasks left are there.
+      review.state.others.push(...left);
+      const claims: ReviewClaims = { v: 1, kind: "review", runId, repo: REPO, pull: 7, exp: nowMs / 1000 + 45 * 60 };
+      const response = await http(
+        httpEvent("POST", "/runs/result", JSON.stringify({ status: "reviewed", verdict, text: `Verdict: ${verdict}`, summary: verdict, sha: "c".repeat(40) }), {
+          authorization: `Bearer ${signTaskToken(claims, RUN_KEY)}`,
+        }),
+        deps,
+      );
+      left.push(...review.posted.map((one) => ({ author: BOT, body: one.body })));
+      return response;
+    };
+    const left: { author: string; body: string }[] = [];
+    // Task A approves (its answer lost on the way back), then task B asks for changes.
+    expect((await report("aaaaaaaaaaaa", "approve", NOW)).statusCode).toBe(200);
+    expect((await report("bbbbbbbbbbbb", "request-changes", NOW + 60_000)).statusCode).toBe(200);
+    // A's worker sends its report again, an hour on: B stands, with its own time.
+    expect(bodyOf(await report("aaaaaaaaaaaa", "approve", NOW + 3_600_000))).toEqual({ ok: true, repeated: true });
+    expect(readCodexWord(words.saved.get(KEY))).toMatchObject({ runId: "bbbbbbbbbbbb", verdict: "request_changes", at: new Date(NOW + 60_000).toISOString() });
+    expect(readCodexWord(words.saved.get(KEY))!.replaced).toEqual([{ by: "ask", runId: "aaaaaaaaaaaa", sha: "c".repeat(40), verdict: "approve", at: new Date(NOW).toISOString() }]);
+    // B's report sent again keeps its time too.
+    await report("bbbbbbbbbbbb", "request-changes", NOW + 7_200_000);
+    expect(readCodexWord(words.saved.get(KEY))).toMatchObject({ runId: "bbbbbbbbbbbb", at: new Date(NOW + 60_000).toISOString() });
+  });
+
+  it("remembers every word it replaced that can still be sent again, whatever their number, and fifty of those before", async () => {
+    const words = taggedObjects();
+    const KEY = codexWordKey({ owner: "acme", name: "site" }, 7);
+    let now = NOW;
+    const clock = { now: () => now, sleep: async () => {} };
+    const word = (n: number) => ({ repo: "acme/site", pull: 7, runId: n.toString(16).padStart(12, "0"), by: "ask" as const, sha: "c".repeat(40), verdict: "approve" as const });
+    // Sixty reviews within the hour: the first, sent again, is still one the record replaced.
+    for (let n = 1; n <= 60; n++) {
+      expect(await keepCodexWord(clock, words, word(n))).toBe("taken");
+      now += 60_000;
+    }
+    expect(await keepCodexWord(clock, words, word(1))).toBe("replaced");
+    expect(readCodexWord(words.saved.get(KEY))).toMatchObject({ runId: word(60).runId });
+    expect(readCodexWord(words.saved.get(KEY))!.replaced).toHaveLength(59);
+    // Hours on, none of them can come back: the newest fifty are remembered.
+    now += 3 * 60 * 60_000;
+    expect(await keepCodexWord(clock, words, word(61))).toBe("taken");
+    const kept = readCodexWord(words.saved.get(KEY))!.replaced!;
+    expect([kept.length, kept[0]!.runId, kept[49]!.runId]).toEqual([50, word(11).runId, word(60).runId]);
   });
 
   it("keeps the task's token, mentions and false markers out of the comment", async () => {

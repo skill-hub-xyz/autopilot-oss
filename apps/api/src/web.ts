@@ -7,7 +7,8 @@ import { UpstreamError } from "./home";
 import { bearerToken, json, type HttpRequest, type HttpResponse } from "./http";
 import type { Deps } from "./ports";
 import { finishSignIn, openSession, sessionOf, startSignIn } from "./signin";
-import { STAMP_PATH, heedStamp, moveStamp } from "./stamp";
+import { heedStamp, moveStamp } from "./stamp";
+import { applyModels } from "./web/settings/models";
 import { fixWrites } from "./web/development/conflict-fixes";
 import { securityWrites } from "./web/security/store";
 import { DEVELOPMENT_ROUTES } from "./web/development/routes";
@@ -22,6 +23,7 @@ import {
   MAX_WEB_BYTES,
   matchPath,
   readBody,
+  type WebCall,
   type WebRoute,
 } from "./web/route";
 import { RUNS_ROUTES } from "./web/runs/routes";
@@ -30,8 +32,10 @@ import { SETTINGS_ROUTES } from "./web/settings/routes";
 import { ALERTS_ROUTES } from "./web/alerts/routes";
 import { SHELL_ROUTES } from "./web/shell/routes";
 import { TICKETS_ROUTES } from "./web/tickets/routes";
+import { QUEUE_ROUTES } from "./web/queue/routes";
+import { signedOut } from "./web/team/github-token";
 import { letIn, teamOrg } from "./web/team/members";
-import { refuseOthers, ticketOfRun } from "./web/team/mine";
+import { refuseAtDoor } from "./web/team/run-door";
 import { TEAM_ROUTES } from "./web/team/routes";
 
 /**
@@ -45,7 +49,7 @@ import { TEAM_ROUTES } from "./web/team/routes";
  */
 
 /** A route of either kind: the session routes are answered here and have no handler. */
-type AnyRoute = Pick<WebRoute, "method" | "path"> & Partial<Pick<WebRoute, "handle" | "maxBytes" | "admin" | "ticket">>;
+type AnyRoute = Pick<WebRoute, "method" | "path"> & Partial<Pick<WebRoute, "handle" | "maxBytes" | "admin" | "ticket" | "reviewers">>;
 
 /** Signing in and out: the routes that come before a session. */
 export const SESSION_ROUTES: readonly AnyRoute[] = [
@@ -60,6 +64,7 @@ export const WEB_ROUTES: readonly WebRoute[] = [
   ...ALERTS_ROUTES,
   ...HOME_ROUTES,
   ...DEVELOPMENT_ROUTES,
+  ...QUEUE_ROUTES,
   ...RUNS_ROUTES,
   ...REVIEW_ROUTES,
   ...TICKETS_ROUTES,
@@ -216,8 +221,10 @@ async function answer(
   // The third step of signing in: the one call that needs no session, because it asks for one.
   if (request.path === "/auth/session") return openSession(request, deps, web);
 
-  // Signing out is the web app forgetting its session. Nothing is kept here to end.
+  // Signing out is the web app forgetting its session; it tells the function with it, which
+  // drops the person's GitHub permission (web/team/github-token.ts). Nothing else is kept to end.
   if (request.path === "/auth/sign-out") {
+    await signedOut(request, deps);
     return { statusCode: 204, headers: { "cache-control": "no-store" }, body: "" };
   }
 
@@ -235,12 +242,8 @@ async function answer(
     } catch {
       return json(400, { error: "the body is not JSON" });
     }
-  } else if (request.path !== STAMP_PATH) {
-    // What this copy kept from before a change is not given again: see stamp.ts. The stamp's
-    // own route looks for itself.
-    await heedStamp(deps);
   }
-  const call = {
+  const call: WebCall = {
     request,
     params,
     query: new URLSearchParams(request.query),
@@ -248,11 +251,14 @@ async function answer(
     who: { ...who.claims, role: who.role },
     deps,
     web,
+    stamp: who.stamp,
   };
-  // Another person's ticket, or its run: a member is told whose it is, and nothing of it.
+  // Another person's ticket, or its run: a member is told whose it is, and nothing of it. One
+  // GitHub lists as a reviewer of its pull requests reads it and reviews it, and nothing more:
+  // every other route of it refuses them the same way (route.ts, `reviewers`). A run of no ticket
+  // is placed on purpose: its person's, every member's to read, or the admins' (team/run-door.ts).
   if (route.ticket && who.role !== "admin") {
-    const key = route.ticket === "key" ? (params.key ?? null) : await ticketOfRun(deps, params.id ?? "");
-    const refused = await refuseOthers(call, key === null ? null : key.toUpperCase());
+    const refused = await refuseAtDoor(call, route);
     if (refused) return refused;
   }
   return await route.handle(call);
@@ -263,19 +269,29 @@ async function answer(
  * accounts set at install, and the organization's members as last read. An account taken off
  * the list, or out of the organization, is shut out within a minute or two, without waiting for
  * its session to run out. The role is worked out here each time, never kept in the session.
+ *
+ * What this copy kept from before a change is not given again, nor acted on (stamp.ts): so the
+ * stamp is looked at once the session is verified, before anything else of the call, the list of
+ * who may come in first. A copy that kept the list before another copy changed it neither lets an
+ * owner made a member since through an admin's route, nor a person taken out of the organization
+ * in. A write looks as a read does, so the door, and whose a ticket is wherever a route asks,
+ * decide on both alike. Looked at once a call: the stamp's own route answers with this look.
  */
 async function whoIsCalling(
   request: HttpRequest,
   deps: Deps,
   web: WebConfig,
-): Promise<{ claims: SessionClaims; role: Role } | { refusal: HttpResponse }> {
+): Promise<{ claims: SessionClaims; role: Role; stamp: string | null | undefined } | { refusal: HttpResponse }> {
   const token = bearerToken(request);
   const key = (await deps.secrets()).runTokenKey;
   const claims = token ? verifySession(token, key, Math.floor(deps.now() / 1000)) : null;
   if (!claims) return { refusal: json(401, { error: "sign in" }) };
+  const stamp = await heedStamp(deps);
+  // A model added on another copy a moment ago is in force for this call: the stamp said so.
+  await applyModels(deps);
   const entry = await letIn(deps, web, claims.id);
   if ("refused" in entry) {
-    return { refusal: json(403, { error: "no access", login: claims.login, org: teamOrg(), why: entry.refused }) };
+    return { refusal: json(403, { error: "no access", login: claims.login, org: await teamOrg(deps), why: entry.refused }) };
   }
-  return { claims, role: entry.role };
+  return { claims, role: entry.role, stamp };
 }

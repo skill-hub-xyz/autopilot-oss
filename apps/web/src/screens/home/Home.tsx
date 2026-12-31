@@ -15,6 +15,7 @@ import { Backlog } from "./Backlog";
 import { fixingIn } from "./FixRow";
 import { Held, heldIn } from "./Held";
 import { InFlight } from "./InFlight";
+import { NeedsReview } from "./NeedsReview";
 import { NeedsYou } from "./NeedsYou";
 import { Production } from "./Production";
 import { RepoReadiness } from "./RepoReadiness";
@@ -216,6 +217,7 @@ export function Home({
         <LateWaits kinds={["run", "merge"]} />
         <SetupStrip items={data.setup} now={now} />
         <NeedsYou gates={data.gates} cards={data.cards} now={now} security={data.security} />
+        <NeedsReview reviews={data.reviews} now={now} />
         {idle && data.backlog !== undefined && (
           <StartHere backlog={data.backlog} suggested={data.suggested ?? null} primary />
         )}

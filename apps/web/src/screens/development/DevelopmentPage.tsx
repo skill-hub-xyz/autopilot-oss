@@ -28,12 +28,15 @@ import { matches, Loaded, Toggle } from "./parts";
 import { PullsTable, pullShown, type PullFilter, type PullNews } from "./Pulls";
 import { CommitsTable, TicketsTable, ticketShown, type TicketFilter } from "./Tickets";
 import { News } from "../home/News";
+import { QUEUE_KEY, getQueue } from "../queue/api";
+import { QueueCard } from "../queue/Queue";
+import { SendBarSeveral, SendSeveral, type SendingSeveral } from "./SendSeveral";
 import "./development.css";
 import { NoLinkLine, ViewSwitch, useTicketsView, withView } from "../mine";
 
-export type TabKey = "features" | "pulls" | "tickets" | "commits";
+export type TabKey = "features" | "queue" | "pulls" | "tickets" | "commits";
 
-const TAB_KEYS: readonly TabKey[] = ["features", "pulls", "tickets", "commits"];
+const TAB_KEYS: readonly TabKey[] = ["features", "queue", "pulls", "tickets", "commits"];
 
 /** How often a tab asks again while it is looked at. */
 export const REFRESH_MS = 60_000;
@@ -46,6 +49,7 @@ function tabFromAddress(): TabKey {
 
 const PLACEHOLDER: Record<TabKey, string> = {
   features: "Filter features",
+  queue: "",
   pulls: "Filter pull requests",
   tickets: "Filter tickets",
   commits: "Filter commits",
@@ -110,12 +114,21 @@ export function DevelopmentPage(_props: { params: Params }) {
     refreshMs: REFRESH_MS,
   });
   const commits = useResource(tab === "commits" ? COMMITS_KEY : null, getCommits, { refreshMs: REFRESH_MS });
-  const shown = { features, pulls, tickets, commits }[tab];
+  // The Queue is the whole team's: a stack of tickets crosses people.
+  // Read only when its tab is open, as the tickets are.
+  const queue = useResource(tab === "queue" ? QUEUE_KEY : null, getQueue, { refreshMs: REFRESH_MS });
+  const waitingCount = queue.data?.tickets.filter((row) => row.stands === "held" || row.stands === "turn" || row.stands === "ordering").length ?? 0;
+  // Tickets ticked in the Tickets tab, and the sheet that sends them.
+  const [ticked, setTicked] = useState<readonly string[]>([]);
+  const [several, setSeveral] = useState<SendingSeveral | null>(null);
+  const shown = { features, queue, pulls, tickets, commits }[tab];
   // Commits are the team's, whoever's tickets they close: that tab has no switch.
   const viewWord = shown.data !== null && "view" in shown.data ? shown.data.view : undefined;
 
   const tabs = [
     { key: "features" as const, label: "Features" },
+    // The count is of the tickets waiting to start; none, no count.
+    { key: "queue" as const, label: "Queue", ...(waitingCount > 0 ? { count: waitingCount } : {}) },
     pulls.data ? { key: "pulls" as const, label: "Pull requests", count: pulls.data.pulls.length } : { key: "pulls" as const, label: "Pull requests" },
     { key: "tickets" as const, label: "Tickets" },
     { key: "commits" as const, label: "Commits" },
@@ -158,7 +171,7 @@ export function DevelopmentPage(_props: { params: Params }) {
         <NoLinkLine word={viewWord} />
         <LateWaits />
         <Tabs label="Development" idBase={idBase} tabs={tabs} selected={tab} onSelect={pick} />
-        <div className="dev-filters">
+        {tab !== "queue" && several === null && <div className="dev-filters">
           <label className="dev-filter">
             <SearchIcon />
             <span className="visually-hidden">{PLACEHOLDER[tab]}</span>
@@ -189,7 +202,7 @@ export function DevelopmentPage(_props: { params: Params }) {
               <Toggle label="Not sent" on={ticketFilter === "without"} onChange={(on) => setTicketFilter(on ? "without" : null)} />
             </>
           )}
-        </div>
+        </div>}
 
         <div role="tabpanel" id={tabPanelId(idBase, tab)} aria-labelledby={`${idBase}-tab-${tab}`} className="dev-panel">
           {tab === "features" && (
@@ -207,6 +220,12 @@ export function DevelopmentPage(_props: { params: Params }) {
                 </Loaded>
               </div>
             </Card>
+          )}
+
+          {tab === "queue" && (
+            <Loaded resource={queue} what="the Queue" skeleton={<Card title="Queue"><span className="skeleton" /></Card>}>
+              {(data) => <QueueCard page={data} now={now} />}
+            </Loaded>
           )}
 
           {tab === "pulls" && (
@@ -249,7 +268,23 @@ export function DevelopmentPage(_props: { params: Params }) {
             </Card>
           )}
 
-          {tab === "tickets" && (
+          {tab === "tickets" && several !== null && (
+            <SendSeveral
+              sending={several}
+              onChange={setSeveral}
+              onDone={(sent) => {
+                setSeveral(null);
+                if (sent) setTicked([]);
+              }}
+              onQueue={() => {
+                setSeveral(null);
+                setTicked([]);
+                pick("queue");
+              }}
+            />
+          )}
+
+          {tab === "tickets" && several === null && (
             <Card title="Tickets" end={<p className="caption">The team's open tickets</p>}>
               <div className="dev-table">
                 <Loaded resource={tickets} what="the tickets" skeleton={<TicketsTable rows={[]} now={now} loading />}>
@@ -260,11 +295,24 @@ export function DevelopmentPage(_props: { params: Params }) {
                           (row) => ticketShown(row, ticketFilter) && matches(words, row.key, row.title, row.state),
                         )}
                         now={now}
+                        ticks={{
+                          picked: ticked,
+                          // From the list as it is now, not as it was drawn: the header's box ticks each row in one go.
+                          onTick: (key, on) =>
+                            setTicked((was) => (on ? (was.includes(key) ? was : [...was, key]) : was.filter((one) => one !== key))),
+                        }}
                       />
                       {data.more && (
                         <p className="caption dev-note">
                           More are open than were read: the {data.tickets.length} most recently changed are shown.
                         </p>
+                      )}
+                      {ticked.length > 0 && (
+                        <SendBarSeveral
+                          count={ticked.length}
+                          onSend={() => setSeveral({ tickets: ticked.flatMap((key) => data.tickets.filter((row) => row.key === key)), order: "auto" })}
+                          onClear={() => setTicked([])}
+                        />
                       )}
                     </>
                   )}

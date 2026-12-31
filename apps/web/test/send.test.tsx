@@ -106,6 +106,39 @@ describe("the Send sheet", () => {
     expect(region.textContent).toContain("If there is no time for a review, or Codex cannot give one, the run says so and goes on.");
   });
 
+  it("tells the truth about the plan and the questions with Settings, Runs' switches on", async () => {
+    server({ "GET /api/shell": { status: 200, body: { ...shellData(), runAuto: { approvePlans: true, takeRecommended: true } } } });
+    const { region } = await sheet();
+    expect(within(region).getAllByRole("listitem").map((step) => step.textContent)).toEqual([
+      "Claude Code works on the ticket in app, in a worker of its own, as a session you can follow on this page.",
+      "If anything is unclear, Claude asks. When it recommends an answer, Autopilot takes it without waiting; any other question waits for you here, and shows in Needs you too.",
+      "Codex reviews its plan before any code is written, and the plan is approved once Codex has reviewed it. Then it makes the change and runs the repository's checks.",
+      "It opens a pull request, which Codex reviews too. Nothing merges without you.",
+    ]);
+  });
+
+  it("says only what the one switch that is on changes, for a ticket that names no repository", async () => {
+    server({
+      "GET /api/shell": { status: 200, body: { ...shellData(), runAuto: { approvePlans: true, takeRecommended: false } } },
+      "GET /api/tickets/ENG-616": { status: 200, body: ticketView({ repo: null, title: "Invite by phone" }) },
+    });
+    const { region } = await sheet();
+    expect(within(region).getAllByRole("listitem").map((step) => step.textContent)).toEqual([
+      "A quick check finds which repositories the ticket needs. If it cannot tell, it asks you to pick, in Needs you.",
+      "Each repository then gets a session of its own, in turn: Claude asks you here when anything is unclear.",
+      "Codex reviews each session's plan before any code is written, and the plan is approved once Codex has reviewed it.",
+      "Each part opens a pull request, which Codex reviews too. Nothing merges without you.",
+    ]);
+  });
+
+  it("says Autopilot merges what is ready while Merge automatically is on", async () => {
+    server({ "GET /api/shell": { status: 200, body: { ...shellData(), runAuto: { approvePlans: false, takeRecommended: false, autoMerge: true } } } });
+    const { region } = await sheet();
+    expect(within(region).getAllByRole("listitem").at(-1)?.textContent).toBe(
+      "It opens a pull request, which Codex reviews too. Autopilot merges it once Codex has approved the code and every check has passed; anything else waits for you.",
+    );
+  });
+
   it("puts the label on with Start run, then hands on to the run", async () => {
     const answer = held();
     server({ "POST /api/send": answer.reply });
@@ -117,10 +150,10 @@ describe("the Send sheet", () => {
     // A second press while it starts sends nothing more.
     fireEvent.click(startRun());
     expect(calls.filter((call) => call.url === "/api/send")).toHaveLength(1);
-    // Nobody picked: the default goes with it, Opus 5.5 at max effort.
+    // Nobody picked: the default goes with it, Opus 5.6 at max effort.
     expect(JSON.parse(calls.find((call) => call.url === "/api/send")?.body ?? "null")).toEqual({
       ticket: "ENG-616",
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       effort: "max",
     });
     answer.give({ status: 200, body: { ok: true, already: false } });
@@ -159,7 +192,7 @@ describe("the Send sheet", () => {
     await settle();
     expect(JSON.parse(calls.find((call) => call.url === "/api/send")?.body ?? "null")).toEqual({
       ticket: "ENG-616",
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       effort: "max",
       skill: "ui-review",
     });
@@ -200,13 +233,26 @@ describe("the Send sheet", () => {
     // Until they are read, Model and Effort would be the product's default: nothing starts.
     expect(startRun()).toHaveProperty("disabled", true);
     expect(screen.getByRole("region").getAttribute("aria-busy")).toBe("true");
-    settings.give({ status: 200, body: { ...NO_SKILLS.body, author: { model: "claude-sonnet-5-5", effort: "high" } } });
+    settings.give({ status: 200, body: { ...NO_SKILLS.body, author: { model: "claude-sonnet-5-6", effort: "high" } } });
     await settle();
     expect(startRun()).toHaveProperty("disabled", false);
-    expect((screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("claude-sonnet-5-5");
+    expect((screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("claude-sonnet-5-6");
     fireEvent.click(startRun());
     await settle();
-    expect(JSON.parse(calls.find((call) => call.url === "/api/send")?.body ?? "null")).toEqual({ ticket: "ENG-616", model: "claude-sonnet-5-5", effort: "high" });
+    expect(JSON.parse(calls.find((call) => call.url === "/api/send")?.body ?? "null")).toEqual({ ticket: "ENG-616", model: "claude-sonnet-5-6", effort: "high" });
+  });
+
+  it("starts Model from the model that took the place of an author saved on one no longer offered, at its effort", async () => {
+    // Settings saved before the upgrade, read by a server from before: Sonnet 5.5 at high.
+    server({ "GET /api/repos/mobile/skills": { status: 200, body: { ...NO_SKILLS.body, author: { model: "claude-sonnet-5-5", effort: "high" } } } });
+    await sheet();
+    const model = screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
+    expect([model.value, (screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement).value]).toEqual(["claude-sonnet-5-6", "high"]);
+    expect([...model.options].map((option) => option.textContent)).toEqual(["Opus 5.6", "Sonnet 5.6", "Haiku 5.5"]);
+    expect(screen.queryByText(/Sonnet 5\.5/)).toBeNull();
+    fireEvent.click(startRun());
+    await settle();
+    expect(JSON.parse(calls.find((call) => call.url === "/api/send")?.body ?? "null")).toEqual({ ticket: "ENG-616", model: "claude-sonnet-5-6", effort: "high" });
   });
 
   it("says so when the repository's settings cannot be read, and starts once Retry reads them", async () => {
@@ -228,8 +274,8 @@ describe("the Send sheet", () => {
     await sheet();
     const model = screen.getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
     const effort = screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
-    expect([model.value, effort.value]).toEqual(["claude-opus-5-5", "max"]);
-    expect([...model.options].map((option) => option.textContent)).toEqual(["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
+    expect([model.value, effort.value]).toEqual(["claude-opus-5-6", "max"]);
+    expect([...model.options].map((option) => option.textContent)).toEqual(["Opus 5.6", "Sonnet 5.6", "Haiku 5.5"]);
     expect([...effort.options].map((option) => option.textContent)).toEqual([
       "Max effort",
       "Extra high effort",
@@ -237,13 +283,13 @@ describe("the Send sheet", () => {
       "Medium effort",
       "Low effort",
     ]);
-    fireEvent.change(model, { target: { value: "claude-sonnet-5-5" } });
+    fireEvent.change(model, { target: { value: "claude-sonnet-5-6" } });
     fireEvent.change(effort, { target: { value: "high" } });
     fireEvent.click(startRun());
     await settle();
     expect(JSON.parse(calls.find((call) => call.url === "/api/send")?.body ?? "null")).toEqual({
       ticket: "ENG-616",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       effort: "high",
     });
   });

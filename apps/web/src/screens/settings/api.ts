@@ -12,8 +12,11 @@ import type {
   McpServer,
   RepositoriesData,
   RepoTarget,
+  RunAutoData,
+  RunAutoSwitch,
   RunsAtOnceData,
   SaveRepositoriesRequest,
+  SaveRunAutoRequest,
   SaveRunsAtOnceRequest,
   SaveToolRequest,
   ToolRemoved,
@@ -28,6 +31,7 @@ export const CONNECTORS_KEY = "/api/settings/connectors";
 export const CONNECTORS_CONFIG_KEY = "/api/settings/connectors/config";
 export const TOOLS_KEY = "/api/settings/tools";
 export const RUNS_AT_ONCE_KEY = "/api/settings/runs-at-once";
+export const RUN_AUTO_KEY = "/api/settings/run-auto";
 export const REPOSITORIES_KEY = "/api/settings/repositories";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -77,6 +81,21 @@ const isRunsAtOnce = (body: unknown): body is RunsAtOnceData =>
 export const getConnectors = (signal?: AbortSignal) => apiGet(CONNECTORS_KEY, isConnectors, signal);
 export const getTools = (signal?: AbortSignal) => apiGet(TOOLS_KEY, isTools, signal);
 export const getRunsAtOnce = (signal?: AbortSignal) => apiGet(RUNS_AT_ONCE_KEY, isRunsAtOnce, signal);
+
+const isRunAutoSwitch = (value: unknown): value is RunAutoSwitch =>
+  isRecord(value) &&
+  typeof value.on === "boolean" &&
+  (typeof value.changedBy === "string" || value.changedBy === null) &&
+  (typeof value.changedAt === "string" || value.changedAt === null);
+
+const isRunAuto = (body: unknown): body is RunAutoData =>
+  isRecord(body) &&
+  isRunAutoSwitch(body.approvePlans) &&
+  isRunAutoSwitch(body.takeRecommended) &&
+  typeof body.canSave === "boolean" &&
+  typeof body.generatedAt === "string";
+
+export const getRunAuto = (signal?: AbortSignal) => apiGet(RUN_AUTO_KEY, isRunAuto, signal);
 
 const NO_BUCKET = {
   "Autopilot has no bucket to keep the setting in yet":
@@ -149,6 +168,15 @@ const RUNS_AT_ONCE_REFUSED: Readonly<Record<string, string>> = {
 export function saveRunsAtOnce(limit: number | null): Promise<RunsAtOnceData> {
   const request: SaveRunsAtOnceRequest = { limit };
   return apiPost(RUNS_AT_ONCE_KEY, request, isRunsAtOnce, RUNS_AT_ONCE_REFUSED);
+}
+
+const RUN_AUTO_REFUSED: Readonly<Record<string, string>> = {
+  "Autopilot has no bucket to keep the setting in yet": "The switches cannot be saved yet: Autopilot has no bucket to keep them in.",
+};
+
+/** Turns one of Settings, Runs' two switches on or off. It answers with both as kept now. */
+export function saveRunAuto(change: SaveRunAutoRequest): Promise<RunAutoData> {
+  return apiPost(RUN_AUTO_KEY, change, isRunAuto, RUN_AUTO_REFUSED);
 }
 
 const isConnectorsConfig = (body: unknown): body is ConnectorsConfigData =>

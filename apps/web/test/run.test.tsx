@@ -19,7 +19,7 @@ import { PATHS, isReady, routeFor } from "../src/routes";
 import { screen as runScreen } from "../src/screens/run";
 import { getRunEvents } from "../src/screens/run/api";
 import { changesOf, clockText, linksFor, planOf, shotsOf, stateWords, stepsShown } from "../src/screens/run/derive";
-import { RunView } from "../src/screens/run/Run";
+import { REVIEWER_STEERS_NONE, RunView } from "../src/screens/run/Run";
 import { RunPage } from "../src/screens/run/RunPage";
 import {
   NOT_FOUND_YET_MS,
@@ -637,7 +637,7 @@ describe("a ticket that has had no run", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start run" }));
     await settle();
     expect(calls.filter((call) => call.url === "/api/send").map((call) => call.body)).toEqual([
-      JSON.stringify({ ticket: KEY, model: "claude-opus-5-5", effort: "max" }),
+      JSON.stringify({ ticket: KEY, model: "claude-opus-5-6", effort: "max" }),
     ]);
     expect(sentWord()).toBe("Sent to Autopilot. The run shows here once it starts.");
     expect(screen.queryByRole("button", { name: "Start run" })).toBeNull();
@@ -910,8 +910,12 @@ describe("a ticket that has had no run", () => {
       expect(screen.queryByText(/Sent to Autopilot/)).toBeNull();
       const card = region("Waiting to start");
       expect(card.textContent).toContain("Waits for ENG-633 to merge.");
-      expect(card.textContent).toContain("It starts by itself within a few minutes of nothing blocking it.");
-      expect(within(card).getByRole("link", { name: "ENG-633" }).getAttribute("href")).toBe("/features/ENG-633");
+      expect(card.textContent).toContain("It starts by itself within a few minutes of the last one finishing.");
+      // A block in Linear: not waited for from here, Linear left as it is.
+      expect(within(card).getByRole("button", { name: "Don't wait for it" })).toBeTruthy();
+      expect(card.textContent).toContain("Blocked in Linear");
+      // Named in the sentence and in its row, each a link to its page.
+      for (const link of within(card).getAllByRole("link", { name: "ENG-633" })) expect(link.getAttribute("href")).toBe("/features/ENG-633");
       expect(within(card).getByRole("button", { name: "Start anyway" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Start run" })).toBeNull();
     }
@@ -1064,7 +1068,7 @@ describe("what a ticket with no run under way waits for, on its run page", () =>
   const last = () => run({ state: "done", startedAt: ago(30 * MINUTE), endedAt: ago(18 * MINUTE), pullUrl: PULL });
 
   /** The run page of a ticket whose last run is over, with the ticket as its own page reads it. */
-  async function idle(feature: Partial<FeatureDetail> | null) {
+  async function idle(feature: Partial<FeatureDetail> | null, viewer?: "reviewer") {
     vi.stubGlobal("scrollTo", vi.fn());
     signedIn();
     const calls = serve(
@@ -1077,7 +1081,7 @@ describe("what a ticket with no run under way waits for, on its run page", () =>
             },
           },
     );
-    view({ data: ticketRuns({ current: null, earlier: [last()] }), events: { events: liveSteps(), done: true } });
+    view({ data: ticketRuns({ current: null, earlier: [last()], ...(viewer ? { viewer } : {}) }), events: { events: liveSteps(), done: true } });
     await settle();
     return calls;
   }
@@ -1188,6 +1192,25 @@ describe("what a ticket with no run under way waits for, on its run page", () =>
     // An ask of a run the ticket does not have is not the ticket's: what Linear has stands.
     await idle({ pending: asked as never, questions: ["What should the user see first?"], can: { answer: true } as FeatureDetail["can"] });
     expect(items(region("Claude needs you"))).toEqual(["What should the user see first?"]);
+  });
+
+  it("offers one of the ticket's reviewers no Try again and no Answer, and says who steers", async () => {
+    await idle({ status: "failed", stopped: "The run stopped at its time limit.", can: { retry: true } as FeatureDetail["can"] }, "reviewer");
+    const card = region("No run under way");
+    expect(card.textContent).toContain("Stopped: The run stopped at its time limit.");
+    expect(within(card).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(within(card).queryByRole("textbox")).toBeNull();
+    expect(screen.getByText(REVIEWER_STEERS_NONE)).toBeTruthy();
+    cleanup();
+    await idle({ questions: ["Which columns should the export have?"], can: { answer: true } as FeatureDetail["can"] }, "reviewer");
+    const asks = region("Claude needs the ticket's person");
+    expect(asks.textContent).toContain("Autopilot starts again once the ticket's person answers.");
+    expect(within(asks).queryByRole("link", { name: "Answer" })).toBeNull();
+    cleanup();
+    // The ticket's person's page is as it was: Try again, and no caption.
+    await idle({ status: "failed", stopped: "The run stopped at its time limit.", can: { retry: true } as FeatureDetail["can"] });
+    expect(within(region("No run under way")).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByText(REVIEWER_STEERS_NONE)).toBeNull();
   });
 
   it("goes to the ticket's page in place of this one, so that Back leaves the ticket", async () => {

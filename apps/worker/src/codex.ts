@@ -32,6 +32,24 @@ export const CODEX_EFFORT = "high";
  */
 export const CODEX_QUIET_MS = 30 * 60_000;
 
+/**
+ * What Codex says when its usage limit, a rate limit or its quota stops it. A 429 counts as a
+ * number of its own, never as digits inside a longer number or an id.
+ */
+export const CODEX_LIMIT = /usage limit|rate limit|quota|\b429\b|too many requests/i;
+
+/**
+ * Whether Codex said a limit stopped it, when what it printed may quote its prompt. A line the
+ * prompt itself holds is the prompt's words, not Codex's, and says nothing: the text from
+ * outside may speak of limits, and the mark around it is random.
+ */
+export function saidLimit(printed: string, prompt: string): boolean {
+  return printed.split(/\r?\n/).some((line) => {
+    const words = line.trim();
+    return CODEX_LIMIT.test(words) && !prompt.includes(words);
+  });
+}
+
 export function codexArgs(outputFile: string, options: { model?: string; effort?: string; extra?: readonly string[] } = {}): string[] {
   // A review's binding sets the effort (Settings → Skills); anything else is the default.
   const effort = isCodexEffort(options.effort) ? options.effort : CODEX_EFFORT;
@@ -86,6 +104,12 @@ export async function runCodex(
     usage?: { tally: UsageTally; step: UsageStep };
     /** More arguments, before the prompt: only a skill's reading gives them (codex-no-tools.ts). Reviews give none. */
     extraArgs?: readonly string[];
+    /**
+     * The prompt holds text from outside Autopilot (a skill's reading, what changed in one):
+     * whatever Codex printed may quote it, so a call that fails puts none of it in the log or in
+     * its reason. The log says only fixed words, and the reason only which way it failed.
+     */
+    outsideText?: true;
   },
 ): Promise<ReviewNote> {
   const [program, ...prefix] = options.command ?? [];
@@ -149,13 +173,21 @@ export async function runCodex(
     const minutes = ((Date.now() - started) / 60_000).toFixed(1);
     const quiet = Math.max(1, Math.round(quietMs / 60_000));
     options.log.step(`Codex was stopped after ${minutes} min: it printed nothing for ${quiet} min`);
-    options.log.output("codex output", run.stderr);
-    // In --json mode standard error is empty: what it last said is in its events.
-    if (stream.events > 0) options.log.output("codex events", stream.tail());
+    if (!options.outsideText) {
+      options.log.output("codex output", run.stderr);
+      // In --json mode standard error is empty: what it last said is in its events.
+      if (stream.events > 0) options.log.output("codex events", stream.tail());
+    }
     return { ran: false, reason: `Codex printed nothing for ${quiet} minutes, as when it hangs, so Autopilot stopped it.` };
   }
   if (run.code !== 0) {
     options.log.step(`Codex exited with ${run.code ?? run.signal}`);
+    if (options.outsideText) {
+      // Which way it failed, in fixed words: its own words may quote the outside text.
+      const limited = saidLimit(`${stream.failure() ?? ""}\n${run.stderr}`, options.prompt);
+      if (limited) options.log.step("Codex said its usage limit was reached");
+      return { ran: false, reason: `Codex exited with ${run.code ?? run.signal}.${limited ? " Its usage limit was reached." : ""}` };
+    }
     options.log.output("codex output", `${run.stdout}\n${run.stderr}`);
     // Why, in Codex's own words: its error event; else standard error; else its plain output,
     // never its raw events.

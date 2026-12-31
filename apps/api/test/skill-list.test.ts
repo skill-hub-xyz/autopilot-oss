@@ -44,7 +44,7 @@ describe("the skills the Send sheet offers", () => {
       skills: [{ name: "api", description: "The api skill." }],
       library: LIBRARY,
       defaultSkill: "ap-feature",
-      author: { model: "claude-opus-5-5", effort: "max" },
+      author: { model: "claude-opus-5-6", effort: "max" },
       generatedAt: new Date(NOW).toISOString(),
     });
     expect(settings.asked).toEqual(["acme/api"]);
@@ -65,13 +65,13 @@ describe("the skills the Send sheet offers", () => {
       ...defaultRepoSkillSettings(),
       // Off for this test: the default itself is never off in real settings, but the list must not offer what is.
       off: ["ap-feature"],
-      bindings: { ...defaultRepoSkillSettings().bindings, author: { model: "claude-sonnet-5-5", effort: "high" } },
+      bindings: { ...defaultRepoSkillSettings().bindings, author: { model: "claude-sonnet-5-6", effort: "high" } },
     };
     settings.byRepo.set("acme/site", off);
     const { deps } = setup({ web: WEB_ON, person: null, files: { site: {} } });
     const body = bodyOf(await http(get("/api/repos/web/skills"), deps));
     expect(body.library).toEqual([]);
-    expect(body.author).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    expect(body.author).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
   });
 
   it("leaves out a repository's skill named ap-, a name only Autopilot's skills have", async () => {

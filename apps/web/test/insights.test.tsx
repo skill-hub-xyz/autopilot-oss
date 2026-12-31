@@ -2,10 +2,11 @@
 /**
  * Insights: its place in the app, the page as the sample answers it, and Home's four numbers.
  */
-import type { BallTicket, InsightsCost } from "@autopilot/core/screens";
+import type { BallTicket, FlowStep, InsightsCost, Quality, QualityWeek } from "@autopilot/core/screens";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ResourceProvider } from "../src/api/resource";
+import { Columns } from "../src/components/Charts";
 import { SignedInProvider } from "../src/api/signed-in";
 import { PATHS, routeFor } from "../src/routes";
 import { insights, type SampleQuery } from "../src/sample/insights";
@@ -14,7 +15,7 @@ import { plainWaitingOf, scaleTop, totalsSentence } from "../src/screens/insight
 import { costParts, costPer, hoursText, moneyText, totalText } from "../src/screens/insights/format";
 import { InsightsPage } from "../src/screens/insights/InsightsPage";
 import { forgetTeam } from "../src/screens/mine";
-import { PeopleCard } from "../src/screens/insights/Sections";
+import { Flow, PeopleCard, QualityCard, weekWords } from "../src/screens/insights/Sections";
 import { SHOWN } from "../src/shell/destinations";
 import { NOW, SESSION, resetBrowser, serve, signedIn } from "./support";
 
@@ -132,6 +133,18 @@ describe("the Insights page", () => {
     expect(usage.every((link) => link.getAttribute("href") === "/usage")).toBe(true);
   });
 
+  it("names each model, one no longer offered by its own name, never by its id", async () => {
+    open(null);
+    await settle();
+    const page = plain(document.body.textContent);
+    expect(screen.getByRole("region", { name: "Opus 5.6 at max effort" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Sonnet 5.5 at high effort" })).toBeTruthy();
+    expect(page).not.toMatch(/claude-(opus|sonnet|haiku)-/);
+    const filter = screen.getByRole("combobox", { name: /model/i }) as HTMLSelectElement;
+    expect([...filter.options].map((option) => option.textContent)).toEqual(["All models", "Opus 5.6", "Sonnet 5.5"]);
+    expect([...filter.options].map((option) => option.value).slice(1)).toEqual(["claude-opus-5-6", "claude-sonnet-5-5"]);
+  });
+
   it("gives an admin the person dropdown: Everyone has a row for each person, with their cost", async () => {
     forgetTeam();
     const calls = open(null, {
@@ -237,6 +250,24 @@ describe("the Insights page", () => {
     expect(screen.queryByText("Whose turn the waiting was")).toBeNull();
   });
 
+  it("never says on a person's page what only everyone's tickets could tell", async () => {
+    // A member's own page, in a team: their own row, never "only you" or "one person".
+    const own = insights(null, { ...QUERY, mine: true, as: SESSION.login, shown: { view: "mine", canSwitch: false, login: SESSION.login } }, NOW);
+    expect(own.senders).toBe(1);
+    open(null, { "GET /api/insights?period=30": { status: 200, body: own } });
+    await settle();
+    expect(screen.getByText("Your own row")).toBeTruthy();
+    expect(screen.queryByText(/tickets in Autopilot so far/)).toBeNull();
+    expect(screen.queryByText(/runs went at once/)).toBeNull();
+    cleanup();
+    // An admin who is the team's only person: People in one line.
+    const alone = insights("solo", { ...QUERY, mine: true, as: SESSION.login, money: true, shown: { view: "mine", canSwitch: true, login: SESSION.login, alone: true } }, NOW);
+    open("solo", { "GET /api/insights?period=30": { status: 200, body: alone } });
+    await settle();
+    expect(screen.getByText(/Only you have tickets in Autopilot so far/)).toBeTruthy();
+    expect(screen.queryByText("Your own row")).toBeNull();
+  });
+
   it("says when nothing shipped in the period", async () => {
     open("none-shipped");
     await settle();
@@ -283,6 +314,156 @@ describe("the Insights page", () => {
     await settle();
     expect(calls.some((call) => call.url === "/api/insights?period=7")).toBe(true);
     expect(window.location.search).toContain("period=7");
+  });
+});
+
+describe("the flow's Open and Ready", () => {
+  const TODAY = "2026-03-02";
+  const steps = (open: FlowStep["board"], ready: FlowStep["board"] = open): FlowStep[] => [
+    { stage: "open", label: "Open", now: open?.count ?? 7, medianHours: null, ...(open ? { board: open } : {}) },
+    { stage: "ready", label: "Ready", now: ready?.count ?? 2, medianHours: null, ...(ready ? { board: ready } : {}) },
+    { stage: "sent", label: "Sent", now: 3, medianHours: 2 },
+    { stage: "merged", label: "Merged", now: 5, medianHours: null },
+  ];
+  const step = (label: string) => {
+    const item = screen.getAllByRole("listitem").find((one) => one.classList.contains("ins-flow__step") && one.firstElementChild?.textContent === label)!;
+    return [plain(item.querySelector(".ins-flow__value")?.textContent), plain(item.lastElementChild?.textContent)];
+  };
+
+  it("says a count of today's line as before, on Everyone with no filter", () => {
+    render(<Flow flow={steps({ count: 41, day: TODAY, cut: false })} stuck={[]} today={TODAY} />);
+    expect(step("Open")).toEqual(["41", "–"]);
+    expect(step("Sent")).toEqual(["3", "2 h median"]);
+    expect(step("Merged")).toEqual(["5", "in the period"]);
+  });
+
+  it("says \"–\" and not counted, never a 0 as if counted", () => {
+    render(<Flow flow={steps({ count: null, day: null, cut: true })} stuck={[]} today={TODAY} />);
+    expect(step("Open")).toEqual(["–", "not counted"]);
+    expect(step("Ready")).toEqual(["–", "not counted"]);
+  });
+
+  it("says the day of a count from an older line, and on a cut page that it is the whole team's", () => {
+    render(<Flow flow={steps({ count: 41, day: "2026-02-27", cut: false }, { count: 12, day: TODAY, cut: true })} stuck={[]} today={TODAY} />);
+    expect(step("Open")).toEqual(["41", "as of 27 Feb"]);
+    expect(step("Ready")).toEqual(["12", "the whole team's"]);
+    cleanup();
+    render(<Flow flow={steps({ count: 41, day: "2026-02-27", cut: true })} stuck={[]} today={TODAY} />);
+    expect(step("Open")).toEqual(["41", "the whole team's · as of 27 Feb"]);
+  });
+
+  it("says all tickets, not a team's, where the page is not a team's: one person on their own with a filter on", () => {
+    render(<Flow flow={steps({ count: 41, day: TODAY, cut: true }, { count: 12, day: "2026-02-27", cut: true })} stuck={[]} today={TODAY} team={false} />);
+    expect(step("Open")).toEqual(["41", "all tickets"]);
+    expect(step("Ready")).toEqual(["12", "all tickets · as of 27 Feb"]);
+  });
+
+  it("reads an answer from before, with no word of where the count came from, as it did", () => {
+    render(<Flow flow={steps(undefined)} stuck={[]} today={TODAY} />);
+    expect(step("Open")).toEqual(["7", "–"]);
+    expect(step("Ready")).toEqual(["2", "–"]);
+  });
+});
+
+describe("Quality's weeks", () => {
+  const quality = (weeks: QualityWeek[]): Quality => ({ weeks, rounds: [0, 0, 0, 0], testsCaught: 0, checksFixed: 0, checksFailed: 0, stops: [] });
+  const readout = () => plain(document.querySelector(".chart-readout")?.textContent);
+  const point = (index: number) => fireEvent.pointerEnter(document.querySelectorAll(".chart-hit")[index]!);
+
+  it("says a part week's real days, and a whole week as the week of its Monday", () => {
+    render(
+      <QualityCard
+        quality={quality([
+          { week: "2026-11-09", from: "2026-11-14", to: "2026-11-15", reviewed: 2, firstTime: 1 },
+          { week: "2026-11-16", from: "2026-11-16", to: "2026-11-22", reviewed: 4, firstTime: 3 },
+          { week: "2026-12-14", from: "2026-12-14", to: "2026-12-14", reviewed: 0, firstTime: 0 },
+        ])}
+      />,
+    );
+    point(0);
+    expect(readout()).toBe("14 Nov to 15 Nov: 1 of 2 approved first time");
+    point(1);
+    expect(readout()).toBe("Week of 16 Nov: 3 of 4 approved first time");
+    point(2);
+    expect(readout()).toBe("14 Dec: nothing reviewed");
+    // Each column is named by its first day: none before the period.
+    expect([...document.querySelectorAll(".chart-columns text.chart-tick")].map((one) => one.textContent).filter((text) => /[A-Z]/.test(text ?? ""))).toEqual(["14 Nov", "16 Nov", "14 Dec"]);
+  });
+
+  it("reads an answer from before, with no days, as the week of its Monday", () => {
+    render(<QualityCard quality={quality([{ week: "2026-11-09", reviewed: 2, firstTime: 1 }])} />);
+    point(0);
+    expect(readout()).toBe("Week of 9 Nov: 1 of 2 approved first time");
+    expect(weekWords({ week: "2026-11-09", from: "2026-11-09", to: "2026-11-15", reviewed: 0, firstTime: 0 })).toBe("Week of 9 Nov");
+  });
+});
+
+describe("columns read by keyboard", () => {
+  const readout = () => plain(document.querySelector(".chart-readout")?.textContent);
+  const draw = () =>
+    render(
+      <Columns values={[50, null, 100]} top={100} ticks={[0, 100]} names={["a", "b", "c"]} tickText={(v) => `${v}%`} label={(i) => `Column ${i}`} readout="Point at one" summary="Three columns" />,
+    );
+  const on = (container: HTMLElement) => [...container.querySelectorAll(".chart-column")].map((one) => one.getAttribute("data-on") === "true");
+
+  it("is one stop for Tab, whose arrows, Home and End move the readout, and leaving clears it", () => {
+    const { container } = draw();
+    const chart = screen.getByRole("img", { name: "Three columns" });
+    expect([...container.querySelectorAll("[tabindex]")]).toEqual([chart]);
+    expect(chart.getAttribute("tabindex")).toBe("0");
+    fireEvent.focus(chart);
+    expect(readout()).toBe("Column 0");
+    expect(on(container)).toEqual([true, false]);
+    fireEvent.keyDown(chart, { key: "ArrowRight" });
+    expect(readout()).toBe("Column 1");
+    fireEvent.keyDown(chart, { key: "ArrowRight" });
+    fireEvent.keyDown(chart, { key: "ArrowRight" });
+    expect(readout()).toBe("Column 2");
+    expect(on(container)).toEqual([false, true]);
+    fireEvent.keyDown(chart, { key: "Home" });
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    expect(readout()).toBe("Column 0");
+    // The keys it answers do not scroll the page; others are left alone.
+    expect(fireEvent.keyDown(chart, { key: "End" })).toBe(false);
+    expect(readout()).toBe("Column 2");
+    expect(fireEvent.keyDown(chart, { key: "a" })).toBe(true);
+    fireEvent.keyDown(chart, { key: "Escape" });
+    expect(readout()).toBe("Point at one");
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    expect(readout()).toBe("Column 2");
+    fireEvent.blur(chart);
+    expect(readout()).toBe("Point at one");
+    // A screen reader is told the readout as it changes.
+    expect(container.querySelector(".chart-readout")?.getAttribute("aria-live")).toBe("polite");
+  });
+
+  it("starts at the column pointed at, when there is one", () => {
+    draw();
+    fireEvent.pointerEnter(document.querySelectorAll(".chart-hit")[2]!);
+    fireEvent.focus(screen.getByRole("img", { name: "Three columns" }));
+    expect(readout()).toBe("Column 2");
+  });
+
+  it("gives Quality's weekly chart one stop, reading a week's numbers", () => {
+    render(
+      <QualityCard
+        quality={{
+          weeks: [
+            { week: "2026-11-09", from: "2026-11-14", to: "2026-11-15", reviewed: 2, firstTime: 1 },
+            { week: "2026-11-16", from: "2026-11-16", to: "2026-11-22", reviewed: 4, firstTime: 3 },
+          ],
+          rounds: [0, 0, 0, 0],
+          testsCaught: 0,
+          checksFixed: 0,
+          checksFailed: 0,
+          stops: [],
+        }}
+      />,
+    );
+    const chart = screen.getByRole("img", { name: /^Share Codex approved first time/ });
+    fireEvent.focus(chart);
+    fireEvent.keyDown(chart, { key: "End" });
+    expect(readout()).toBe("Week of 16 Nov: 3 of 4 approved first time");
   });
 });
 

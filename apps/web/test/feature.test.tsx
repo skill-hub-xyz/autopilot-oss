@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { browser } from "../src/api/client";
 import { ResourceProvider } from "../src/api/resource";
 import type {
   Ask,
@@ -15,7 +16,7 @@ import type {
 } from "../src/api/types";
 import { PATHS, isReady } from "../src/routes";
 import { screen as featureScreen } from "../src/screens/feature";
-import { FeaturePage } from "../src/screens/feature/FeaturePage";
+import { FeaturePage, autoMergeWords } from "../src/screens/feature/FeaturePage";
 import { failedWords } from "../src/screens/feature/FixExplained";
 import { Runs } from "../src/screens/feature/parts";
 import { PARKED_WORDS } from "../src/screens/run/Session";
@@ -1201,6 +1202,136 @@ describe("Feature detail", () => {
     expect(calls.filter((call) => call.method === "POST").map((call) => call.url)).toEqual(["/api/features/ENG-310/drop"]);
   });
 
+  describe("Start over", () => {
+    const OVER = detail({ ...STOPPED, can: { ...STOPPED.can, startOver: true, startOverWait: null } });
+    const started = { "POST /api/features/ENG-310/start-over": { status: 200, body: { ok: true, restarted: true } } };
+    const why = () => within(screen.getByRole("region", { name: "Why it stopped" }));
+
+    it("sits beside Try again, after it, and starts the ticket over only after its confirm", async () => {
+      const calls = open(started, OVER);
+      await title();
+      const buttons = why()
+        .getAllByRole("button")
+        .map((button) => button.textContent);
+      expect(buttons.indexOf("Try again")).toBeLessThan(buttons.indexOf("Start over"));
+      // Cancel: nothing is sent.
+      fireEvent.click(why().getByRole("button", { name: "Start over" }));
+      expect(why().getByText(/^Start this ticket over\? The next run begins from the ticket as it is now, on a new branch\./)).toBeTruthy();
+      expect(why().getByText(/Earlier runs stay listed; their work is not carried over\.$/)).toBeTruthy();
+      // While its confirm is open, Try again waits and Start over stays as it is: a second press closes it.
+      expect((why().getByRole("button", { name: "Try again" }) as HTMLButtonElement).disabled).toBe(true);
+      const toggle = why().getAllByRole("button", { name: "Start over" })[0]!;
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect((toggle as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(why().getByRole("button", { name: "Cancel" }));
+      expect(why().queryByText(/^Start this ticket over\?/)).toBeNull();
+      expect(calls.filter((call) => call.method === "POST")).toEqual([]);
+
+      // Confirmed: one post, with its key and no words.
+      fireEvent.click(why().getByRole("button", { name: "Start over" }));
+      const confirm = why().getByText(/^Start this ticket over\?/).parentElement!;
+      fireEvent.click(within(confirm).getByRole("button", { name: "Start over" }));
+      expect(await screen.findByText("Sent. Autopilot starts the ticket over, on a new branch.")).toBeTruthy();
+      const posts = calls.filter((call) => call.method === "POST");
+      expect(posts.map((call) => call.url)).toEqual(["/api/features/ENG-310/start-over"]);
+      expect(Object.keys(JSON.parse(String(posts[0]!.body)) as object)).toEqual(["key"]);
+      // The page reads again at once, and waits for the run as after a Try again.
+      expect(screen.getAllByRole("link", { name: "Watch live" })[0]!.getAttribute("href")).toBe(`/run/ENG-310?sent=${NOW}`);
+      expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+      await waitFor(() => expect(calls.filter((call) => call.method === "GET" && call.url === "/api/features/ENG-310").length).toBe(2));
+    });
+
+    it("says that words in Try again's box are not sent, and leaves them there on Cancel", async () => {
+      open(started, OVER);
+      await title();
+      const box = why().getByRole("textbox", { name: "Anything Claude should know? (optional)" }) as HTMLTextAreaElement;
+      const body = () => why().getByText(/^Start this ticket over\?/).textContent;
+      // An empty box: the confirm says nothing more.
+      fireEvent.click(why().getByRole("button", { name: "Start over" }));
+      expect(body()).toMatch(/their work is not carried over\.$/);
+      expect(why().queryByText(/What you wrote above is not sent\./)).toBeNull();
+      fireEvent.click(why().getByRole("button", { name: "Cancel" }));
+      // Words in it, spaces alone are none: the confirm says they are not sent.
+      fireEvent.change(box, { target: { value: "   " } });
+      fireEvent.click(why().getByRole("button", { name: "Start over" }));
+      expect(body()).toMatch(/their work is not carried over\.$/);
+      fireEvent.click(why().getByRole("button", { name: "Cancel" }));
+      fireEvent.change(box, { target: { value: "The flaky test is in the settings suite." } });
+      fireEvent.click(why().getByRole("button", { name: "Start over" }));
+      expect(body()).toMatch(/their work is not carried over\. What you wrote above is not sent\.$/);
+      fireEvent.click(why().getByRole("button", { name: "Cancel" }));
+      expect(box.value).toBe("The flaky test is in the settings suite.");
+    });
+
+    it("says why it was not done, in Try again's words, and sends the same key when pressed again", async () => {
+      const calls = open(
+        {
+          "POST /api/features/ENG-310/start-over": [
+            { status: 409, body: { error: "the team has no autopilot label" } },
+            { status: 200, body: { ok: true, restarted: true } },
+          ],
+        },
+        OVER,
+      );
+      await title();
+      fireEvent.click(why().getByRole("button", { name: "Start over" }));
+      const confirm = () => why().getByText(/^Start this ticket over\?/).parentElement!;
+      fireEvent.click(within(confirm()).getByRole("button", { name: "Start over" }));
+      expect(await within(confirm()).findByText("Not sent. The team has no autopilot label in Linear.")).toBeTruthy();
+      fireEvent.click(within(confirm()).getByRole("button", { name: "Start over" }));
+      expect(await screen.findByText("Sent. Autopilot starts the ticket over, on a new branch.")).toBeTruthy();
+      const keys = calls.filter((call) => call.method === "POST").map((call) => (JSON.parse(String(call.body)) as { key: string }).key);
+      expect(keys).toHaveLength(2);
+      expect(keys[1]).toBe(keys[0]);
+    });
+
+    it("says why it is not offered while a pull request is open, where the button would be", async () => {
+      open({}, detail({ ...STOPPED, can: { ...STOPPED.can, startOver: false, startOverWait: "web #12 is open: merge or close it first." } }));
+      await title();
+      expect(why().queryByRole("button", { name: "Start over" })).toBeNull();
+      expect(why().getByText("Start over waits. web #12 is open: merge or close it first.")).toBeTruthy();
+    });
+
+    it("stands on its own under Claude's questions, where Try again is not offered", async () => {
+      open(
+        started,
+        detail({
+          status: "blocked",
+          questions: ["Should sections be cached?"],
+          stopped: null,
+          can: { merge: [], mergeWait: null, answer: true, requestChanges: false, retry: false, drop: true, startOver: true },
+        }),
+      );
+      await title();
+      expect(screen.queryByRole("region", { name: "Why it stopped" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+      expect(screen.getByText(/^Start this ticket over\?/)).toBeTruthy();
+    });
+
+    it("is not offered by an older server, nor to a ticket that has not stopped", async () => {
+      open({}, STOPPED);
+      await title();
+      expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+      expect(screen.queryByText(/^Start over waits/)).toBeNull();
+      cleanup();
+      resetBrowser();
+      open();
+      await title();
+      expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+    });
+
+    it("shows the start over in the thread, under the name of whoever pressed it", async () => {
+      open(
+        {},
+        detail({
+          thread: [{ id: "c9", kind: "start_over", who: { kind: "person", name: "sample-dev", avatarUrl: null }, text: "", items: [], at: ago(60_000) }],
+        }),
+      );
+      await title();
+      expect(screen.getByRole("region", { name: "Thread" }).querySelector(".thread__head")?.textContent).toMatch(/^sample-dev started the ticket over · /);
+    });
+  });
+
   it("offers neither to a ticket that has not stopped, nor when an older server leaves them out", async () => {
     open();
     await title();
@@ -2069,7 +2200,7 @@ describe("Request changes with the code review's findings", () => {
     place: `src/${id.toLowerCase()}.ts:1`,
     outcome,
   });
-  const review = (findings: ShownFinding[], sha: string, sizes?: Record<string, number>): PullFindings => ({
+  const review = (findings: ShownFinding[], sha: string, sizes?: Record<string, number>, run = "0123456789ab"): PullFindings => ({
     by: "Codex · High effort",
     rubric: "ap-feature",
     rounds: 2,
@@ -2078,6 +2209,7 @@ describe("Request changes with the code review's findings", () => {
     open: findings.filter((each) => each.outcome === "left" && (each.severity === "critical" || each.severity === "high")).length,
     at: ago(HOUR),
     sha,
+    review: run,
     sizes: sizes ?? Object.fromEntries(findings.map((each) => [each.id, 120])),
   });
   const withReview = (row: FeatureRepoRow, findings: PullFindings): FeatureRepoRow => ({ ...row, evidence: { ...row.evidence!, findings } });
@@ -2115,7 +2247,18 @@ describe("Request changes with the code review's findings", () => {
     expect(await screen.findByText(/^Sent\. The changes are on the ticket/)).toBeTruthy();
     const sent = sentOf(calls);
     expect(sent.text).toBe("");
-    expect(sent.findings).toEqual([{ repo: "example-org/backend", pull: 12, ids: ["F5", "F2"] }]);
+    // Named with the review they were read from: the next run numbers its own from F1 again.
+    expect(sent.findings).toEqual([{ repo: "example-org/backend", pull: 12, review: "0123456789ab", ids: ["F5", "F2"] }]);
+  });
+
+  it("sends the ids alone to an older API, whose page does not name the review", async () => {
+    const { review: _named, ...older } = BACKEND_REVIEW;
+    const calls = open(POSTED, detail({ repos: [withReview(repo({ repo: "backend" }), older)] }));
+    await title();
+    fireEvent.click(screen.getByRole("button", { name: "Request changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send to Autopilot" }));
+    await screen.findByText(/^Sent\./);
+    expect(sentOf(calls).findings).toEqual([{ repo: "example-org/backend", pull: 12, ids: ["F5", "F2"] }]);
   });
 
   it("takes a tick and a note, and wants words again once nothing is ticked", async () => {
@@ -2138,7 +2281,7 @@ describe("Request changes with the code review's findings", () => {
   });
 
   it("groups two pull requests under their names, and says when a review is before the latest commit", async () => {
-    const mobileReview = review([shown("F1", "high", "The list scrolls under the tab bar")], "c".repeat(40));
+    const mobileReview = review([shown("F1", "high", "The list scrolls under the tab bar")], "c".repeat(40), undefined, "abcdef012345");
     const calls = open(POSTED, detail({ repos: [withReview(repo({ repo: "backend" }), BACKEND_REVIEW), withReview(repo({ repo: "mobile" }), mobileReview)] }));
     await title();
     fireEvent.click(screen.getByRole("button", { name: "Request changes" }));
@@ -2151,8 +2294,8 @@ describe("Request changes with the code review's findings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send to Autopilot" }));
     await screen.findByText(/^Sent\./);
     expect(sentOf(calls).findings).toEqual([
-      { repo: "example-org/backend", pull: 12, ids: ["F5", "F2"] },
-      { repo: "example-org/mobile", pull: 40, ids: ["F1"] },
+      { repo: "example-org/backend", pull: 12, review: "0123456789ab", ids: ["F5", "F2"] },
+      { repo: "example-org/mobile", pull: 40, review: "abcdef012345", ids: ["F1"] },
     ]);
   });
 
@@ -2173,6 +2316,14 @@ describe("Request changes with the code review's findings", () => {
     expect(screen.getByText("20 findings go to the ticket, and Autopilot carries on in the open pull request. 3 more do not fit in one request: send them after this.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Send to Autopilot" }));
     expect(await screen.findByText(/3 ticked findings did not fit and were not sent: send them after this run\.$/)).toBeTruthy();
+  });
+
+  it("says how many stayed behind when the press was sent before and Autopilot is starting", async () => {
+    open({ "POST /api/features/ENG-310/request-changes": { status: 200, body: { ok: true, restarted: false, starting: true, left: 1 } } }, onePull());
+    await title();
+    fireEvent.click(screen.getByRole("button", { name: "Request changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send to Autopilot" }));
+    expect(await screen.findByText("Sent already. Autopilot is starting on it. 1 ticked finding did not fit and was not sent: send it after this run.")).toBeTruthy();
   });
 
   it("says so plainly when the review changed since the page was read, and keeps the card", async () => {
@@ -2196,5 +2347,258 @@ describe("Request changes with the code review's findings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send to Autopilot" }));
     await screen.findByText(/^Sent\./);
     expect(Object.keys(sentOf(calls)).sort()).toEqual(["key", "text"]);
+  });
+});
+
+describe("What GitHub needs", () => {
+  const evidence = () => within(screen.getByRole("region", { name: "Evidence" }));
+
+  it("lists each of GitHub's rules on an open pull request as met or missing, and says why Merge waits", async () => {
+    open(
+      {},
+      detail({
+        repos: [
+          repo({
+            repo: "backend",
+            github: {
+              rules: "some",
+              needs: [
+                { kind: "approvals", state: "missing", text: "Waiting on a review from sample-teammate" },
+                { kind: "checks", state: "met", text: "Required check passed: test" },
+                { kind: "behind", state: "unknown", text: "Up to date with main: not known just now" },
+              ],
+              blocks: "Waiting on a review from sample-teammate.",
+              method: "merge",
+            },
+          }),
+        ],
+        can: { merge: [], mergeWait: "backend #12: Waiting on a review from sample-teammate.", answer: false, requestChanges: true },
+      }),
+    );
+    await title();
+    expect(evidence().getByRole("heading", { name: "What GitHub needs" })).toBeTruthy();
+    const marks = evidence()
+      .getAllByText(/Waiting on a review|Required check passed|Up to date with main/)
+      .map((label) => [label.textContent, label.closest(".status")?.getAttribute("data-tone")]);
+    expect(marks).toEqual([
+      ["Waiting on a review from sample-teammate", "attention"],
+      ["Required check passed: test", "success"],
+      ["Up to date with main: not known just now", "neutral"],
+    ]);
+    expect(screen.queryByRole("button", { name: /Merge feature/ })).toBeNull();
+    expect(screen.getByText("Merge waits. backend #12: Waiting on a review from sample-teammate.")).toBeTruthy();
+  });
+
+  it("is one quiet line on a branch without rules, and the merge is as it was", async () => {
+    open({}, detail({ repos: [repo({ repo: "backend", github: { rules: "none", needs: [], blocks: null, method: "merge" } })] }));
+    await title();
+    expect(evidence().getByText("No merge rules on GitHub")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Merge feature · 2 PRs" })).toBeTruthy();
+  });
+
+  it("says when GitHub's rules could not be read, and shows nothing for a server that does not send them", async () => {
+    open({}, detail({ repos: [repo({ repo: "backend", github: { rules: "unknown", needs: [], blocks: null, method: "merge" } }), repo({ repo: "mobile" })] }));
+    await title();
+    expect(evidence().getAllByRole("heading", { name: "What GitHub needs" })).toHaveLength(1);
+    expect(evidence().getByText("GitHub's merge rules could not be read just now.")).toBeTruthy();
+  });
+
+  it("says before the merge how a pull request is merged where its repository allows no merge commits", async () => {
+    const squashed = { repo: "example-org/mobile", number: 40, sha: MOBILE_SHA, method: "squash" as const };
+    const calls = open(
+      {
+        "POST /api/features/ENG-310/merge": {
+          status: 200,
+          body: { merged: [{ repo: "example-org/mobile", number: 40 }], failed: null, untried: [], refused: null },
+        },
+      },
+      detail({ repos: [repo({ repo: "mobile" })], can: { merge: [squashed], mergeWait: null, answer: false, requestChanges: true } }),
+    );
+    await title();
+    fireEvent.click(screen.getByRole("button", { name: "Merge feature · 1 PR" }));
+    expect(screen.getByText("GitHub allows no merge commits in mobile: mobile #40 is squashed into one commit.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Merge now" }));
+    expect(await screen.findByText("Merged mobile #40.")).toBeTruthy();
+    expect(calls.find((call) => call.method === "POST")?.body).toBe(JSON.stringify({ pulls: [squashed] }));
+  });
+});
+
+describe("Merges and pull requests in your name", () => {
+  const evidence = () => within(screen.getByRole("region", { name: "Evidence" }));
+  const BEHIND = {
+    rules: "some" as const,
+    needs: [
+      { kind: "checks" as const, state: "met" as const, text: "Required check passed: test" },
+      { kind: "behind" as const, state: "missing" as const, text: "Behind main" },
+    ],
+    blocks: "Behind main.",
+    method: "merge" as const,
+  };
+
+  it("says whose name each pull request carries on GitHub, and that GitHub lets the sender of one in Autopilot's name approve it", async () => {
+    open(
+      {},
+      detail({
+        repos: [repo({ repo: "backend", openedAs: { as: "person", login: "sample-dev" } }), repo({ repo: "mobile", openedAs: { as: "app" } })],
+      }),
+    );
+    await title();
+    expect(evidence().getByText("Opened on GitHub as sample-dev.")).toBeTruthy();
+    expect(
+      evidence().getByText(
+        "Opened on GitHub in Autopilot's name, as nobody's GitHub permission was on hand. GitHub does not stop the person who sent it from approving it.",
+      ),
+    ).toBeTruthy();
+    // No Approve here: that is not this page's to offer.
+    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+  });
+
+  it("says nothing of it for a server that does not send it", async () => {
+    open({}, detail({ repos: [repo({ repo: "backend" })] }));
+    await title();
+    expect(evidence().queryByText(/Opened on GitHub/)).toBeNull();
+  });
+
+  it("offers Update branch where GitHub needs the branch up to date, and says the checks run again", async () => {
+    const calls = open(
+      {
+        "POST /api/features/ENG-310/update-branch": {
+          status: 200,
+          body: { updated: true, said: "backend #12 is being brought up to date with main. Its checks run again." },
+        },
+      },
+      detail({
+        repos: [repo({ repo: "backend", github: BEHIND, update: true })],
+        can: { merge: [], mergeWait: "backend #12: Behind main.", answer: false, requestChanges: true },
+      }),
+    );
+    await title();
+    expect(screen.getByText("Merge waits. backend #12: Behind main.")).toBeTruthy();
+    expect(evidence().getByText("Brings the base branch into it, in your name. Its checks run again after.")).toBeTruthy();
+    fireEvent.click(evidence().getByRole("button", { name: "Update branch" }));
+    expect(await evidence().findByText("backend #12 is being brought up to date with main. Its checks run again.")).toBeTruthy();
+    const posted = calls.filter((call) => call.method === "POST" && call.url === "/api/features/ENG-310/update-branch");
+    expect(posted.map((call) => JSON.parse(call.body ?? "null"))).toEqual([{ repo: "example-org/backend", number: 12, sha: BACKEND_SHA }]);
+    // The page is read again, not reloaded.
+    await waitFor(() => expect(calls.filter((call) => call.method === "GET" && call.url === "/api/features/ENG-310").length).toBeGreaterThan(1));
+  });
+
+  it("says why when the branch could not be updated", async () => {
+    open(
+      {
+        "POST /api/features/ENG-310/update-branch": {
+          status: 200,
+          body: { updated: false, said: "It changed since this page read it. Look again before updating it." },
+        },
+      },
+      detail({ repos: [repo({ repo: "backend", github: BEHIND, update: true })], can: { merge: [], mergeWait: "backend #12: Behind main.", answer: false, requestChanges: true } }),
+    );
+    await title();
+    fireEvent.click(evidence().getByRole("button", { name: "Update branch" }));
+    expect(await evidence().findByText("It changed since this page read it. Look again before updating it.")).toBeTruthy();
+  });
+
+  it("offers no Update branch where the server does not", async () => {
+    open({}, detail({ repos: [repo({ repo: "backend", github: BEHIND })], can: { merge: [], mergeWait: "backend #12: Behind main.", answer: false, requestChanges: true } }));
+    await title();
+    expect(screen.queryByRole("button", { name: "Update branch" })).toBeNull();
+  });
+
+  it("offers no Merge but Sign in again, where Autopilot no longer holds the reader's GitHub permission", async () => {
+    const posted = vi.spyOn(browser, "post").mockImplementation(() => {});
+    open({}, detail({ can: { merge: [], mergeWait: "Sign in again to merge.", answer: false, requestChanges: true, asYou: "sign_in_again" } }));
+    await title();
+    expect(screen.queryByRole("button", { name: /Merge feature/ })).toBeNull();
+    expect(screen.getByText("Sign in again to merge. A merge from here goes out in your name on GitHub.")).toBeTruthy();
+    // Said one way: not as a wait as well.
+    expect(screen.queryByText(/^Merge waits\./)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]![0]).toBe("/auth/start");
+  });
+});
+
+describe("the sample tickets in your name", () => {
+  async function sampled(scenario: string | null, method: "GET" | "POST" = "GET", path = "/api/features/:key", body?: unknown) {
+    const { DEVELOPMENT_SAMPLES } = await import("../src/sample/development");
+    const route = DEVELOPMENT_SAMPLES.find((each) => each.method === method && each.path === path)!;
+    return (await route.answer({ params: { key: "ENG-911" }, query: new URLSearchParams(), body, scenario })).body;
+  }
+
+  it("shows each state: in a person's name, in Autopilot's, behind with Update branch, and Sign in again to merge", async () => {
+    const plain = (await sampled(null)) as FeatureDetail;
+    const web = () => plain.repos.find((row) => row.repo === "web")!;
+    expect(web().openedAs).toEqual({ as: "person", login: "sample-dev" });
+    expect(((await sampled("opened-as-app")) as FeatureDetail).repos.find((row) => row.repo === "web")!.openedAs).toEqual({ as: "app" });
+
+    const behind = (await sampled("github-behind")) as FeatureDetail;
+    const row = behind.repos.find((each) => each.repo === "web")!;
+    expect(row.update).toBe(true);
+    expect(row.github!.needs).toContainEqual({ kind: "behind", state: "missing", text: "Behind main" });
+    expect(behind.can.mergeWait).toBe(`web #${row.pull!.number}: Behind main.`);
+    const ask = { repo: row.pull!.repo, number: row.pull!.number, sha: row.pull!.headSha };
+    expect(await sampled("github-behind", "POST", "/api/features/:key/update-branch", ask)).toEqual({
+      updated: true,
+      said: `web #${row.pull!.number} is being brought up to date with main. Its checks run again.`,
+    });
+    const after = ((await sampled("github-behind")) as FeatureDetail).repos.find((each) => each.repo === "web")!;
+    expect([after.update, after.checks, after.github!.blocks]).toEqual([undefined, "running", "Required checks still running: test and typecheck."]);
+
+    const signIn = (await sampled("sign-in-to-merge")) as FeatureDetail;
+    expect(signIn.can).toMatchObject({ merge: [], mergeWait: "Sign in again to merge.", asYou: "sign_in_again" });
+  });
+});
+
+describe("Merge automatically on the ticket's page", () => {
+  it("says by Merge that Autopilot merges it within a minute, in whose name, and Merge stays on offer", async () => {
+    open({}, detail({ autoMerge: { waits: null, on: null, as: "sample-approver" } }));
+    await title();
+    expect(screen.getByText("Merge automatically is on: Autopilot merges it within a minute, in sample-approver's name, unless you merge it first.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Merge feature · 2 PRs" })).toBeTruthy();
+  });
+
+  it("says the one thing that holds it back, on which pull request", async () => {
+    open({}, detail({ autoMerge: { waits: "Codex asked for changes.", on: "mobile #40", as: null } }));
+    await title();
+    expect(screen.getByText("Merge automatically waits: mobile #40: Codex asked for changes.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Merge feature · 2 PRs" })).toBeTruthy();
+  });
+
+  it("says nothing of it while the switch is off", async () => {
+    open();
+    await title();
+    expect(screen.queryByText(/^Merge automatically/)).toBeNull();
+  });
+
+  it("says a part was merged by Autopilot, in whose name, and the thread tells it", async () => {
+    const merged = repo({ repo: "backend", stage: "merged", autoMerged: { as: "sample-approver", at: new Date(Date.now() - 3_600_000).toISOString() } });
+    open(
+      {},
+      detail({
+        status: "merged",
+        repos: [{ ...merged, pull: { ...merged.pull!, state: "merged" } }],
+        thread: [
+          {
+            id: "auto-merge:example-org/backend#12",
+            kind: "merged",
+            who: { kind: "agent", name: "Autopilot", avatarUrl: null },
+            text: "Autopilot merged it in sample-approver's name, once Codex had approved the code and its checks had passed. Nobody pressed Merge.",
+            items: [],
+            at: new Date(Date.now() - 3_600_000).toISOString(),
+            merged: { repo: "example-org/backend", number: 12, as: "sample-approver" },
+          },
+        ],
+        can: { ...detail().can, merge: [], requestChanges: false },
+      }),
+    );
+    await title();
+    expect(screen.getByText("Merged by Autopilot, in sample-approver's name")).toBeTruthy();
+    expect(screen.getByText(/^Autopilot merged backend #12/)).toBeTruthy();
+    expect(screen.getByText(/Nobody pressed Merge\.$/)).toBeTruthy();
+  });
+
+  it("puts the words together as the page says them", () => {
+    expect(autoMergeWords({ waits: null, on: null, as: null })).toBe("Merge automatically is on: Autopilot merges it within a minute, as its GitHub App, unless you merge it first.");
+    expect(autoMergeWords({ waits: "A check failed: test.", on: null, as: "sample-approver" })).toBe("Merge automatically waits: A check failed: test.");
   });
 });

@@ -8,7 +8,7 @@ import {
   type SkillsSettingsDoc,
 } from "@autopilot/core";
 import { safeReason } from "./errors";
-import { importedNow, runImportsOf } from "./skill-imports";
+import { importedState, importsMissingOf, runImportsOf } from "./skill-imports";
 import type { Deps } from "./ports";
 import type { ConditionalObjects } from "./web/settings/lease";
 
@@ -80,11 +80,14 @@ export async function skillsFor(deps: Deps, repo: string): Promise<RepoSkillSett
 
 /**
  * What a coding run's input carries about skills (RunInput.skills): the repository's settings, the
- * ticket's pick, and the imported skills switched on for it that are live in the library now,
- * each pinned to its commit and its copy (skill-imports.ts).
+ * ticket's pick, the imported skills switched on for it that are live in the library now, each
+ * pinned to its commit and its copy (skill-imports.ts), and those it cannot be given, with why.
  */
 export async function runSkillsFor(deps: Deps, repo: string, picked: string | undefined): Promise<RunSkills> {
   const settings = await skillsFor(deps, repo);
-  const imports = settings.imported && settings.imported.length > 0 ? runImportsOf(settings, await importedNow(deps, WHERE)) : [];
-  return runSkillsOf(settings, picked, imports);
+  if (!settings.imported || settings.imported.length === 0) return runSkillsOf(settings, picked);
+  const doc = await importedState(deps, WHERE);
+  const imports = doc === "unread" ? [] : runImportsOf(settings, doc);
+  // What is not given is said on the run's page, and kept with the run (RunSkills.importsMissing).
+  return runSkillsOf(settings, picked, imports, importsMissingOf(settings, doc, imports));
 }

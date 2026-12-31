@@ -1,4 +1,4 @@
-import { CLAUDE_EFFORT_NAMES, claudeModelName, isClaudeEffort, isClaudeModel } from "./claude";
+import { CLAUDE_EFFORT_NAMES, claudeModelName, isClaudeEffort, isClaudeModel, isModelId } from "./claude";
 import { readLimitReadings, type LimitReading } from "./plan-limit";
 import { CODEX_EFFORT_NAMES, isCodexEffort } from "./skill-library";
 
@@ -50,6 +50,7 @@ export const USAGE_STEPS = [
   "connector_test",
   "skill_reading",
   "plan_read",
+  "order_task",
   // A run filled from its stream (apps/api's usage-fill.ts): a stream does not name its steps.
   "past_run",
 ] as const;
@@ -74,6 +75,7 @@ export const USAGE_STEP_NAMES: Readonly<Record<UsageStep, string>> = {
   connector_test: "testing Claude and Codex",
   skill_reading: "reading an outside skill",
   plan_read: "reading the plan's limit",
+  order_task: "working out the order of tickets",
   past_run: "a past run, its steps not told apart",
 };
 
@@ -258,9 +260,16 @@ function readTokens(value: unknown): UsageTokens | null {
 /** A model's name as Codex may give it: "gpt-5.6-sol". */
 const MODEL_NAME = /^[A-Za-z0-9][\w.:-]{0,59}$/;
 
-/** A model as a record keeps it: Claude's only when a person may pick it; Codex's any plain name. */
+/**
+ * Whether this is a Claude model's id as a record keeps it: one Autopilot knows, or any id of a
+ * model's shape that names Claude, as one an admin added in Settings, Models does, whether or not
+ * the code reading it knows that model.
+ */
+export const isClaudeModelId = (model: unknown): model is string => isClaudeModel(model) || (isModelId(model) && /claude/i.test(model));
+
+/** A model as a record keeps it: Claude's by its id (isClaudeModelId); Codex's any plain name. */
 function modelOf(company: UsageCompany, model: unknown): string | null {
-  if (company === "anthropic") return isClaudeModel(model) ? model : null;
+  if (company === "anthropic") return isClaudeModelId(model) ? model : null;
   return typeof model === "string" && MODEL_NAME.test(model) ? model : null;
 }
 
@@ -512,7 +521,7 @@ export function companyCostWords(company: UsageCompany, cost: { costUsd: number 
 /** Why a company's cost reads "at least". */
 export const costMissingHelp = (company: UsageCompany): string => (company === "anthropic" ? COST_MISSING_HELP : PRICE_MISSING_HELP);
 
-/** A model as people name it: "Opus 5.5", "gpt-5.6-sol", "Codex's default model". */
+/** A model as people name it: "Opus 5.6", "gpt-5.6-sol", "Codex's default model". */
 export function usageModelWords(company: UsageCompany, model: string | null): string {
   if (company === "anthropic") return model !== null && isClaudeModel(model) ? claudeModelName(model) : "Claude";
   return model ?? "Codex's default model";
@@ -524,7 +533,7 @@ export function usageEffortWords(company: UsageCompany, effort: string | null): 
   return effort !== null && isCodexEffort(effort) ? CODEX_EFFORT_NAMES[effort] : null;
 }
 
-/** A group's name: "Opus 5.5 · Max effort", "Codex's default model · High effort". */
+/** A group's name: "Opus 5.6 · Max effort", "Codex's default model · High effort". */
 export function usageGroupName(group: Pick<UsageGroup, "company" | "model" | "effort">): string {
   const effort = usageEffortWords(group.company, group.effort);
   return `${usageModelWords(group.company, group.model)}${effort === null ? "" : ` · ${effort}`}`;
@@ -538,7 +547,7 @@ const NOTE_HEAD =
 const NOTE_HEAD_BOTH =
   "What this run used. Claude Code's cost is at API prices: the Claude plan is a subscription, so it is what the same work would cost through the API. Codex is paid by the token: its cost is an estimate at list prices:";
 const NOTE_LINE =
-  /^- (Claude Code|Codex), ([a-z_]{1,20}): `([\w.:-]{1,60})` at `([a-z]{1,10})`, (\d{1,9}|\?) turns, (\d{1,12}) s, (\d{1,15}) input, (\d{1,15}) output, (\d{1,15}) cache read and (\d{1,15}) cache written tokens, (?:\$(\d{1,9}(?:\.\d{1,8})?) at (API|list) prices|cost not said|price not known)$/;
+  /^- (Claude Code|Codex), ([a-z_]{1,20}): `([\w.:@/[\]-]{1,80})` at `([a-z]{1,10})`, (\d{1,9}|\?) turns, (\d{1,12}) s, (\d{1,15}) input, (\d{1,15}) output, (\d{1,15}) cache read and (\d{1,15}) cache written tokens, (?:\$(\d{1,9}(?:\.\d{1,8})?) at (API|list) prices|cost not said|price not known)$/;
 
 const TOOL_COMPANY: Readonly<Record<string, UsageCompany>> = { "Claude Code": "anthropic", Codex: "openai" };
 

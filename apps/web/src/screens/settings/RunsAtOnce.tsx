@@ -260,8 +260,8 @@ function RunsIntro({
   return (
     <div className="settings__intro">
       <p className="settings__lead">
-        How many runs Autopilot lets go at once. A ticket's run, a draft, a Codex review, an explanation of a fix and
-        a tool test each take one worker task, and each counts.
+        How many runs Autopilot lets go at once, and what a run may go on with without waiting for a person. A ticket's
+        run, a draft, a Codex review, an explanation of a fix and a tool test each take one worker task, and each counts.
       </p>
       <div className="settings__meta">
         <DataAge at={at} failed={failed} />

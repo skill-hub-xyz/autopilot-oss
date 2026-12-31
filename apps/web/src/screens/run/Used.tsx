@@ -13,12 +13,12 @@ import {
   tokenKinds,
   tokenTotal,
   tokenWords,
-  usageGroupName,
   type CompanyCost,
   type UsageCompany,
   type UsageGroup,
   type UsageTotal,
 } from "@autopilot/core/screens";
+import { usageGroupNameIn, useModels } from "../../lib/models";
 import "./used.css";
 
 /**
@@ -89,12 +89,13 @@ export function UsedParts({ total, short = false }: { total: UsageTotal; short?:
 
 /** One row: the company and model with its effort, its tokens, its cost and how it is paid. */
 function UsedRow({ group }: { group: UsageGroup }) {
+  const models = useModels();
   const company = USAGE_COMPANIES[group.company].name;
   const tokens = tokenTotal(group.tokens);
   const cost = companyCostWords(group.company, group);
   return (
     <li className="used-table__row">
-      <span className="used-table__name">{`${company} · ${usageGroupName(group)}`}</span>
+      <span className="used-table__name">{`${company} · ${usageGroupNameIn(models, group)}`}</span>
       <span className="used-table__figures">
         <span title={`${tokenExact(tokens)}: ${tokenKinds(group.tokens)}`}>{tokenWords(tokens)}</span>
         {" · "}

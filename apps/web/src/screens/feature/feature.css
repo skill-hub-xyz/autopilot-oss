@@ -96,6 +96,13 @@
   background: var(--tint);
 }
 
+/* Start over on its own, where Try again is not offered: the button, and its confirm under it. */
+.feature-start-over {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
 /* A check that failed, said before a merge goes past it. */
 .feature-confirm__failed {
   color: var(--error-text);
@@ -147,6 +154,16 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
+}
+
+/* What GitHub needs says whom a rule waits on: a long line wraps, never cut off. */
+.evidence__needs .status {
+  align-items: flex-start;
+  white-space: normal;
+}
+
+.evidence__needs .status__dot {
+  margin-top: calc((1lh - var(--dot-size)) / 2);
 }
 
 .evidence__codex {

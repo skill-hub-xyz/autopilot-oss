@@ -237,6 +237,9 @@ export interface RunViewProps {
   now?: number;
 }
 
+/** What a reviewer reads in the place of Stop, the answer, the message box and Try again. */
+export const REVIEWER_STEERS_NONE = "The ticket's person steers the run: you review it.";
+
 /** A run that has been a session: it asked, was answered or written to, or used a skill. */
 const SESSION_KINDS = new Set(["ask", "answer", "message"]);
 const wasSession = (events: readonly RunEvent[]) =>
@@ -319,6 +322,8 @@ export function RunView({
   }
 
   const { ticket } = data;
+  // One of the ticket's reviewers: the same view, and nothing to steer (docs/how-it-works.md, "Reviewers").
+  const reviewer = data.viewer === "reviewer";
   // Held: no run is coming until what blocks it is in, or a person starts it anyway.
   const held = data.current === null ? (data.held ?? null) : null;
   const neverRun = data.current === null && data.earlier.length === 0;
@@ -336,7 +341,7 @@ export function RunView({
 
   // The Send sheet is the top of the page, with the page's heading, until the ticket is sent.
   // A run that has not shown in time has the sheet back, under the word that says so.
-  if ((neverRun || asked) && data.current === null && sent !== "waiting" && held === null) {
+  if (!reviewer && (neverRun || asked) && data.current === null && sent !== "waiting" && held === null) {
     return (
       <div className="run-page">
         {/* The sheet carries the page's heading: over it, only the way back and the switch. */}
@@ -380,7 +385,7 @@ export function RunView({
   const shots = shotsOf(own.events);
   const parts: SessionParts | undefined =
     sessionRun && answer !== undefined && messages !== undefined
-      ? { asking, answer, sent: messages.sent, known, login }
+      ? { asking, answer, sent: messages.sent, known, login, ...(reviewer ? { reviewer } : {}) }
       : undefined;
   const eventsAge = { at: own.at, failed: own.error !== null, now };
   const runsAge = { at: runs.at, failed: runs.error !== null, now };
@@ -425,11 +430,12 @@ export function RunView({
           <Clock run={run} events={own.events} live={live} now={now} />
         )}
         {/* Stop run only while ECS has the run's task under way: there is a task to reach. */}
-        {run !== null && live && (stopLate || (!wasStopped(run) && stopping === null)) && (
+        {!reviewer && run !== null && live && (stopLate || (!wasStopped(run) && stopping === null)) && (
           <StopControl stop={stop} late={stopLate} />
         )}
       </TicketTop>
       <SkillLine events={own.events} />
+      {reviewer && <p className="caption run-page__viewer">{REVIEWER_STEERS_NONE}</p>}
 
       {runsNotice}
       {state === "unknown" && (
@@ -438,7 +444,7 @@ export function RunView({
         </p>
       )}
       {run !== null && <StopNews stop={stop} run={run} live={live} late={stopLate} />}
-      {stopLate && live && (
+      {!reviewer && stopLate && live && (
         <Notice
           action={
             <Button variant="ghost" size="compact" onClick={onStopLate}>
@@ -465,12 +471,12 @@ export function RunView({
           held={held}
           ticketKey={ticket.key}
           starting={startAnyway?.starting ?? false}
-          onStart={startAnyway?.press}
+          onStart={reviewer ? undefined : startAnyway?.press}
         />
       )}
       {sent !== null && held === null && <SentNews sent={sent} />}
       {data.current === null && run !== null && sent !== "waiting" && held === null && (
-        <NextStep ticket={ticket} runs={runs} now={now} onStarted={onStarted} />
+        <NextStep ticket={ticket} runs={runs} now={now} onStarted={onStarted} reviewer={reviewer} />
       )}
 
       {run !== null && state !== null && (
@@ -488,7 +494,7 @@ export function RunView({
           <div className="run-body">
             <div className="run-body__main">
               <Activity run={run} events={own} state={state} transcript={transcript} session={parts} now={now} />
-              {parts !== undefined && messages !== undefined && (
+              {!reviewer && parts !== undefined && messages !== undefined && (
                 <ReplyBox open={live} state={messages} after={lastSeq(own.events)} />
               )}
               {screenshots !== undefined && shots.length > 0 && (

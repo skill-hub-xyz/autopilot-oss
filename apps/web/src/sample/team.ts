@@ -31,11 +31,17 @@
  *   one line that it is set; Dismiss leaves one quiet line while there is none.
  * - `no-permission`: the install's AWS role may not keep personal tokens yet: Your account says so.
  *
+ * Autopilot acting as each person (Your account's last card): everyone is connected since their
+ * last sign-in, checked a few minutes ago. Disconnect, or signing out, drops it until the next
+ * sign-in. By `?sample=`:
+ * - `github-off`: not connected (signed out since, or Disconnect): one line and Sign in again.
+ * - `github-again`: the permission Autopilot held is no longer taken: Sign in again.
+ *
  * Each person's numbers (Team, step 4), for the admin's Team tab, from the other sample pages so
  * they agree: sample-approver on the shared token, sample-dev on their own Claude plan, backend-dev
  * on their own API key, mobile-dev with none. The person dropdown lists everyone (GET /api/people).
  */
-import { TOKEN_WELCOME_DISMISS_PATH } from "@autopilot/core/screens";
+import { GITHUB_DISCONNECTED_SAID, GITHUB_DISCONNECT_PATH, TOKEN_WELCOME_DISMISS_PATH } from "@autopilot/core/screens";
 import type {
   AccountData,
   LinearLink,
@@ -321,6 +327,33 @@ export function sampleTokenWelcome(scenario: string | null): TokenWelcome | unde
   return { show: dismissed ? "line" : "card", token };
 }
 
+/** Who pressed Disconnect, or signed out, by login, while this page has been open. */
+const disconnected = new Set<string>();
+
+/** A sample sign-in keeps the person's permission again; a sign-out drops it, as the server does. */
+export function sampleActsAsKept(scenario: string | null, kept: boolean): void {
+  if (kept) disconnected.delete(signedInAs(scenario));
+  else disconnected.add(signedInAs(scenario));
+}
+
+/** Whether Autopilot can act as the signed-in person on the code host now, as the Reviews card hears it. */
+export function sampleActsAs(scenario: string | null): "ok" | "not_connected" | "sign_in_again" {
+  const github = githubOf(scenario);
+  if (github.canKeep !== "yes" || github.state === "not-connected") return "not_connected";
+  return github.state === "sign-in-again" ? "sign_in_again" : "ok";
+}
+
+/** Whether Autopilot acts as the signed-in person, as the server says it. */
+function githubOf(scenario: string | null): NonNullable<AccountData["github"]> {
+  const login = signedInAs(scenario);
+  const canKeep = scenario === "no-permission" ? "no-permission" : "yes";
+  if (scenario === "github-again") return { state: "sign-in-again", login, since: ago(2 * HOUR), check: { at: ago(9 * DAY), ok: true }, canKeep };
+  if (scenario === "github-off" || scenario === "no-permission" || disconnected.has(login)) {
+    return { state: "not-connected", login: null, since: null, check: null, canKeep };
+  }
+  return { state: "connected", login, since: ago(3 * DAY), check: { at: ago(4 * MINUTE), ok: true }, canKeep };
+}
+
 function account(scenario: string | null): AccountData {
   const everyone = peopleNow();
   // Why someone has no link is an admin's to see, on Team.
@@ -330,6 +363,7 @@ function account(scenario: string | null): AccountData {
     org: ORG,
     admins: inOrder(everyone.filter((one) => one.role === "admin")).map(({ login, name }) => ({ login, name })),
     claude: ownToken(scenario),
+    github: githubOf(scenario),
     generatedAt: new Date().toISOString(),
   };
 }
@@ -418,6 +452,14 @@ export const TEAM_SAMPLES: readonly SampleRoute[] = [
   { method: "POST", path: "/api/settings/account/claude-token", answer: ({ body, scenario }) => ownTokenAction("save", body, scenario) },
   { method: "POST", path: "/api/settings/account/claude-token/remove", answer: ({ body, scenario }) => ownTokenAction("remove", body, scenario) },
   { method: "POST", path: "/api/settings/account/claude-token/test", answer: ({ body, scenario }) => ownTokenAction("test", body, scenario) },
+  {
+    method: "POST",
+    path: GITHUB_DISCONNECT_PATH,
+    answer: ({ scenario }) => {
+      disconnected.add(signedInAs(scenario));
+      return { status: 200, body: { said: GITHUB_DISCONNECTED_SAID } };
+    },
+  },
   {
     method: "POST",
     path: TOKEN_WELCOME_DISMISS_PATH,

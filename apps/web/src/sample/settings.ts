@@ -13,6 +13,8 @@ import type {
   ConnectorsData,
   McpServer,
   RepoKey,
+  RunAutoData,
+  RunAutoSwitch,
   RunsAtOnceData,
   SaveToolRequest,
   ToolsData,
@@ -289,6 +291,51 @@ function saveRunsAtOnce(body: unknown) {
   return { status: 200, body: runsAtOnceData() };
 }
 
+/**
+ * Settings, Runs' three switches in this page: all off, as every install starts. `?sample=auto`
+ * opens with "Approve plans automatically" on, turned on by an admin an hour ago; `?sample=auto-all`
+ * with all three on; `?sample=auto-merge` and `?sample=auto-record` with only "Merge automatically"
+ * on. A save here holds
+ * while the page is open.
+ */
+const SWITCH_OFF: RunAutoSwitch = { on: false, changedBy: null, changedAt: null };
+type Switches = { approvePlans: RunAutoSwitch; takeRecommended: RunAutoSwitch; autoMerge: RunAutoSwitch };
+let runAuto: Switches | null = null;
+
+function runAutoKept(scenario: string | null): Switches {
+  const on: RunAutoSwitch = { on: true, changedBy: "sample-admin", changedAt: new Date(Date.now() - 3_600_000).toISOString() };
+  runAuto ??=
+    scenario === "auto-all"
+      ? { approvePlans: on, takeRecommended: on, autoMerge: on }
+      : scenario === "auto"
+        ? { approvePlans: on, takeRecommended: SWITCH_OFF, autoMerge: SWITCH_OFF }
+        : scenario === "auto-merge" || scenario === "auto-record"
+          ? { approvePlans: SWITCH_OFF, takeRecommended: SWITCH_OFF, autoMerge: on }
+          : { approvePlans: SWITCH_OFF, takeRecommended: SWITCH_OFF, autoMerge: SWITCH_OFF };
+  return runAuto;
+}
+
+/** The switches as the sample frame says them, for the Send sheet and the run page. */
+export function sampleRunAuto(scenario: string | null): { approvePlans: boolean; takeRecommended: boolean; autoMerge: boolean } {
+  const kept = runAutoKept(scenario);
+  return { approvePlans: kept.approvePlans.on, takeRecommended: kept.takeRecommended.on, autoMerge: kept.autoMerge.on };
+}
+
+const runAutoData = (scenario: string | null): RunAutoData => ({ ...runAutoKept(scenario), canSave: true, generatedAt: new Date().toISOString() });
+
+function saveRunAuto(body: unknown, scenario: string | null) {
+  const kept = runAutoKept(scenario);
+  const names = ["approvePlans", "takeRecommended", "autoMerge"] as const;
+  if (!isRecord(body) || !names.some((name) => typeof body[name] === "boolean") || names.some((name) => body[name] !== undefined && typeof body[name] !== "boolean")) {
+    return { status: 400, body: { error: "say approvePlans, takeRecommended or autoMerge, each true or false" } };
+  }
+  const at = new Date().toISOString();
+  const turned = (name: (typeof names)[number]): RunAutoSwitch =>
+    typeof body[name] === "boolean" ? { on: body[name] as boolean, changedBy: "sample-admin", changedAt: at } : kept[name];
+  runAuto = { approvePlans: turned("approvePlans"), takeRecommended: turned("takeRecommended"), autoMerge: turned("autoMerge") };
+  return { status: 200, body: runAutoData(scenario) };
+}
+
 export const SETTINGS_SAMPLES: readonly SampleRoute[] = [
   ...CONNECTOR_SAMPLES,
   {
@@ -364,6 +411,24 @@ export const SETTINGS_SAMPLES: readonly SampleRoute[] = [
       if (scenario === "slow") await wait(SLOW_MS);
       if (scenario === "error") return { status: 502, body: { error: "upstream", connector: "AWS" } };
       return saveRunsAtOnce(body);
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/settings/run-auto",
+    async answer({ scenario }) {
+      if (scenario === "slow") await wait(SLOW_MS);
+      if (scenario === "error") return { status: 502, body: { error: "upstream", connector: "AWS" } };
+      return { status: 200, body: runAutoData(scenario) };
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/settings/run-auto",
+    async answer({ body, scenario }) {
+      if (scenario === "slow") await wait(SLOW_MS);
+      if (scenario === "error") return { status: 502, body: { error: "upstream", connector: "AWS" } };
+      return saveRunAuto(body, scenario);
     },
   },
 ];

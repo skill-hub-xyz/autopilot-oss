@@ -1,3 +1,4 @@
+import { NOT_YOUR_DRAFT_WORDS, NOT_YOUR_RUN } from "@autopilot/core/screens";
 import { ApiError, apiGet, apiPost } from "../../api/client";
 import type {
   CreatedTickets,
@@ -156,6 +157,7 @@ const SAVE_REFUSED: Readonly<Record<string, string>> = {
   "a Figma link is an https address on figma.com": "A Figma link is an address on figma.com.",
   "name each repository the draft read, once": "Pick each repository once.",
   "Autopilot has no bucket to keep drafts in yet": "Autopilot cannot save drafts yet: it has nowhere to keep them.",
+  [NOT_YOUR_RUN]: NOT_YOUR_DRAFT_WORDS,
 };
 
 export const draftAddress = (id: string) => `/api/drafts/${encodeURIComponent(id)}`;
@@ -190,6 +192,7 @@ export function getDraft(id: string, signal?: AbortSignal): Promise<DraftState> 
   return apiGet(draftAddress(id), isDraftState, signal, {
     "no such draft": "The draft is gone. Draft the ticket again.",
     "Autopilot has no bucket to keep drafts in yet": "Autopilot cannot draft yet: it has nowhere to keep drafts.",
+    [NOT_YOUR_RUN]: NOT_YOUR_DRAFT_WORDS,
   });
 }
 

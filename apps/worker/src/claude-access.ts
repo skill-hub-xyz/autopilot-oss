@@ -1,4 +1,4 @@
-import { SIGN_IN_WITHIN_REACH, claudeTokenKind, type ClaudeRelayFact, type SignInKind } from "@autopilot/core";
+import { QUICK_CLAUDE_MODEL, SIGN_IN_WITHIN_REACH, claudeTokenKind, type ClaudeRelayFact, type SignInKind } from "@autopilot/core";
 import { claudeEnv } from "./claude";
 import { startRelay, type Relay, type RelaySeen } from "./claude-relay";
 import { NO_EVENTS, type Events } from "./emit";
@@ -70,8 +70,8 @@ export const isThroughRelay = (value: unknown): value is ThroughRelay => typeof 
 /** Claude Code's check of the relay, run once per task: see claudeCheck. Resolves with how it ended, in a few words. */
 export type ClaudeCheck = (signIn: ClaudeSignIn, answered: Promise<void>) => Promise<string>;
 
-/** The smallest model, for the check. */
-export const CHECK_MODEL = "claude-haiku-5-5";
+/** The smallest model, for the check (core's QUICK_CLAUDE_MODEL). */
+export const CHECK_MODEL = QUICK_CLAUDE_MODEL;
 /** The check's time limit: one word takes seconds; a busy API is retried for a while. */
 export const CHECK_MS = 3 * 60_000;
 

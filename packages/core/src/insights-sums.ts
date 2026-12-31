@@ -1,11 +1,12 @@
 import { lastSign, limitHoursByHour, type InsightsRow, type RowCost, type RowRun } from "./insights-rows";
-import type { InsightsDays } from "./insights-days";
+import type { HomeLine, InsightsDays } from "./insights-days";
 import { NOBODY_WORDS, isOwner, senderOfRuns, teamIndex, whoseTicket, type Owner, type TeamLink } from "./whose";
 import type {
   BallKind,
   BallStretch,
   BallTicket,
   BallTotals,
+  FlowBoard,
   FlowStage,
   FlowStep,
   InsightsCost,
@@ -29,15 +30,21 @@ import type {
  * A ticket is in the answer when it matches every filter: the person shown's own (`mine`: whose
  * it is by the one rule, whose.ts: the person linked to its Linear assignee, else who sent it,
  * else the person linked to its Linear creator, else nobody), its first coding run's repository and model. Its runs are added up whole with it.
- * Three fields are never cut by the filters, as the page builds its controls from them: `senders`
- * (everyone whose tickets are kept, whatever the period), and `repos` and `modelNames` (those with
- * a run in the period, whatever the filters).
+ * Under `mine` the answer is made from the person's own tickets alone, and from their own acts
+ * (the plans they approved, the merges they made). Three fields are never cut by the repository
+ * and model filters, as the page builds its controls from them: `senders` (whose tickets are
+ * kept, whatever the period), and `repos` and `modelNames` (those with a run in the period);
+ * under `mine` they too are the person's own. What the daily lines hold stays whole only where
+ * it is the team's on every screen: Home's numbers, in the flow's Open and Ready, each from the
+ * newest line that counted it, with that line's day and whether the page around it is cut (null
+ * where no line counted it: never a 0 as if counted); the most runs at once is everyone's work,
+ * and shows on Everyone only.
  *
  * The bars are the tickets sent in the period, each from its Send to its merge (or now). Every
  * hour of a bar has an owner: a run's own stretches, and between runs whatever the last run left
- * it at: a question or a plan waiting on a person, a pull request waiting for its merge, a run
- * that stopped, failed or was lost waiting to be sent again, the usage limit, or nobody
- * ("waiting"). A ticket with a run from before steps were recorded is a plain bar, working and
+ * it at: a question or a plan waiting on a person, a pull request waiting for its merge (also
+ * after a run that changed nothing while the ticket's pull request was open), a run that
+ * stopped, failed or was lost waiting to be sent again, the usage limit, or nobody ("waiting"). A ticket with a run from before steps were recorded is a plain bar, working and
  * waiting only. The totals over the bars, and the limit card's hours and busiest hour, are
  * added up from the bars themselves, so they agree whatever the filters.
  *
@@ -77,6 +84,11 @@ export interface InsightsInput {
   team?: readonly TeamLink[];
   /** The person shown's GitHub id, when known: told apart by it before the login. */
   personId?: number;
+  /**
+   * The person shown is the team's only one (insights-page.ts): their own page is cut from
+   * nobody else's, so the team's numbers on it are not said to be someone else's.
+   */
+  alone?: boolean;
 }
 
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -119,8 +131,11 @@ interface Ticket {
   model: string;
   effort: string;
   steps: boolean;
-  /** Merged when every pull request its runs opened is: at the latest, by its person. */
-  merged: { at: number; by: string | null } | null;
+  /**
+   * Merged when every pull request its runs opened is: at the latest, by its person. `auto`:
+   * Autopilot merged the last of them by itself (Settings, Runs), and `by` is null: nobody's merge.
+   */
+  merged: { at: number; by: string | null; auto?: true } | null;
   /** Over without a merge, as of then. Null: not, or a run started after it. */
   droppedAt: number | null;
   /** Whether it has a code review, and the first one's verdict, and the time it counts at. */
@@ -158,24 +173,47 @@ function ticketOf(row: InsightsRow, team: ReturnType<typeof teamIndex> | null): 
     model: coding?.model ?? first.model ?? "",
     effort: coding?.effort ?? first.effort ?? "",
     steps: runs.every((run) => run.steps),
-    merged: merge ? { at: merge.at, by: merge.by } : null,
+    // A merge Autopilot made by itself is nobody's: counted apart (autoMerged), never a person's.
+    merged: merge ? (merge.how === "auto" ? { at: merge.at, by: null, auto: true as const } : { at: merge.at, by: merge.by }) : null,
     droppedAt,
     firstReview,
   };
 }
 
+/**
+ * Whether a pull request the ticket's runs opened (not one added to another run's) was open and
+ * not merged as a run ended: the ticket waits at it, whatever that run did.
+ */
+function pullWaiting(run: RowRun, row: InsightsRow): boolean {
+  const end = run.endedAt ?? run.lostAt;
+  if (end === null) return false;
+  return row.runs.some((other) => {
+    if (other === run || other.pr === null || other.pr.added) return false;
+    const opened = other.pr.openedAt ?? other.endedAt;
+    const url = other.pr.url.toLowerCase();
+    return opened !== null && opened <= end && !row.merges.some((one) => one.url.toLowerCase() === url && one.at <= end);
+  });
+}
+
 /** What a run left the ticket at, for the time after it until the next run. */
-function afterRun(run: RowRun, t: Pick<Ticket, "owner" | "merged">): { kind: BallKind; turn?: PersonTurn; who?: string | null } {
+function afterRun(run: RowRun, t: Pick<Ticket, "owner" | "merged" | "row">): { kind: BallKind; turn?: PersonTurn; who?: string | null } {
   // Whose turn it is when nobody else is named: the ticket's person (whose.ts).
   const sender = t.owner?.login ?? null;
+  // The merge's turn: whoever merged it, once merged; the ticket's person's while it is not. One
+  // Autopilot merged by itself was nobody's turn: it waited on Autopilot.
+  const merge: { kind: BallKind; turn?: PersonTurn; who?: string | null } = t.merged?.auto
+    ? { kind: "waiting" }
+    : { kind: "person" as const, turn: "merge" as const, who: t.merged ? t.merged.by : sender };
   // A question or plan still open at its end goes on as the person's turn: the ticket's person's
   // until someone answers. One answered leaves nobody's turn until the next run starts.
   const asked = [...run.stretches].reverse().find((one) => one.k === "person");
   if (asked && asked.to === null) return { kind: "person", turn: asked.turn === "plan" ? "plan" : "question", who: asked.who ?? sender };
   switch (run.reason) {
     case "pr_opened":
-      // The merge's turn: whoever merged it, once merged; the ticket's person's while it is not.
-      return { kind: "person", turn: "merge", who: t.merged ? t.merged.by : sender };
+      return merge;
+    case "no_changes":
+      // Nothing needed changing on a ticket whose pull request waits: the ticket waits at it.
+      return pullWaiting(run, t.row) ? merge : { kind: "person", turn: "again", who: sender };
     case "planned":
     case "question":
       if (asked) return { kind: "waiting" };
@@ -187,7 +225,6 @@ function afterRun(run: RowRun, t: Pick<Ticket, "owner" | "merged">): { kind: Bal
     case "error":
     case "time_limit":
     case "conflict":
-    case "no_changes":
       return { kind: "person", turn: "again", who: sender };
     default:
       // Lost with no end recorded, or ended with a note that says no reason: sent again by a person.
@@ -246,7 +283,7 @@ export function barOf(t: Ticket, nowMs: number): BallTicket {
     repo: t.repo,
     sender: t.owner?.login ?? null,
     sentAt: new Date(t.sentAt).toISOString(),
-    merged: t.merged ? { at: new Date(t.merged.at).toISOString(), by: t.merged.by } : null,
+    merged: t.merged ? { at: new Date(t.merged.at).toISOString(), by: t.merged.by, ...(t.merged.auto ? { auto: true as const } : {}) } : null,
     dropped: t.droppedAt === null ? null : { at: new Date(t.droppedAt).toISOString() },
     model: t.model,
     steps: t.steps,
@@ -364,15 +401,17 @@ export function insightsOf(input: InsightsInput): InsightsData {
   const all = input.rows.map((row) => ticketOf(row, known)).filter((one): one is Ticket => one !== null);
   const shownPerson = { id: input.personId ?? team.byLogin.get(lower(login))?.id ?? null, login };
   const theirOwn = (t: Ticket, person: { id?: number | null; login: string } = shownPerson) => isOwner(t.owner, person);
-  const matches = (t: Ticket) => (!mine || theirOwn(t)) && (!query.repo || lower(t.repo) === lower(query.repo)) && (!query.model || t.model === query.model);
-  const tickets = all.filter(matches);
+  const filtered = (t: Ticket) => (!query.repo || lower(t.repo) === lower(query.repo)) && (!query.model || t.model === query.model);
+  // What the page may speak of: under `mine`, the person's own tickets and nothing of anyone else's.
+  const visible = mine ? all.filter((t) => theirOwn(t)) : all;
+  const tickets = visible.filter(filtered);
   const runsOf = (list: readonly Ticket[]) => list.flatMap((t) => t.row.runs.map((run) => ({ t, run })));
   const runs = runsOf(tickets);
 
-  // Never cut by the filters: everyone whose tickets are kept.
-  const senders = new Set(all.map((t) => lower(t.owner?.login)).filter((s) => s !== "")).size;
+  // Never cut by the repository and model filters: whose tickets are kept, and the choices.
+  const senders = new Set(visible.map((t) => lower(t.owner?.login)).filter((s) => s !== "")).size;
   const runInPeriod = (run: RowRun) => inPeriod(run.startedAt) || inPeriod(run.endedAt);
-  const allRuns = runsOf(all).filter(({ run }) => runInPeriod(run));
+  const allRuns = runsOf(visible).filter(({ run }) => runInPeriod(run));
   const repos = [...new Set(allRuns.map(({ run }) => run.repo).filter((r): r is string => r !== null && r !== ""))].sort();
   const modelNames = [...new Set(allRuns.map(({ run }) => run.model).filter((m): m is string => m !== null && m !== ""))].sort();
 
@@ -413,7 +452,17 @@ export function insightsOf(input: InsightsInput): InsightsData {
     if (days >= STUCK_DAYS) stuck.push({ key: t.key, title: t.title, stage: at.stage, days: Math.floor(days), who: turn.who, why: turn.why });
   }
   stuck.sort((a, b) => b.days - a.days);
-  const line = [...(input.days?.days ?? [])].reverse().find((one) => one.home !== undefined)?.home;
+  // Home's numbers, as Home counted them: the team's whole board on every screen, a person's page
+  // too, as nothing kept could cut them. Each from the newest line that counted it, with its day,
+  // and said to be the team's where the page is cut.
+  const lines = [...(input.days?.days ?? [])].reverse();
+  // The page of the team's only person is cut from nobody's: only a filter cuts it.
+  const cut = (mine && input.alone !== true) || Boolean(query.repo) || Boolean(query.model);
+  const boardOf = (count: (home: HomeLine) => number | null): FlowBoard => {
+    const line = lines.find((one) => one.home !== undefined && count(one.home) !== null);
+    return line ? { count: count(line.home!), day: line.day, cut } : { count: null, day: null, cut };
+  };
+  const board: Partial<Record<FlowStage, FlowBoard>> = { open: boardOf((home) => home.openTickets), ready: boardOf((home) => home.ready) };
   const inStage = { sent: [] as number[], approved: [] as number[], pull: [] as number[] };
   for (const t of shipped) {
     const approval = t.row.runs.flatMap((run) => run.approvals).map((one) => one.at).sort((a, b) => a - b)[0];
@@ -424,19 +473,17 @@ export function insightsOf(input: InsightsInput): InsightsData {
     if (approval !== undefined && opened !== null) inStage.approved.push((opened - approval) / HOUR);
     if (opened !== null) inStage.pull.push((t.merged!.at - opened) / HOUR);
   }
-  const flow: FlowStep[] = (["open", "ready", "sent", "approved", "pull", "merged"] as const).map((stage) => ({
-    stage,
-    label: FLOW_LABELS[stage],
-    now:
-      stage === "open"
-        ? (line?.openTickets ?? 0)
-        : stage === "ready"
-          ? (line?.ready ?? 0)
-          : stage === "merged"
-            ? shipped.length
-            : (now.get(stage) ?? 0),
-    medianHours: stage === "sent" || stage === "approved" || stage === "pull" ? median(inStage[stage]) : null,
-  }));
+  const flow: FlowStep[] = (["open", "ready", "sent", "approved", "pull", "merged"] as const).map((stage) => {
+    const home = board[stage];
+    return {
+      stage,
+      label: FLOW_LABELS[stage],
+      // Not counted is 0 for a page from before, which reads `now` alone.
+      now: home ? (home.count ?? 0) : stage === "merged" ? shipped.length : (now.get(stage) ?? 0),
+      medianHours: stage === "sent" || stage === "approved" || stage === "pull" ? median(inStage[stage]) : null,
+      ...(home ? { board: home } : {}),
+    };
+  });
 
   // Quality.
   const weeks: QualityWeek[] = [];
@@ -444,9 +491,17 @@ export function insightsOf(input: InsightsInput): InsightsData {
     const d = startOfDay(ms);
     return d - ((new Date(d).getUTCDay() + 6) % 7) * DAY;
   };
+  // Weeks from Monday; the first starts with the period and the last ends today, so each says the
+  // days it really covers.
   for (let w = weekStart(from); w <= to; w += 7 * DAY) {
     const inWeek = reviewedTickets.filter((t) => t.firstReview!.at >= w && t.firstReview!.at < w + 7 * DAY);
-    weeks.push({ week: dayOf(w), reviewed: inWeek.length, firstTime: inWeek.filter((t) => t.firstReview!.approved).length });
+    weeks.push({
+      week: dayOf(w),
+      from: dayOf(Math.max(w, from)),
+      to: dayOf(Math.min(w + 6 * DAY, to)),
+      reviewed: inWeek.length,
+      firstTime: inWeek.filter((t) => t.firstReview!.approved).length,
+    });
   }
   const rounds: [number, number, number, number] = [0, 0, 0, 0];
   for (const t of reviewedTickets) rounds[Math.min(3, t.firstReview!.rounds)]! += 1;
@@ -521,19 +576,26 @@ export function insightsOf(input: InsightsInput): InsightsData {
   const byHour = new Array<number>(24).fill(0);
   for (const hours of limitHoursByHour(limitWaits, null).values()) hours.forEach((h, i) => (byHour[i]! += h));
   const peak = byHour.reduce((best, h, i) => (h > (byHour[best] ?? 0) ? i : best), 0);
-  const busiestDays = (input.days?.days ?? []).filter((one) => one.day >= dayOf(from) && one.day <= dayOf(to) && one.busiest !== undefined);
+  // The most runs at once counts every worker task, anyone's: not a person's page's to say.
+  const busiestDays = mine ? [] : (input.days?.days ?? []).filter((one) => one.day >= dayOf(from) && one.day <= dayOf(to) && one.busiest !== undefined);
   const limit = {
     hours: totals.hours.limit,
     peakHourUtc: byHour[peak]! > 0 ? peak : null,
     busiest: busiestDays.length > 0 ? Math.max(...busiestDays.map((one) => one.busiest!)) : null,
   };
 
-  // The signed-in person's row, under the repository and model filters.
-  const theirs = all.filter((t) => (!query.repo || lower(t.repo) === lower(query.repo)) && (!query.model || t.model === query.model));
+  // The signed-in person's row, under the repository and model filters: the tickets that are theirs
+  // by the one rule, and their own acts on any ticket (the plans they approved, the merges they
+  // made), which are theirs to see whoever's ticket it was.
+  const theirs = all.filter(filtered);
   const me = lower(login);
   // Their own tickets sent to Autopilot in the period, by the one rule.
   const sent = theirs.filter((t) => theirOwn(t) && inPeriod(t.sentAt)).length;
-  const approved = theirs.flatMap((t) => t.row.runs.flatMap((run) => run.approvals)).filter((one) => lower(one.by) === me && inPeriod(one.at)).length;
+  // A plan Autopilot approved by itself is nobody's: it is counted apart, below.
+  const approved = theirs.flatMap((t) => t.row.runs.flatMap((run) => run.approvals)).filter((one) => one.auto !== true && lower(one.by) === me && inPeriod(one.at)).length;
+  const autoApproved = theirs.flatMap((t) => t.row.runs.flatMap((run) => run.approvals)).filter((one) => one.auto === true && inPeriod(one.at)).length;
+  // Tickets Autopilot merged by itself (Settings, Runs' "Merge automatically"): their own count, nobody's merge.
+  const autoMerged = theirs.filter((t) => t.merged?.auto === true && inPeriod(t.merged.at)).length;
   const merged = theirs.filter((t) => t.merged !== null && lower(t.merged.by) === me && inPeriod(t.merged.at)).length;
   // Your turns that ended: answered, approved, merged. One still waiting would drag it.
   const myWaits = bars.flatMap((bar) => {
@@ -553,8 +615,9 @@ export function insightsOf(input: InsightsInput): InsightsData {
     for (const { run } of ran) if (run.costDay !== null && run.costDay >= dayOf(from) && run.costDay <= dayOf(to)) spent = addRunCost(spent, run.cost);
     return { shipped: done.length, runs: ran.filter(({ run }) => runInPeriod(run)).length, medianHours: median(hoursToShip(done)), cost: spent };
   };
+  // Never on a person's page: it is everyone's.
   const people =
-    input.people === undefined
+    input.people === undefined || mine
       ? undefined
       : [
           ...input.people
@@ -600,6 +663,8 @@ export function insightsOf(input: InsightsInput): InsightsData {
     limit,
     you,
     mergedByOther: { other: both.filter((t) => lower(t.owner!.login) !== lower(t.merged!.by)).length, of: both.length },
+    autoApproved,
+    autoMerged,
     ...(people ? { people } : {}),
   };
 }

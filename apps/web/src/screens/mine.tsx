@@ -1,7 +1,10 @@
-import { EVERYONE_VIEW, PEOPLE_PATH, VIEW_PARAM, notYoursWords, personInView, type PeopleList, type PickPerson } from "@autopilot/core/screens";
+import { EVERYONE_VIEW, NOT_YOURS_FORMS, NOT_YOUR_DRAFT_WORDS, NOT_YOUR_RUN_WORDS, PEOPLE_PATH, VIEW_PARAM, notYoursWords, personInView, type PeopleList, type PickPerson } from "@autopilot/core/screens";
 
-/** How every refusal of another person's ticket begins and ends (core's notYoursWords). */
-const [NOT_YOURS_START = "", NOT_YOURS_END = ""] = notYoursWords("\u0000").split("\u0000");
+/** How each form of the refusal of another person's ticket begins and ends (core's notYoursWords). */
+const NOT_YOURS_ENDS = NOT_YOURS_FORMS.map((by) => {
+  const [start = "", end = ""] = notYoursWords("\u0000", by).split("\u0000");
+  return { start, end };
+});
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { apiGet } from "../api/client";
 import { useSignedIn } from "../api/signed-in";
@@ -208,12 +211,16 @@ export function NoLinkLine({ word }: { word: ViewWord | undefined }) {
   );
 }
 
-/** Whether a page's failure is another person's ticket: the page then says whose, and nothing else. */
+/**
+ * Whether a page's failure is another person's ticket, or their own run of no ticket, or their
+ * draft: the page then says so, and nothing else.
+ */
 export function isNotYours(error: string | null): error is string {
-  return error !== null && error.startsWith(NOT_YOURS_START) && error.endsWith(NOT_YOURS_END) && error.length > NOT_YOURS_START.length + NOT_YOURS_END.length;
+  if (error === NOT_YOUR_RUN_WORDS || error === NOT_YOUR_DRAFT_WORDS) return true;
+  return error !== null && NOT_YOURS_ENDS.some(({ start, end }) => error.startsWith(start) && error.endsWith(end) && error.length > start.length + end.length);
 }
 
-/** The plain page a member sees in place of another person's ticket. */
+/** The plain page a member sees in place of another person's ticket, run or draft. */
 export function NotYours({ line }: { line: string }) {
   return (
     <EmptyState

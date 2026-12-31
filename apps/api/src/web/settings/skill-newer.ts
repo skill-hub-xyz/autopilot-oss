@@ -9,12 +9,12 @@ import {
   READING_WAIT_MS,
   checkOf,
   compareCopies,
-  copyKey,
   freshCheck,
   headerOfCopy,
   isRecord,
   licenceOf,
   liveImport,
+  fitImported,
   makeSkillCopy,
   newerOf,
   readImportedDoc,
@@ -30,14 +30,14 @@ import { SkillRateRefused, SkillReadRefused, SkillSourceReader, type ReadSkillFo
 import { safeReason } from "../../errors";
 import { json, type HttpResponse } from "../../http";
 import type { Deps } from "../../ports";
-import { copyHashOf, readKeptCopy, readKeptImported } from "../../skill-imports";
-import { changeNewer, changeView, newerObjects, readKeptNewer, startChange, withCheck } from "../../skill-newer";
+import { copyHashOf, keepCopy, readKeptCopy, readKeptImported } from "../../skill-imports";
+import { changeNewer, changeView, newerObjects, readKeptNewer, sameCheck, startChange, withCheck } from "../../skill-newer";
 import { keptReading, readMarker, readingView, startReading } from "../../skill-readings";
 import { skillsObjects } from "../../skill-settings";
 import { moveStamp } from "../../stamp";
 import { AGAIN, DraftBusy, untilWritten } from "../tickets/record";
 import type { WebCall } from "../route";
-import { lookToken } from "./skill-import";
+import { lookToken, readsBack } from "./skill-import";
 import { upstreamAws } from "./tools";
 
 /**
@@ -160,7 +160,9 @@ export async function readNewer({ params, deps, who }: WebCall): Promise<HttpRes
     const found = await current(deps, params.name ?? "");
     if ("statusCode" in found) return found;
     const { record } = found;
-    let check = found.check ?? freshCheck(record);
+    // What this read works from: its result is written only over this very check (sameCheck).
+    const from = found.check;
+    let check = from ?? freshCheck(record);
     if (newerOf(record, check) === null) return refuse(NEWER_SAID.none, 409);
     const reader = new SkillSourceReader(await lookToken(deps), deps.fetchGitHub, deps.now);
     const at = new Date(deps.now()).toISOString();
@@ -168,7 +170,7 @@ export async function readNewer({ params, deps, who }: WebCall): Promise<HttpRes
     if (newest.kind === "rate") return refuse(IMPORT_SAID.rateLimit(newest.minutes), 409);
     if (newest.kind === "gone" || newest.kind === "none") {
       check = { ...check, gone: at, etag: null };
-      await changeNewer(deps, objects, (doc) => withCheck(doc, { ...check, fetched: checkOf(doc, record)?.fetched ?? null }));
+      if (!(await changeNewer(deps, objects, (doc) => (sameCheck(checkOf(doc, record), from) ? withCheck(doc, check) : null)))) return refuse(IMPORT_SAID.busy, 409);
       await moveStamp(deps);
       return refuse(goneWords(at), 409);
     }
@@ -205,8 +207,8 @@ export async function readNewer({ params, deps, who }: WebCall): Promise<HttpRes
       else {
         const hash = copyHashOf(checked.files);
         if (hash === record.copy) quiet = true;
+        else if (!(await keepCopy(objects, hash, copy))) fetched = { ...fetched, refused: IMPORT_SAID.tooLargeToKeep };
         else {
-          await objects.putJsonIf(copyKey(hash), copy, { ifNoneMatch: "*" });
           const folder = record.source.path === "" ? record.source.repo : record.source.path.split("/").pop()!;
           const header = headerOfCopy(checked.files, folder);
           const counts = {
@@ -222,7 +224,9 @@ export async function readNewer({ params, deps, who }: WebCall): Promise<HttpRes
       }
     }
     const next: NewerCheck = quiet ? { ...withQuiet(check, commit), fetched: null } : { ...check, fetched };
-    const written = await changeNewer(deps, objects, (doc) => withCheck(doc, next));
+    // Another read, or the tick, learned more meanwhile (a later commit, a read, a quiet one): this
+    // one's result is not written over it, and the page is asked to read again.
+    const written = await changeNewer(deps, objects, (doc) => (sameCheck(checkOf(doc, record), from) ? withCheck(doc, next) : null));
     if (!written) return refuse(IMPORT_SAID.busy, 409);
     deps.recent.note(where, `${who.login} read a newer version at ${commit.slice(0, 7)}${quiet ? ": it changes nothing" : fetched.refused !== null ? ": it cannot be moved to" : ""}`);
     if (!quiet && fetched.refused === null && fetched.copy !== null) {
@@ -279,8 +283,12 @@ export async function moveNewer({ params, body, deps, who }: WebCall): Promise<H
       if (kept.unreadable) return refuse(IMPORT_SAID.unreadable, 409);
       const record = liveImport(kept.doc, name);
       if (!record) return refuse(IMPORT_SAID.notImported, 404);
-      const fetched = checkOf((await readKeptNewer(newer)).doc, record)?.fetched ?? null;
+      const check = checkOf((await readKeptNewer(newer)).doc, record);
+      const fetched = check?.fetched ?? null;
       if (fetched === null || fetched.copy !== copy || fetched.commit === record.commit) return refuse(NEWER_SAID.changed, 409);
+      // Still the newest known: a check that learned of a later commit since the page was read
+      // never lets an older one be moved to.
+      if (newerOf(record, check)?.commit !== fetched.commit) return refuse(NEWER_SAID.changed, 409);
       if (fetched.refused !== null) return refuse(fetched.refused, 409);
       // The copy's own name, read again: what it moves to is what was read.
       const folder = record.source.path === "" ? record.source.repo : record.source.path.split("/").pop()!;
@@ -302,8 +310,8 @@ export async function moveNewer({ params, body, deps, who }: WebCall): Promise<H
         },
         moved: { by: who.login, at, from: record.commit },
       };
-      const next: ImportedDoc = { v: 1, skills: kept.doc.skills.map((skill) => (skill === record ? moved : skill)) };
-      if (readImportedDoc(next) === null) return wouldNotRead(deps, where);
+      const next: ImportedDoc = { v: 1, skills: fitImported(kept.doc.skills.map((skill) => (skill === record ? moved : skill))) };
+      if (!readsBack(next)) return wouldNotRead(deps, where);
       const written = await objects.putJsonIf(IMPORTED_KEY, next, kept.etag === null ? { ifNoneMatch: "*" } : { ifMatch: kept.etag });
       from = record.commit;
       return written === null ? AGAIN : json(200, { ok: true });

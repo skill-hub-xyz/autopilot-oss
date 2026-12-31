@@ -283,6 +283,13 @@ export type SelfHostRunner = LauncherPort &
     search: WorkerLogsPort["search"];
     /** Tidies the workers that ended: what it did, in a few words, or "". */
     sweep(): Promise<string>;
+    /**
+     * Whether the install is being stopped (`docker compose down`, `stop`, or an upgrade's
+     * recreation): the API then holds the jobs it is handed for its next start. Left out: never.
+     */
+    installStopping?(): Promise<boolean>;
+    /** Says the API has started again: the install is no longer stopping. */
+    installStarted?(): Promise<void>;
   };
 
 /** What a runtime without AWS is made of, ready for the function's ports (index.ts). */
@@ -304,10 +311,11 @@ export type SelfHostParts = DockerParts;
 const dockerInstall = (settings: DockerSettings): string => settings.network ?? "autopilot";
 
 /**
- * `docker compose down` and `docker compose stop`, before the API stops (docker-compose.yml,
- * pre_stop: `node /app/server.js stop-workers`): stops this install's workers as Stop stops a run,
- * and tidies them away, their logs kept, so that Compose can remove the install's network and,
- * with -v, the saves (DockerRunner.stopAll). It reads where the data and the socket are, and
+ * `docker compose down` and `docker compose stop`, and an upgrade's recreation of the API, before
+ * the API stops (docker-compose.yml, pre_stop: `node /app/server.js stop-workers`): stops this
+ * install's workers as the install's stop, not a person's, and tidies them away, their logs kept,
+ * so that Compose can remove the install's network and, with -v, the saves (DockerRunner.stopAll).
+ * Each run goes on by itself once the API is back. It reads where the data and the socket are, and
  * nothing else: no key, no secret. How many were running.
  */
 export function stopDockerWorkers(env: NodeJS.ProcessEnv, say: (line: string) => void, engine?: EngineLike): Promise<number> {

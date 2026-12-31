@@ -206,8 +206,11 @@ export class SkillSourceReader {
         ? { owner: source.owner, repo: source.repo, kind: "root", parts: [] }
         : { owner: source.owner, repo: source.repo, kind: "tree", parts: [...source.ref.split("/"), ...folder] };
     const pinned = await this.pin(address);
-    // The address must still name the same branch and folder: a ref that now reads another way is not this skill's.
-    if (pinned.ref !== source.ref || (source.ref !== null && pinned.path.join("/") !== source.path)) throw new SkillReadRefused(IMPORT_SAID.pickGone);
+    // The address must still name the same branch and folder: a ref that now reads another way is
+    // not this skill's, nor is a tag or a commit that took a deleted branch's name.
+    if (pinned.ref !== source.ref || (source.ref !== null && (pinned.path.join("/") !== source.path || pinned.refKind !== "heads"))) {
+      throw new SkillReadRefused(IMPORT_SAID.pickGone);
+    }
     if (commit !== pinned.commit && !(await this.inHistory(pinned.base, commit, pinned.commit))) throw new SkillReadRefused(IMPORT_SAID.pickGone);
     const found = await this.folderAt(pinned, commit, folder, false);
     if (found.kind === "listing") throw new SkillReadRefused(NO_SKILL_MD);
@@ -235,8 +238,9 @@ export class SkillSourceReader {
     const tag = etag !== null && /^(W\/)?"[\x21\x23-\x7e]{1,190}"$/.test(etag) ? etag : null;
     let answer: Answer;
     try {
-      answer = await this.ask(path, this.token, tag);
-      if (this.token !== null && (answer.status === 401 || answer.status === 403 || answer.status === 404)) {
+      const token = this.token;
+      answer = await this.ask(path, token, tag);
+      if (token !== null && (answer.status === 401 || answer.status === 403 || answer.status === 404)) {
         // The ETag was the token's answer: without it, ask afresh.
         const again = await this.ask(path, null, null);
         if (again.status >= 200 && again.status < 300) {
@@ -258,8 +262,14 @@ export class SkillSourceReader {
     const committer = asRecord(asRecord(first.commit).committer);
     const at = typeof committer.date === "string" && !Number.isNaN(Date.parse(committer.date)) ? new Date(Date.parse(committer.date)).toISOString() : null;
     if (typeof first.sha !== "string" || !HEX40.test(first.sha) || at === null) throw new SkillReadRefused(IMPORT_SAID.github);
+    // A branch means that branch: GitHub's list answers a tag that took a deleted branch's name
+    // as if it were the branch, so a new commit is taken only while the branch is there.
     // Public still: a repository that went private is gone, whatever the token may read.
     try {
+      if (source.ref !== null) {
+        const heads = await this.get(`${base}/git/matching-refs/heads/${source.ref.split("/").map(seg).join("/")}?per_page=${REFS_PAGE}`);
+        if (!Array.isArray(heads) || !heads.some((entry) => asRecord(entry).ref === `refs/heads/${source.ref}`)) return { kind: "gone" };
+      }
       const record = await this.get(base);
       const fields = asRecord(record);
       if (record === null || fields.private !== false || (fields.visibility !== undefined && fields.visibility !== "public")) return { kind: "gone" };
@@ -351,11 +361,16 @@ export class SkillSourceReader {
         top: null,
       }));
       // Each top block costs a read. Without the App's sign-in none is read: sixty would use up
-      // the hour GitHub allows, and the person could then read nothing.
+      // the hour GitHub allows, and the person could then read nothing. So each is read with the
+      // sign-in only, never asked again without it: the first refused stops the reading, and the
+      // rest are listed without their top block.
       const toRead = folders.filter((folder) => folder.skillMd !== null);
-      for (let at = 0; at < toRead.length && this.token !== null; at += AT_ONCE) {
-        const read = await Promise.all(toRead.slice(at, at + AT_ONCE).map((folder) => this.blob(base, { ...folder.skillMd!, path: `${folder.path}/SKILL.md` })));
+      const token = this.token;
+      let refused = token === null;
+      for (let at = 0; at < toRead.length && !refused; at += AT_ONCE) {
+        const read = await Promise.all(toRead.slice(at, at + AT_ONCE).map((folder) => this.signedBlob(base, { ...folder.skillMd!, path: `${folder.path}/SKILL.md` }, token!)));
         read.forEach((data, i) => (toRead[at + i]!.top = data));
+        refused = read.includes(null);
       }
       return {
         kind: "listing",
@@ -384,7 +399,18 @@ export class SkillSourceReader {
 
   /** One file, by its blob's id: its bytes, checked to be that blob and as many as the tree said. */
   private async blob(base: string, file: { path: string; sha: string; size: number }): Promise<Uint8Array> {
-    const blob = asRecord(await this.must(`${base}/git/blobs/${file.sha}`));
+    return this.blobOf(await this.must(`${base}/git/blobs/${file.sha}`), file);
+  }
+
+  /** As blob, with the sign-in given and only with it: null when GitHub refuses it. */
+  private async signedBlob(base: string, file: { path: string; sha: string; size: number }, token: string): Promise<Uint8Array | null> {
+    const answer = await this.ask(`${base}/git/blobs/${file.sha}`, token);
+    if (answer.status === 401 || answer.status === 403 || answer.status === 404) return null;
+    return this.blobOf(this.settle(answer), file);
+  }
+
+  private blobOf(body: unknown, file: { path: string; sha: string; size: number }): Uint8Array {
+    const blob = asRecord(body);
     if (blob.encoding !== "base64" || typeof blob.content !== "string") throw new SkillReadRefused(IMPORT_SAID.github);
     const data = new Uint8Array(Buffer.from(blob.content.replace(/\s+/g, ""), "base64"));
     if (data.length !== file.size || gitBlobId(data) !== file.sha) {
@@ -394,7 +420,9 @@ export class SkillSourceReader {
   }
 
   /** The repository's record (public first), and the commit and folder the address names. */
-  private async pin(address: SkillAddress): Promise<{ base: string; owner: string; repo: string; repoLicence: string | null; commit: string; path: string[]; ref: string | null }> {
+  private async pin(
+    address: SkillAddress,
+  ): Promise<{ base: string; owner: string; repo: string; repoLicence: string | null; commit: string; path: string[]; ref: string | null; refKind: RefKind | null }> {
     const repoRecord = await this.get(`/repos/${seg(address.owner)}/${seg(address.repo)}`);
     if (repoRecord === null) throw new SkillReadRefused(IMPORT_SAID.noRepo);
     const record = asRecord(repoRecord);
@@ -422,7 +450,7 @@ export class SkillSourceReader {
       const found = await this.refsFor(base, parts);
       const exact = found.find((one) => one.name === branch && one.kind === "heads");
       if (!exact) throw new SkillReadRefused(IMPORT_SAID.github);
-      return { base, owner, repo, repoLicence, commit: await this.commitOf(base, exact.sha, exact.type), path: [], ref: null };
+      return { base, owner, repo, repoLicence, commit: await this.commitOf(base, exact.sha, exact.type), path: [], ref: null, refKind: null };
     }
     const resolved = await this.resolveRef(base, address.parts, `${owner}/${repo}`);
     // A commit named by its id may be a fork's: GitHub serves it under the parent's name. It is
@@ -436,6 +464,7 @@ export class SkillSourceReader {
       commit: resolved.commit,
       path: address.parts.slice(resolved.refParts),
       ref: address.parts.slice(0, resolved.refParts).join("/"),
+      refKind: resolved.kind,
     };
   }
 
@@ -444,9 +473,9 @@ export class SkillSourceReader {
    * with its first part are listed, and the one whose whole name the address starts with is it.
    * Two that both fit are refused, as is none; a commit's id, whole or short, is taken as one.
    */
-  private async resolveRef(base: string, parts: readonly string[], repo: string): Promise<{ commit: string; refParts: number; byId: boolean }> {
+  private async resolveRef(base: string, parts: readonly string[], repo: string): Promise<{ commit: string; refParts: number; byId: boolean; kind: RefKind }> {
     const first = parts[0]!;
-    if (HEX40.test(first)) return { commit: first, refParts: 1, byId: true };
+    if (HEX40.test(first)) return { commit: first, refParts: 1, byId: true, kind: "commit" };
     const found = await this.refsFor(base, [first]);
     const fits = found.filter((one) => {
       const named = one.name.split("/");
@@ -461,12 +490,12 @@ export class SkillSourceReader {
     if (fits.length > 0) {
       // A branch and a tag of one name: GitHub's own pages take the branch.
       const one = fits.find((fit) => fit.kind === "heads") ?? fits[0]!;
-      return { commit: await this.commitOf(base, one.sha, one.type), refParts: one.name.split("/").length, byId: false };
+      return { commit: await this.commitOf(base, one.sha, one.type), refParts: one.name.split("/").length, byId: false, kind: one.kind };
     }
     if (/^[0-9a-f]{7,39}$/.test(first)) {
       const short = await this.get(`${base}/commits/${first}`);
       const sha = short === null ? undefined : asRecord(short).sha;
-      if (typeof sha === "string" && HEX40.test(sha)) return { commit: sha, refParts: 1, byId: true };
+      if (typeof sha === "string" && HEX40.test(sha)) return { commit: sha, refParts: 1, byId: true, kind: "commit" };
     }
     throw new SkillReadRefused(`There is no branch, tag or commit named ${shownPath(first)} in ${repo}.`);
   }
@@ -544,8 +573,11 @@ export class SkillSourceReader {
 
   /** As get, with whether GitHub said there is a next page. */
   private async getAnswer(path: string): Promise<{ body: unknown; more: boolean }> {
-    const first = await this.ask(path, this.token);
-    if (this.token !== null && (first.status === 401 || first.status === 403 || first.status === 404)) {
+    // The sign-in this request went with: another read at the same time may drop it meanwhile,
+    // and this one's refusal is still asked once without it.
+    const token = this.token;
+    const first = await this.ask(path, token);
+    if (token !== null && (first.status === 401 || first.status === 403 || first.status === 404)) {
       // Refused with the token: once without it. If that works, the rest goes without it.
       const again = await this.ask(path, null);
       if (again.status >= 200 && again.status < 300) {
@@ -619,6 +651,9 @@ export class SkillSourceReader {
     throw new SkillReadRefused("GitHub sent the read to another address, which Autopilot does not follow.");
   }
 }
+
+/** What an address's ref named: a branch, a tag, or a commit by its id. */
+type RefKind = "heads" | "tags" | "commit";
 
 /** An answer's text, read no further than `max` bytes: more is refused in words. */
 async function boundedText(response: Response, max: number): Promise<string> {

@@ -15,6 +15,11 @@ import {
   readingMarkerKey,
   repositories,
   SKILLS_SAID,
+  SKILLS_SETTINGS_KEY,
+  COPY_JSON_BYTES,
+  IMPORTED_BYTES,
+  readSkillsSettings,
+  readRunSkills,
   copyKey,
   defaultRepoSkillSettings,
   lookKey,
@@ -30,12 +35,13 @@ import {
   type SkillsSettingsData,
 } from "@autopilot/core";
 import { gitBlobId } from "@autopilot/connectors/skill-source";
+import { handle } from "../src/handler";
 import type { Deps, ObjectStorePort } from "../src/ports";
 import { STAMP_KEY } from "../src/stamp";
 import { addImported as addRoute, removeImported as removeRoute } from "../src/web/settings/skill-import";
 import type { WebCall } from "../src/web/route";
 import type { ConditionalObjects } from "../src/web/settings/lease";
-import { ISSUE_ID, NOW, REPO, RUN_KEY, checkedKey, http, httpEvent, noted, setup, type World } from "./world";
+import { BASE, ISSUE_ID, NOW, REPO, RUN_KEY, checkedKey, http, httpEvent, noted, setup, type World } from "./world";
 
 /**
  * Add a skill from outside, step 1, through the control function: Look reads a made-up GitHub
@@ -61,12 +67,20 @@ function bucket(deps: Deps) {
   const kept = new Map<string, { value: unknown; etag: string }>();
   let version = 0;
   const put = (key: string, value: unknown) => kept.set(checkedKey(key), { value: structuredClone(value), etag: `"v${++version}"` });
+  // As the bucket does: a read stops at 1 MB of JSON unless the reader says how much it takes.
+  const bounded = (key: string, value: unknown, maxBytes = 1_000_000) => {
+    if (Buffer.byteLength(JSON.stringify(value), "utf8") > maxBytes) throw new Error(`${key} is larger than Autopilot reads`);
+    return structuredClone(value);
+  };
   const objects: ObjectStorePort & ConditionalObjects = {
-    getJson: async (key) => structuredClone(kept.get(checkedKey(key))?.value) ?? null,
-    putJson: async (key, value) => void put(key, value),
-    getJsonTagged: async (key) => {
+    getJson: async (key) => {
       const got = kept.get(checkedKey(key));
-      return got ? { value: structuredClone(got.value), etag: got.etag } : null;
+      return got ? bounded(key, got.value) : null;
+    },
+    putJson: async (key, value) => void put(key, value),
+    getJsonTagged: async (key, options) => {
+      const got = kept.get(checkedKey(key));
+      return got ? { value: bounded(key, got.value, options?.maxBytes), etag: got.etag } : null;
     },
     putJsonIf: async (key, value, condition) => {
       const got = kept.get(checkedKey(key));
@@ -182,9 +196,20 @@ async function lookAndAdd(deps: Deps, folder = "safe-migrations") {
   return { read: read.body, added: await add(deps, { look: looked.body.look, copy: read.body.copy }) };
 }
 const settingsOf = (deps: Deps) => call<SkillsSettingsData>(deps, "GET", "/api/settings/skills");
+/** A save of the repository's form, as the page sends it: each switch on with the id of the row it shows. */
 async function switchOn(deps: Deps, repo: string, imported: string[], change: Partial<RepoSkillSettings> = {}) {
-  const row = (await settingsOf(deps)).body.repos.find((one) => one.repo === repo)!;
-  return call<SkillsSettingsData>(deps, "PUT", "/api/settings/skills", { repo, settings: { ...row.settings, ...change, imported }, revision: row.revision });
+  const data = (await settingsOf(deps)).body;
+  const row = data.repos.find((one) => one.repo === repo)!;
+  const importedIds = Object.fromEntries(imported.flatMap((name) => data.imported?.filter((one) => one.name === name).map((one) => [name, one.id!]) ?? []));
+  return call<SkillsSettingsData>(deps, "PUT", "/api/settings/skills", { repo, settings: { ...row.settings, ...change, imported, importedIds }, revision: row.revision });
+}
+
+/** A coding run's input, as its worker asks for it. */
+async function runInputOf(deps: Deps): Promise<RunInput> {
+  const claims: CodeClaims = { v: 1, runId: "bbbbbbbbbbbb", issueId: ISSUE_ID, issueKey: "ENG-42", repo: REPO, branch: "autopilot/eng-42-x", exp: NOW / 1000 + 3600 };
+  const answer = await http(httpEvent("POST", "/runs/input", "", { authorization: `Bearer ${signRunToken(claims, RUN_KEY)}` }), deps);
+  expect(answer.statusCode).toBe(200);
+  return JSON.parse(answer.body) as RunInput;
 }
 
 describe("Look and Read it", () => {
@@ -241,6 +266,25 @@ describe("Look and Read it", () => {
     world.notInstalledOn.push(...repositories().map((t) => t.name));
     expect((await look(deps, "safe-migrations")).status).toBe(200);
     expect(gh.asked.every((one) => one.auth === null)).toBe(true);
+  });
+
+  it("keeps a folder inside the limits as a copy its readers read back, however much its text grows as JSON", async () => {
+    // Four files of control characters, 960 KB in all: six bytes each as JSON text, 5.8 MB; in base64, 1.3 MB.
+    const noisy = "\u0001".repeat(240_000);
+    const { deps, s3 } = ready({
+      "noisy-skill": { "SKILL.md": { text: skillMd("noisy-skill") }, "a.txt": { text: noisy }, "b.txt": { text: noisy }, "c.txt": { text: noisy }, "d.txt": { text: noisy } },
+    });
+    const { read, added } = await lookAndAdd(deps, "noisy-skill");
+    expect(added.status).toBe(200);
+    expect(read.files.find((file) => file.path === "a.txt")?.text).toBe(noisy);
+    const size = Buffer.byteLength(JSON.stringify(s3.get(copyKey(read.copy))), "utf8");
+    expect(size).toBeGreaterThan(1_000_000);
+    expect(size).toBeLessThanOrEqual(COPY_JSON_BYTES);
+    // A run is handed it whole.
+    expect((await switchOn(deps, REPO, ["noisy-skill"])).status).toBe(200);
+    const token = signRunToken({ v: 1, runId: "bbbbbbbbbbbb", issueId: ISSUE_ID, issueKey: "ENG-42", repo: REPO, branch: "autopilot/eng-42-x", exp: NOW / 1000 + 3600 }, RUN_KEY);
+    const handed = await http(httpEvent("POST", "/runs/skill-copy", JSON.stringify({ copy: read.copy }), { authorization: `Bearer ${token}`, "content-type": "application/json" }), deps);
+    expect(handed.statusCode).toBe(200);
   });
 
   it("refuses a reading whose kept copy no longer matches its key", async () => {
@@ -330,6 +374,38 @@ describe("Add and Remove", () => {
     expect(names.at(-1)).toBe("safe-migrations");
   });
 
+  it("never writes the record larger than its readers read: the oldest removed ones go first", async () => {
+    // Every text at its longest, in letters of three bytes each.
+    const long = (n: number) => "漢".repeat(n);
+    const { deps, s3 } = ready({ "long-words": { "SKILL.md": { text: `---\nname: long-words\ndescription: ${long(300)}\nallowed-tools: ${long(300)}\n---\n` } } });
+    const { read } = await lookAndAdd(deps, "long-words");
+    const one = (s3.get(IMPORTED_KEY) as { skills: Record<string, unknown>[] }).skills[0]!;
+    // Removed records just under what the bucket reads, so one more add would pass it.
+    const gone: Record<string, unknown>[] = [];
+    const size = () => Buffer.byteLength(JSON.stringify({ v: 1, skills: gone }), "utf8");
+    const removed = (i: number, long: boolean) => ({
+      ...one,
+      name: `old${i}`,
+      ...(long ? {} : { description: "Short.", asksToUse: null }),
+      licence: { name: long ? "漢".repeat(80) : null, where: long ? "skill" : "none" },
+      source: { ...read.source, path: `skills/old${i}` },
+      removed: { by: "dev-lee", at: new Date(NOW - (1_000 - i) * 60_000).toISOString() },
+    });
+    while (size() + 3_000 < 1_000_000) gone.push(removed(gone.length, true));
+    while (size() + 800 < 1_000_000) gone.push(removed(gone.length, false));
+    expect(gone.length).toBeLessThan(MAX_IMPORTED_RECORDS);
+    s3.put(IMPORTED_KEY, { v: 1, skills: gone });
+    expect((await add(deps, { look: read.look!, copy: read.copy })).status).toBe(200);
+    const written = s3.get(IMPORTED_KEY) as { skills: { name: string }[] };
+    expect(Buffer.byteLength(JSON.stringify(written), "utf8")).toBeLessThanOrEqual(IMPORTED_BYTES);
+    expect(written.skills.map((skill) => skill.name)).not.toContain("old0");
+    expect(written.skills.at(-1)?.name).toBe("long-words");
+    // The library reads, and Remove fits it too.
+    expect((await settingsOf(deps)).status).toBe(200);
+    expect((await call(deps, "POST", "/api/settings/skills/imported/long-words/remove", {})).status).toBe(200);
+    expect(Buffer.byteLength(JSON.stringify(s3.get(IMPORTED_KEY)), "utf8")).toBeLessThanOrEqual(IMPORTED_BYTES);
+  });
+
   it("refuses the 51st", async () => {
     const { deps, s3 } = ready();
     const { read } = await lookAndAdd(deps);
@@ -360,8 +436,58 @@ describe("Add and Remove", () => {
     expect((await call(deps, "GET", "/api/settings/skills/imported/safe-migrations")).status).toBe(404);
     expect((await settingsOf(deps)).body.imported).toEqual([]);
     expect(await call(deps, "POST", "/api/settings/skills/imported/safe-migrations/remove", {})).toEqual({ status: 404, body: { error: IMPORT_SAID.notImported } });
-    // The settings may still name it; nothing offers or gives it.
-    expect((await settingsOf(deps)).body.repos.find((one) => one.repo === WEB)?.settings.imported).toEqual(["safe-migrations"]);
+    // The settings may still name it; nothing offers or gives it, and the form shows it off.
+    expect(readSkillsSettings(s3.get(SKILLS_SETTINGS_KEY))?.repos[WEB.toLowerCase()]?.imported).toEqual(["safe-migrations"]);
+    expect((await settingsOf(deps)).body.repos.find((one) => one.repo === WEB)?.settings.imported).toBeUndefined();
+  });
+
+  it("never switches on a later add of a removed skill's name where the removed one was on", async () => {
+    const { deps, s3 } = ready({ "safe-migrations": SAFE, "other-place": { "SKILL.md": { text: skillMd("safe-migrations") } } });
+    await lookAndAdd(deps);
+    expect((await switchOn(deps, REPO, ["safe-migrations"], { defaultImport: "safe-migrations" })).status).toBe(200);
+    const first = (await settingsOf(deps)).body;
+    const was = first.imported![0]!.id!;
+    const stale = first.repos.find((one) => one.repo === REPO)!;
+    await call(deps, "POST", "/api/settings/skills/imported/safe-migrations/remove", {});
+    // Another folder's skill of the same name, added after.
+    const { read } = await lookAndAdd(deps, "other-place");
+    const now = (await settingsOf(deps)).body;
+    expect(now.imported![0]!.id).not.toBe(was);
+    // Off where the removed one was on: not on the form, not where it is on, not offered, not given.
+    expect(now.repos.find((one) => one.repo === REPO)!.settings).not.toHaveProperty("imported");
+    expect(now.repos.find((one) => one.repo === REPO)!.settings).not.toHaveProperty("defaultImport");
+    expect(now.imported![0]!.on).toEqual([]);
+    expect((await call(deps, "GET", `/api/settings/skills/imported/safe-migrations`)).body.kept.on).toEqual([]);
+    const key = repositories().find((t) => repoFullName(t) === REPO)!.key;
+    expect((await call(deps, "GET", `/api/repos/${key}/skills`)).body).not.toHaveProperty("imported");
+    expect((await runInputOf(deps)).skills?.runImports).toBeUndefined();
+    // A page read before the removal, saved now, does not carry the switch over to the new one.
+    const saved = await call(deps, "PUT", "/api/settings/skills", { repo: REPO, settings: { ...stale.settings, invariants: "RULES.md" }, revision: stale.revision });
+    expect(saved).toEqual({ status: 400, body: { error: IMPORT_SAID.notLive } });
+    // Switched on by a person, for this add: it is on, and a run is given this copy.
+    expect((await switchOn(deps, REPO, ["safe-migrations"])).status).toBe(200);
+    expect((await runInputOf(deps)).skills?.runImports?.map((one) => one.copy)).toEqual([read.copy]);
+    expect(readSkillsSettings(s3.get(SKILLS_SETTINGS_KEY))?.repos[REPO.toLowerCase()]?.importedIds).toEqual({ "safe-migrations": now.imported![0]!.id });
+  });
+
+  it("reads a switch saved before ids as on for the import it was saved with, and never for a later add", async () => {
+    const { deps, s3 } = ready({ "safe-migrations": SAFE, "other-place": { "SKILL.md": { text: skillMd("safe-migrations") } } });
+    const { read } = await lookAndAdd(deps);
+    // As kept before this change: the name alone, saved after the add.
+    const old = { ...defaultRepoSkillSettings(), imported: ["safe-migrations"], defaultImport: "safe-migrations", by: "octo-cat", at: new Date(NOW + 60_000).toISOString() };
+    s3.put(SKILLS_SETTINGS_KEY, { v: 1, repos: { [REPO.toLowerCase()]: old } });
+    expect((await runInputOf(deps)).skills?.runImports?.map((one) => one.copy)).toEqual([read.copy]);
+    expect((await settingsOf(deps)).body.imported![0]!.on).toEqual([REPO]);
+    // Saving the form keeps it on, now by its id.
+    expect((await switchOn(deps, REPO, ["safe-migrations"], { invariants: "RULES.md" })).status).toBe(200);
+    expect(readSkillsSettings(s3.get(SKILLS_SETTINGS_KEY))?.repos[REPO.toLowerCase()]?.importedIds).toEqual({ "safe-migrations": (await settingsOf(deps)).body.imported![0]!.id });
+    // Kept from before, then the import removed and another of its name added later: off.
+    s3.put(SKILLS_SETTINGS_KEY, { v: 1, repos: { [REPO.toLowerCase()]: old } });
+    await call(deps, "POST", "/api/settings/skills/imported/safe-migrations/remove", {});
+    deps.now = () => NOW + 120_000;
+    await lookAndAdd(deps, "other-place");
+    expect((await runInputOf(deps)).skills?.runImports).toBeUndefined();
+    expect((await settingsOf(deps)).body.imported![0]!.on).toEqual([]);
   });
 });
 
@@ -383,6 +509,17 @@ describe("the switches", () => {
     world.files[repositories().find((t) => repoFullName(t) === BACKEND)!.name] = {
       ".claude/skills/migrations/SKILL.md": "---\nname: safe-migrations\ndescription: The backend's own.\n---\n",
     };
+    expect(await switchOn(deps, BACKEND, ["safe-migrations"])).toEqual({ status: 400, body: { error: IMPORT_SAID.ownName("safe-migrations") } });
+  });
+
+  it("refuses the name of the repository's own skill however many it has before it, as a run would find it", async () => {
+    const { deps, world } = ready();
+    await lookAndAdd(deps);
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 40; i++) files[`.claude/skills/a${String(i).padStart(2, "0")}/SKILL.md`] = `---\nname: a${i}\ndescription: Skill ${i}.\n---\n`;
+    // Last by its folder, and named otherwise in its file.
+    files[".claude/skills/zz-migrations/SKILL.md"] = "---\nname: safe-migrations\ndescription: The backend's own.\n---\n";
+    world.files[repositories().find((t) => repoFullName(t) === BACKEND)!.name] = files;
     expect(await switchOn(deps, BACKEND, ["safe-migrations"])).toEqual({ status: 400, body: { error: IMPORT_SAID.ownName("safe-migrations") } });
   });
 
@@ -438,6 +575,29 @@ describe("into a run", () => {
     const { deps } = ready();
     expect(defaultRepoSkillSettings()).not.toHaveProperty("imported");
     expect((await inputOf(deps)).skills).not.toHaveProperty("runImports");
+    expect((await inputOf(deps)).skills).not.toHaveProperty("importsMissing");
+  });
+
+  it("names a default import gone as the run starts, and every import on when the library cannot be read", async () => {
+    const { deps, s3 } = ready();
+    await lookAndAdd(deps);
+    expect((await switchOn(deps, REPO, ["safe-migrations"], { defaultImport: "safe-migrations" })).status).toBe(200);
+    // Live: given, and nothing said.
+    expect((await inputOf(deps)).skills).not.toHaveProperty("importsMissing");
+    // The record cannot be read: the import on is said, and none given.
+    const kept = s3.get(IMPORTED_KEY);
+    s3.put(IMPORTED_KEY, { v: 9 });
+    const unread = (await inputOf(deps)).skills!;
+    expect(unread.runImports).toBeUndefined();
+    expect(unread.importsMissing).toEqual([{ name: "safe-migrations", why: "unread" }]);
+    s3.put(IMPORTED_KEY, kept);
+    // Removed: the default import is said; the settings still name it.
+    await call(deps, "POST", "/api/settings/skills/imported/safe-migrations/remove", {});
+    const removed = (await inputOf(deps)).skills!;
+    expect(removed.defaultImport).toBe("safe-migrations");
+    expect(removed.importsMissing).toEqual([{ name: "safe-migrations", why: "removed" }]);
+    // Kept with the run as it is read back (a run that goes on from it reads the same).
+    expect(readRunSkills(JSON.parse(JSON.stringify(removed)))?.importsMissing).toEqual([{ name: "safe-migrations", why: "removed" }]);
   });
 });
 
@@ -513,6 +673,34 @@ describe("Codex's reading", () => {
     expect(await call(deps, "POST", `/api/settings/skills/copies/${copy}/read`, {})).toEqual({ status: 200, body: { ok: true } });
     expect(launches).toHaveLength(2);
     expect((await reading(deps, hash)).body.reading?.state).toBe("reading");
+  });
+
+  it("keeps nothing of a reading that Ask again replaced while its hand-in was being checked", async () => {
+    const { deps, s3, launches } = ready();
+    const { copy } = await copyOf(deps);
+    const marker = readReadingMarker(await deps.ui.objects!.getJson(readingMarkerKey(copy)))!;
+    const token = signTaskToken({ v: 1, runId: marker.runId, exp: NOW / 1000 + 3600, kind: "skill-reading", copy }, RUN_KEY);
+    // Its hand-in comes late: past the marker's fifteen minutes, so a person may ask again.
+    deps.now = () => NOW + 16 * 60_000;
+    const objects = deps.ui.objects as unknown as ConditionalObjects;
+    const read = objects.getJsonTagged.bind(objects);
+    let asked = false;
+    // Between the hand-in's first look at the marker and its keeping, a person presses Ask again.
+    objects.getJsonTagged = async (key, options) => {
+      if (key === copyKey(copy) && !asked) {
+        asked = true;
+        expect(await call(deps, "POST", `/api/settings/skills/copies/${copy}/read`, {})).toEqual({ status: 200, body: { ok: true } });
+      }
+      return read(key, options);
+    };
+    const handed = await http(httpEvent("POST", "/runs/result", JSON.stringify({ status: "read", answer: { does: ["Writes a migration."], reaches: [] }, model: null, effort: "high" }), { authorization: `Bearer ${token}` }), deps);
+    expect(asked).toBe(true);
+    expect(handed.statusCode).toBe(409);
+    expect(s3.get(readingKey(copy))).toBeUndefined();
+    // The task asked again is the one whose reading is kept.
+    expect(launches).toHaveLength(2);
+    const now = readReadingMarker(s3.get(readingMarkerKey(copy)))!;
+    expect(now.runId).not.toBe(marker.runId);
   });
 
   it("needs a kept reading to add, whatever the reading says", async () => {
@@ -618,14 +806,30 @@ describe("picking an imported skill (step 5)", () => {
     await lookAndAdd(deps);
     expect((await switchOn(deps, REPO, ["safe-migrations"])).status).toBe(200);
     world.issue = { ...world.issue!, labels: [{ id: "label-bug", name: "Bug" }], stateType: "backlog" };
-    const sent = await call(deps, "POST", "/api/send", { ticket: "ENG-42", model: "claude-opus-5-5", effort: "max", skill: "safe-migrations" });
+    const sent = await call(deps, "POST", "/api/send", { ticket: "ENG-42", model: "claude-opus-5-6", effort: "max", skill: "safe-migrations" });
     expect(sent.status).toBe(200);
-    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-opus-5-5 at max effort, with an imported skill");
+    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-opus-5-6 at max effort, with an imported skill");
     const claims: CodeClaims = { v: 1, runId: "bbbbbbbbbbbb", issueId: ISSUE_ID, issueKey: "ENG-42", repo: REPO, branch: "autopilot/eng-42-x", exp: NOW / 1000 + 3600 };
     const answer = await http(httpEvent("POST", "/runs/input", "", { authorization: `Bearer ${signRunToken(claims, RUN_KEY)}` }), deps);
     const input = JSON.parse(answer.body) as RunInput;
     expect(input.skills).toMatchObject({ picked: "safe-migrations", imported: ["safe-migrations"] });
     expect(input.skills?.runImports?.map((one) => one.name)).toEqual(["safe-migrations"]);
+  });
+
+  it("starts the run with an imported skill picked, and its start note on the ticket never names it", async () => {
+    const { deps, world, comments, launches } = ready();
+    await lookAndAdd(deps);
+    expect((await switchOn(deps, REPO, ["safe-migrations"])).status).toBe(200);
+    const labelled = world.issue!;
+    world.issue = { ...labelled, labels: [{ id: "label-bug", name: "Bug" }], stateType: "backlog" };
+    expect((await call(deps, "POST", "/api/send", { ticket: "ENG-42", model: "claude-opus-5-6", effort: "max", skill: "safe-migrations" })).status).toBe(200);
+    // Linear's webhook for the label Send put on: the run starts.
+    world.issue = labelled;
+    await handle({ kind: "start", candidate: { issueId: ISSUE_ID, action: "update", previousLabelIds: ["label-bug"] }, deliveryId: "delivery-1", baseUrl: BASE, receivedAt: NOW }, deps);
+    expect(launches.filter((one) => one.environment.AUTOPILOT_CLAUDE_SKILL === "safe-migrations")).toHaveLength(1);
+    const note = comments.find((body) => body.includes("started on this ticket"));
+    expect(note).toContain("- Skill: an imported skill, as picked when it was sent");
+    expect(comments.join("\n")).not.toContain("safe-migrations");
   });
 });
 
@@ -660,10 +864,19 @@ describe("a folder of several skills, and skills.sh addresses", () => {
     expect(listing.skills.find((one) => one.name === "safe-migrations")!.inLibrary).toEqual({ name: "safe-migrations", commit: COMMIT });
   });
 
-  it("says, in amber, a name a repository Autopilot works on already has", async () => {
-    const { deps, world } = several();
-    world.files[repositories().find((t) => repoFullName(t) === WEB)!.name] = { ".claude/skills/flaky/SKILL.md": "---\nname: flaky-tests\ndescription: The web's own.\n---\n" };
+  it("says, in amber, a name a repository Autopilot works on already has, from what is kept, and reads no repository for it", async () => {
+    const { deps, world, asked } = several();
+    const web = repositories().find((t) => repoFullName(t) === WEB)!;
+    world.files[web.name] = { ".claude/skills/flaky/SKILL.md": "---\nname: flaky-tests\ndescription: The web's own.\n---\n" };
+    // Nothing kept yet: no warning, and no repository's skills read for the listing.
+    const cold = (await lookAt(deps, "github.com/example-org/agent-skills")).body.listing!;
+    expect(cold.skills.find((one) => one.name === "flaky-tests")!.warnings).toEqual([]);
+    expect(asked.filter((one) => one.startsWith("github tree"))).toEqual([]);
+    // Once the Send sheet has read the web's skills, the listing says so.
+    expect((await call(deps, "GET", `/api/repos/${web.key}/skills`)).status).toBe(200);
+    const before = asked.length;
     const listing = (await lookAt(deps, "github.com/example-org/agent-skills")).body.listing!;
+    expect(asked.slice(before).filter((one) => one.startsWith("github"))).toEqual([]);
     expect(listing.skills.find((one) => one.name === "flaky-tests")!.warnings).toEqual([LISTING_SAID.repoHas([WEB], "flaky-tests")]);
     expect(LISTING_SAID.repoHas([WEB], "flaky-tests")).toBe(`${WEB} has a skill named flaky-tests, so this one could not be switched on there.`);
     expect(listing.skills.find((one) => one.name === "api-docs")!.warnings).toEqual([]);

@@ -8,6 +8,7 @@ import { duration } from "../events/claude-stream";
 import type { ExecResult } from "../exec";
 import { FIXED_DATABASE, PLAIN_PATH, type Postgres } from "../postgres";
 import { newMark } from "../prompt";
+import { ticketFilesFor } from "../ticket-files";
 import { MAX_FIXES, MIN_FIX_MS } from "./checks";
 import { oneLine, type StepKit } from "./kit";
 
@@ -1329,7 +1330,10 @@ async function fixTests(state: Tested, added: readonly TestFailure[], attempt: n
   // At the plan's usage limit it waits for the reset, and carries on (plan-limit.ts).
   const doing = "Claude Code is fixing the failed tests";
   const until = at.until - at.suite.minutes * 60_000;
-  const prompt = testsFixPrompt(at.input, suiteCommand(at.suite), added, newMark());
+  // The ticket's pictures and files stay for this step too: the work is checked against them (ticket-files.ts).
+  const mark = newMark();
+  const given = await ticketFilesFor(ctx, mark);
+  const prompt = `${testsFixPrompt(at.input, suiteCommand(at.suite), added, mark)}${given.note}`;
   const claude = await throughLimit(kit, { prompt, resumed: false, until, doing, step: "tests" }, async (asked) => runClaude(ctx.exec, {
     command: ctx.claudeCommand,
     cwd: at.agentRepo,
@@ -1343,6 +1347,7 @@ async function fixTests(state: Tested, added: readonly TestFailure[], attempt: n
       testDatabase: at.claudeDatabase,
     }),
     prompt: asked,
+    ...(given.readOnlyDirs ? { readOnlyDirs: given.readOnlyDirs } : {}),
     timeoutMs: kit.within(until - ctx.now()),
     ...(ctx.quietMs === undefined ? {} : { quietMs: ctx.quietMs }),
     model: ctx.claudeModel,

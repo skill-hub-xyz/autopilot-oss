@@ -13,6 +13,14 @@ export const SKILL_FILE_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** Where a skill's SKILL.md is, from the repository's root. The folder is the first group. */
 export const SKILL_FILE = /^\.claude\/skills\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/SKILL\.md$/;
 
+/**
+ * The most of a repository's skill folders a run looks at: the first ones, by the folder's name,
+ * that hold a SKILL.md. As many as the files a run is given in all (each skill has its SKILL.md),
+ * so no run could be given more. Autopilot's pages read these same folders, every one, so a name
+ * they check as free is free in every run (apps/api's tickets/skills.ts, the worker's skills.ts).
+ */
+export const MAX_REPO_SKILLS = 200;
+
 /** The longest description a skill keeps. */
 export const MAX_SKILL_DESCRIPTION = 1_024;
 

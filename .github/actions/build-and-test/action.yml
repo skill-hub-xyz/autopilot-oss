@@ -28,9 +28,32 @@ runs:
       shell: bash
       run: pnpm build
 
+    # The base images come from Amazon's public registry (ECR Public), which gives each address a
+    # share of data and answers "toomanyrequests: Data limit exceeded" once a runner's address has
+    # used it up. A build then fails after every test has passed, and waiting a few minutes does
+    # not help. So a build that fails is tried again with the same official images from Docker
+    # Hub (the Dockerfile's IMAGES, as Docker Compose sets it), then once more from each after a
+    # minute. Layers already built are kept between tries. A build that fails for a reason of its
+    # own fails four times, about a minute later than at once, with the last try's words.
     - name: Build the worker image
       shell: bash
-      run: docker build --platform linux/amd64 --file apps/worker/Dockerfile --tag autopilot-worker:ci .
+      run: |
+        try=0
+        # "" is the Dockerfile's own registry; the other is Docker Hub's name for the same images.
+        for images in "" docker.io/library "" docker.io/library; do
+          try=$((try + 1))
+          from=()
+          if [ -n "$images" ]; then from=(--build-arg "IMAGES=$images"); fi
+          if docker build --platform linux/amd64 --file apps/worker/Dockerfile --tag autopilot-worker:ci "${from[@]}" .; then
+            exit 0
+          fi
+          if [ "$try" -eq 4 ]; then
+            echo "::error::The worker image did not build in four tries, with the base images from either registry."
+            exit 1
+          fi
+          echo "::warning::The worker image did not build with the base images from ${images:-ECR Public}; trying the other registry."
+          if [ "$try" -eq 2 ]; then sleep 60; fi
+        done
 
     # Trivy's database of the day, for the one base-images test that matches against real data.
     # Kept for the day; fetched by the image's own Trivy, with a time limit and three tries. A

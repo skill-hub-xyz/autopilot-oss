@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   INSIGHTS_DAYS_KEY,
+  USAGE_ROLLUP_KEY,
   pullMergeKey,
   readInsightsDays,
   readPullMerge,
   readRunRecord,
+  readUsageRollup,
   runRecordKey,
   RESULT_STEPS_SHARE,
   WORKER_BODY_MAX_BYTES,
@@ -15,11 +17,13 @@ import {
   type RunStep,
 } from "@autopilot/core";
 import type { BoardIssue, BoardNote } from "@autopilot/connectors/linear";
-import { HOME_DAY_TICK_MS, homeDayByTick, keepBusiest, keepHomeDay, keepMerge } from "../src/insights-days";
+import { handle } from "../src/handler";
+import { HOME_DAY_RETRY_MS, HOME_DAY_TICK_MS, homeDayByTick, keepBusiest, keepHomeDay, keepMerge } from "../src/insights-days";
+import { START_KEEPING_MS, launchTask } from "../src/launch";
 import * as say from "../src/messages";
-import type { Deps } from "../src/ports";
+import type { Deps, StartJob } from "../src/ports";
 import { keepRunAnswer, keepRunEnd, keepRunLost, keepRunStart, keepRunStop } from "../src/run-record";
-import { BRANCH, ISSUE_ID, NOW, REPO, RUN_KEY, http, httpEvent, setup, taggedObjects } from "./world";
+import { BASE, BRANCH, ISSUE_ID, NOW, REPO, RUN_KEY, http, httpEvent, noted, setup, taggedObjects } from "./world";
 
 /**
  * What Insights keeps as it happens (part 1): how a run ended, its pull request and steps with
@@ -184,6 +188,97 @@ describe("what happens to a run outside its worker, kept on its record", () => {
   });
 });
 
+describe("a launch never waits long on what Insights keeps of its start", () => {
+  const job: StartJob = { kind: "start", candidate: { issueId: ISSUE_ID, action: "update", previousLabelIds: ["label-bug"] }, deliveryId: "delivery-1", baseUrl: BASE, receivedAt: NOW };
+  const startedNotes = (comments: readonly string[]) => comments.filter((body) => say.readNote(body)?.state === "started");
+
+  it("tells the ticket once, with the run's record, its place in the sums and the most at once kept, and leaves no timer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { deps, comments } = setup();
+      const bucket = taggedObjects();
+      withBucket(deps, bucket);
+      const outcome = (await handle(job, deps)) as { outcome: string; runId: string };
+      expect(outcome.outcome).toBe("started");
+      expect(startedNotes(comments)).toHaveLength(1);
+      expect(readRunRecord(bucket.saved.get(runRecordKey(outcome.runId)), outcome.runId)).toMatchObject({ ticket: "ENG-42", startedAt: NOW });
+      expect(readUsageRollup(bucket.saved.get(USAGE_ROLLUP_KEY))!.open!.map((one) => one.runId)).toEqual([outcome.runId]);
+      expect(readInsightsDays(bucket.saved.get(INSIGHTS_DAYS_KEY))!.days[0]!.busiest).toBe(1);
+      // The limit's timer ended with the keeping: nothing is left to hold a process open.
+      expect(vi.getTimerCount()).toBe(0);
+      expect(START_KEEPING_MS).toBe(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells the ticket within the limit when the record's write never answers, and the rest goes on by itself, throwing nothing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { deps, comments } = setup();
+      const bucket = taggedObjects();
+      // The run record's write hangs until let go, then fails: as a request no one answers.
+      let release!: (error: Error) => void;
+      const hung = new Promise<never>((_resolve, reject) => {
+        release = reject;
+      });
+      hung.catch(() => undefined);
+      const put = bucket.putJsonIf;
+      bucket.putJsonIf = async (key, value, condition) => (key.startsWith("config/insights/runs/") ? await hung : await put(key, value, condition));
+      withBucket(deps, bucket);
+      let settled = false;
+      const launch = (handle(job, deps) as Promise<{ outcome: string; runId: string }>).finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(START_KEEPING_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      const outcome = await launch;
+      expect(outcome.outcome).toBe("started");
+      expect(startedNotes(comments)).toHaveLength(1);
+      expect(noted(deps).some((line) => /launch \| .*not kept within 10 s/.test(line))).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // The write fails at last: noted, never thrown, and the sums and the most at once are kept after it.
+      release(new Error("the bucket never answered"));
+      await vi.advanceTimersByTimeAsync(0);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(noted(deps).some((line) => line.includes(`the start of run ${outcome.runId} was not recorded`))).toBe(true);
+      expect(readUsageRollup(bucket.saved.get(USAGE_ROLLUP_KEY))!.open!.map((one) => one.runId)).toEqual([outcome.runId]);
+      expect(readInsightsDays(bucket.saved.get(INSIGHTS_DAYS_KEY))!.days[0]!.busiest).toBe(1);
+      expect(startedNotes(comments)).toHaveLength(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers a task of no ticket within the same limit when the daily lines' write never answers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { deps } = setup();
+      const bucket = taggedObjects();
+      bucket.putJsonIf = async () => await new Promise<never>(() => undefined);
+      withBucket(deps, bucket);
+      let settled = false;
+      const outcome = launchTask({ deps, claims: { v: 1, kind: "draft", runId: "0123456789ab", repos: [REPO] }, baseUrl: BASE }).finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(START_KEEPING_MS);
+      expect(settled).toBe(true);
+      expect(await outcome).toMatchObject({ outcome: "started", runId: "0123456789ab" });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("who pressed Merge", () => {
   it("keeps the first merge of a pull request, with who and how", async () => {
     const { deps } = setup();
@@ -262,5 +357,85 @@ describe("Insights' daily lines", () => {
     expect(await homeDayByTick(fresh, async () => Promise.reject(new Error("Linear is down")))).toBe("");
     expect(fresh.recent.list().some((one) => /did not keep Home.s numbers/.test(one.outcome))).toBe(true);
     expect(HOME_DAY_TICK_MS).toBeLessThanOrEqual(20_000);
+  });
+
+  /** A copy late in the day whose clock the test moves. */
+  function lateCopy() {
+    const made = setup();
+    const bucket = taggedObjects();
+    withBucket(made.deps, bucket);
+    const clock = { at: lateInDay };
+    (made.deps as { now: () => number }).now = () => clock.at;
+    return { deps: made.deps, bucket, clock };
+  }
+
+  it("tries again, no sooner than 30 minutes on, after a try that kept no line, and stops once one has", async () => {
+    const { deps, bucket, clock } = lateCopy();
+    const read = bucket.getJsonTagged;
+    let down = true;
+    bucket.getJsonTagged = async (key, options) => {
+      if (down && key === INSIGHTS_DAYS_KEY) throw new Error("S3 is down");
+      return await read(key, options);
+    };
+    let builds = 0;
+    const build = async () => {
+      builds += 1;
+      await keepHomeDay(deps, home);
+    };
+    expect(await homeDayByTick(deps, build)).toBe("");
+    down = false;
+    clock.at += HOME_DAY_RETRY_MS - MIN;
+    expect(await homeDayByTick(deps, build)).toBe("");
+    expect(builds).toBe(0);
+    clock.at += MIN;
+    expect(await homeDayByTick(deps, build)).toBe("Home's numbers kept for the day");
+    clock.at += HOME_DAY_RETRY_MS;
+    expect(await homeDayByTick(deps, build)).toBe("");
+    expect(builds).toBe(1);
+    expect(HOME_DAY_RETRY_MS).toBe(30 * MIN);
+  });
+
+  it("tries again after a build that failed, or kept the line without all four numbers", async () => {
+    const { deps, clock } = lateCopy();
+    let builds = 0;
+    expect(await homeDayByTick(deps, async () => void (builds += 1, await Promise.reject(new Error("Linear is down"))))).toBe("");
+    clock.at += HOME_DAY_RETRY_MS;
+    // GitHub could not be counted: the line is kept with three numbers, and a later build may know more.
+    expect(await homeDayByTick(deps, async () => void (builds += 1, await keepHomeDay(deps, { ...home, openPulls: null })))).toBe("");
+    clock.at += HOME_DAY_RETRY_MS;
+    expect(await homeDayByTick(deps, async () => void (builds += 1, await keepHomeDay(deps, home)))).toBe("Home's numbers kept for the day");
+    expect(builds).toBe(3);
+  });
+
+  it("never starts a build on top of one that is late and still going, and tries again once it ended without the line", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { deps, bucket, clock } = lateCopy();
+      let builds = 0;
+      let finish!: (error: Error) => void;
+      const slow = () => {
+        builds += 1;
+        return new Promise<void>((_resolve, reject) => {
+          finish = reject;
+        });
+      };
+      const first = homeDayByTick(deps, slow);
+      await vi.advanceTimersByTimeAsync(HOME_DAY_TICK_MS);
+      expect(await first).toBe("");
+      expect(vi.getTimerCount()).toBe(0);
+      // Long past the wait, it is still going: no second build.
+      clock.at += 2 * HOME_DAY_RETRY_MS;
+      expect(await homeDayByTick(deps, slow)).toBe("");
+      expect(builds).toBe(1);
+      // It ends at last, without the line: noted, never thrown, and the next tick tries again.
+      finish(new Error("GitHub is down"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(noted(deps).some((line) => /did not keep Home.s numbers/.test(line))).toBe(true);
+      expect(await homeDayByTick(deps, async () => void (builds += 1, await keepHomeDay(deps, home)))).toBe("Home's numbers kept for the day");
+      expect(builds).toBe(2);
+      expect(readInsightsDays(bucket.saved.get(INSIGHTS_DAYS_KEY))!.days[0]!.home).toMatchObject({ openTickets: 9 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

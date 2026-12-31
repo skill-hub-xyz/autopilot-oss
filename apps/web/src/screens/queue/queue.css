@@ -1,0 +1,680 @@
+/*
+ * The Queue: the tickets in flight, drawn as GitHub draws a workflow run's jobs. Columns left to
+ * right by how far along the chain a ticket is, a white box per ticket on the light ground, and
+ * grey lines between them with a small ring where each meets a box. On a narrow card the columns
+ * become a list, one after the other, and each ticket says what it starts after.
+ */
+.queue-card {
+  container-type: inline-size;
+}
+
+.queue-card__lead {
+  max-width: 52rem;
+  margin-top: calc(-1 * var(--space-sm));
+}
+
+.queue {
+  position: relative;
+  padding: var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--app-background);
+}
+
+/* Wider than the card: the drawing scrolls sideways in its own box. */
+.queue[data-sideways] {
+  overflow-x: auto;
+}
+
+.queue__lines {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.queue__line path {
+  fill: none;
+  stroke: var(--text-disabled);
+  stroke-width: 1.5;
+}
+
+.queue__line circle {
+  fill: var(--surface);
+  stroke: var(--text-disabled);
+  stroke-width: 1.5;
+}
+
+/* The lines of the box that is picked or pointed at. */
+.queue__line[data-lit] path,
+.queue__line[data-lit] circle {
+  stroke: var(--primary);
+}
+
+/* One grid for the whole drawing: a column per step along the chain, rows that line up across them. */
+.queue__columns {
+  position: relative;
+  display: grid;
+  grid-auto-columns: 14rem;
+  gap: var(--space-md) 3rem;
+  width: max-content;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queue__column,
+.queue__tickets {
+  display: contents;
+}
+
+.queue__slot {
+  position: relative;
+  display: flex;
+}
+
+/* Each ticket in its column, and in its row, so a row lines up across the columns and its lines run
+   straight. Past eight columns or sixteen rows a ticket takes the next free place. */
+.queue__slot[data-column="1"] {
+  grid-column: 1;
+}
+
+.queue__slot[data-column="2"] {
+  grid-column: 2;
+}
+
+.queue__slot[data-column="3"] {
+  grid-column: 3;
+}
+
+.queue__slot[data-column="4"] {
+  grid-column: 4;
+}
+
+.queue__slot[data-column="5"] {
+  grid-column: 5;
+}
+
+.queue__slot[data-column="6"] {
+  grid-column: 6;
+}
+
+.queue__slot[data-column="7"] {
+  grid-column: 7;
+}
+
+.queue__slot[data-column="8"] {
+  grid-column: 8;
+}
+
+.queue__slot[data-row="1"] {
+  grid-row: 1;
+}
+
+.queue__slot[data-row="2"] {
+  grid-row: 2;
+}
+
+.queue__slot[data-row="3"] {
+  grid-row: 3;
+}
+
+.queue__slot[data-row="4"] {
+  grid-row: 4;
+}
+
+.queue__slot[data-row="5"] {
+  grid-row: 5;
+}
+
+.queue__slot[data-row="6"] {
+  grid-row: 6;
+}
+
+.queue__slot[data-row="7"] {
+  grid-row: 7;
+}
+
+.queue__slot[data-row="8"] {
+  grid-row: 8;
+}
+
+.queue__slot[data-row="9"] {
+  grid-row: 9;
+}
+
+.queue__slot[data-row="10"] {
+  grid-row: 10;
+}
+
+.queue__slot[data-row="11"] {
+  grid-row: 11;
+}
+
+.queue__slot[data-row="12"] {
+  grid-row: 12;
+}
+
+.queue__slot[data-row="13"] {
+  grid-row: 13;
+}
+
+.queue__slot[data-row="14"] {
+  grid-row: 14;
+}
+
+.queue__slot[data-row="15"] {
+  grid-row: 15;
+}
+
+.queue__slot[data-row="16"] {
+  grid-row: 16;
+}
+
+.queue__slot > .queue-box {
+  flex: 1 1 auto;
+}
+
+/* A column's name is for the list a phone shows and for screen readers; the drawing needs none. */
+.queue__column-name,
+.queue-box__after {
+  position: absolute;
+  width: var(--hairline);
+  height: var(--hairline);
+  margin: calc(-1 * var(--hairline));
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.queue__tickets {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queue-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.queue-box:hover {
+  border-color: var(--primary-light);
+}
+
+.queue-box[data-picked] {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 var(--ring-stroke) var(--tint-strong);
+}
+
+.queue-box:has(.queue-box__title:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--primary);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.queue-box__top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.queue-box__key {
+  margin-inline-end: auto;
+  font: var(--type-caption-medium);
+  color: var(--text-secondary);
+}
+
+/* The menu's button keeps the row as tall as the chip, so keys and titles line up along a row. */
+.queue-box__top {
+  min-height: var(--chip-height);
+}
+
+.queue-box__top .queue-box__more {
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-block: calc((var(--chip-height) - 1.75rem) / 2);
+}
+
+/* The title leads to the ticket's page, and so does the whole box. */
+.queue-box__title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-primary);
+  font: var(--type-control-medium);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.queue-box__title:hover {
+  text-decoration: none;
+}
+
+.queue-box__title:focus-visible {
+  outline: none;
+}
+
+.queue-box__title::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  content: "";
+}
+
+.queue-box:hover .queue-box__title {
+  color: var(--primary-dark);
+}
+
+/* At the foot of the box, so the states of a row line up. */
+.queue-box__state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: var(--control-height-compact);
+  margin-top: auto;
+  padding-top: var(--space-xs);
+}
+
+.queue-box__state > .status {
+  flex: none;
+}
+
+.queue-box__detail {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.queue-box__more {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-height-compact);
+  height: var(--control-height-compact);
+  margin-inline-end: calc(-1 * var(--space-xs));
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.queue-box__more:hover,
+.queue-box__more[aria-expanded="true"] {
+  background: var(--surface-muted);
+  color: var(--text-primary);
+}
+
+.queue-box__more:focus-visible {
+  outline: var(--focus-ring-width) solid var(--primary);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.queue-box__more .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+/* A waiting ticket's menu, under its box. */
+.queue-menu {
+  position: absolute;
+  top: calc(100% + var(--space-sm));
+  left: 0;
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-12);
+  width: 23rem;
+  padding: var(--space-md);
+  border: 1px solid var(--surface-muted);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  cursor: default;
+}
+
+.queue-menu[data-at="end"] {
+  right: 0;
+  left: auto;
+}
+
+.queue-menu__title {
+  font: var(--type-control-medium);
+}
+
+.queue-menu__start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+  width: 100%;
+  padding-top: var(--space-12);
+  border-top: 1px solid var(--surface-disabled);
+}
+
+.queue-menu__said {
+  color: var(--text-primary);
+}
+
+/* What a ticket starts after: a row per ticket, where the wait was set, and how to take it off. */
+.queue-waits {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queue-waits__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-sm) var(--space-12);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+}
+
+.queue-waits--page .queue-waits__row {
+  padding: var(--space-12) var(--space-md);
+}
+
+.queue-waits__words {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--space-xs) / 2);
+  min-width: 0;
+}
+
+.queue-waits__name {
+  font: var(--type-control);
+  overflow-wrap: anywhere;
+}
+
+.queue-waits__row > .button {
+  flex: none;
+}
+
+/* A block in Linear not waited for: told apart from what it waits for. */
+.queue-waits__row[data-aside] {
+  background: none;
+  border: var(--hairline) dashed var(--border);
+}
+
+/* A line between tickets of a circle: dashed, as nothing it joins can start by itself. */
+.queue__line[data-circle] path {
+  stroke-dasharray: 4 3;
+}
+
+.queue__fold {
+  align-items: center;
+}
+
+.queue-menu .wait-picker {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+/* The picker of tickets to start after: a search, the tickets with a tick each, and Done. */
+.wait-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  width: min(27rem, calc(100vw - 2 * var(--space-md)));
+  padding: var(--space-12);
+  border: 1px solid var(--surface-muted);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  text-align: start;
+}
+
+.wait-picker__search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  height: var(--control-height-compact);
+  padding: 0 var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+
+.wait-picker__search:focus-within {
+  outline: var(--focus-ring-width) solid var(--primary);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.wait-picker__search .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.wait-picker__search input,
+.wait-picker__search input:focus-visible {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--type-control);
+}
+
+.wait-picker__list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--space-xs) / 2);
+  max-height: 18rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.wait-picker__empty {
+  padding: var(--space-sm);
+}
+
+.wait-picker__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-sm);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.wait-picker__row:hover {
+  background: var(--surface-muted);
+}
+
+.wait-picker__row[data-on] {
+  background: var(--tint);
+}
+
+.wait-picker__row[data-refused] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.wait-picker__row[data-refused]:hover {
+  background: transparent;
+}
+
+.wait-picker__row input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: inherit;
+}
+
+.wait-picker__words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wait-picker__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+}
+
+.wait-picker__key {
+  font: var(--type-caption-medium);
+}
+
+.wait-picker__title {
+  overflow: hidden;
+  font: var(--type-control);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wait-picker__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+/* Start after, on the Send sheet: a pill among Model, Effort and Skill, its picker under it. */
+.start-after {
+  position: relative;
+  display: inline-flex;
+}
+
+.start-after__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--control-height-compact);
+  max-width: 100%;
+  padding: var(--space-xs) var(--space-12) var(--space-xs) var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-primary);
+  font: var(--type-control-medium);
+  cursor: pointer;
+}
+
+.start-after__pill:hover {
+  border-color: var(--primary-light);
+}
+
+.start-after__pill[data-set] {
+  border-color: var(--tint-strong);
+  background: var(--tint-strong);
+  color: var(--primary-dark);
+}
+
+.start-after__pill .icon {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  color: var(--text-secondary);
+}
+
+.start-after .wait-picker {
+  position: absolute;
+  top: calc(100% + var(--space-sm));
+  right: 0;
+  z-index: var(--layer-menu);
+}
+
+/* What the waits picked do, under the pills. */
+.start-after-line {
+  color: var(--text-primary);
+  font: var(--type-control);
+  text-align: end;
+}
+
+@media (width < 40em) {
+  .start-after .wait-picker {
+    right: auto;
+    left: 0;
+  }
+
+  .start-after-line {
+    text-align: start;
+  }
+}
+
+/* A narrow card (a phone): the columns are a list, one after the other, each ticket saying what it starts after. */
+@container (width < 42rem) {
+  .queue {
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  .queue__lines {
+    display: none;
+  }
+
+  .queue__columns {
+    display: flex;
+    flex-direction: column;
+    row-gap: var(--space-lg);
+    width: auto;
+  }
+
+  .queue__column,
+  .queue__tickets {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+  }
+
+  .queue__column-name,
+  .queue-box__after {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+  }
+
+  .queue__column-name {
+    font: var(--type-control-medium);
+  }
+
+  .queue-box__after {
+    padding-top: var(--space-xs);
+    border-top: 1px solid var(--surface-disabled);
+    color: var(--text-secondary);
+    font: var(--type-caption);
+  }
+
+  .queue-menu,
+  .queue-menu[data-at="end"] {
+    position: relative;
+    top: auto;
+    right: auto;
+    left: auto;
+    z-index: 2;
+    width: auto;
+    margin-top: var(--space-sm);
+    box-shadow: none;
+  }
+}

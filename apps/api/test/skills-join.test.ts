@@ -122,15 +122,15 @@ const runOf = (deliveryId: string) => createHash("sha256").update(`${deliveryId}
 describe("a ticket sent without a pick", () => {
   it("is written by the repository's author binding, and the pick of a person still wins", async () => {
     const { deps, launches, comments } = ready();
-    await save(deps, authored("claude-sonnet-5-5", "high"));
+    await save(deps, authored("claude-sonnet-5-6", "high"));
     expect(await start(deps)).toMatchObject({ outcome: "started" });
-    expect(envOf(launches[0]!)).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    expect(envOf(launches[0]!)).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
     // Its note, which the run page reads back, names the model that really writes.
-    expect(comments.at(-1)).toContain("- Model: `claude-sonnet-5-5` at `high` effort");
+    expect(comments.at(-1)).toContain("- Model: `claude-sonnet-5-6` at `high` effort");
 
     // A pick kept with the ticket, from the Send sheet, wins over the binding.
     const picked = ready();
-    await save(picked.deps, authored("claude-sonnet-5-5", "high"));
+    await save(picked.deps, authored("claude-sonnet-5-6", "high"));
     picked.s3.put("config/claude/ENG-42.json", { v: 1, model: "claude-haiku-5-5", effort: "low", by: "octo-cat", at: new Date(NOW).toISOString() });
     await start(picked.deps);
     expect(envOf(picked.launches[0]!)).toEqual({ model: "claude-haiku-5-5", effort: "low" });
@@ -139,7 +139,7 @@ describe("a ticket sent without a pick", () => {
   it("is written by the product's default while nothing is saved", async () => {
     const { deps, launches } = ready();
     await start(deps);
-    expect(envOf(launches[0]!)).toEqual({ model: "claude-opus-5-5", effort: "max" });
+    expect(envOf(launches[0]!)).toEqual({ model: "claude-opus-5-6", effort: "max" });
   });
 });
 
@@ -161,7 +161,7 @@ describe("a run that picks its session up again", () => {
     return world;
   };
   // The reviewers' copy, switched on then, travels with the kept skills as the rest does.
-  const before = { ...authored("claude-sonnet-5-5", "high", { invariants: "docs/invariants.md" }), reviewersReadRepository: true, picked: null } satisfies RunSkills;
+  const before = { ...authored("claude-sonnet-5-6", "high", { invariants: "docs/invariants.md" }), reviewersReadRepository: true, picked: null } satisfies RunSkills;
   const now = authored("claude-haiku-5-5", "low", { invariants: "RULES.md" });
 
   it("keeps the skills and the author it started with, whatever Settings says since", async () => {
@@ -172,7 +172,7 @@ describe("a run that picks its session up again", () => {
     expect(await start(deps)).toMatchObject({ outcome: "started", runId: runOf("delivery-1") });
     const token = launches[0]!.environment.AUTOPILOT_RUN_TOKEN!;
     expect(verifyRunToken(token, RUN_KEY, NOW / 1000)).toMatchObject({ resumes: EARLIER });
-    expect(envOf(launches[0]!)).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    expect(envOf(launches[0]!)).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
     const input = await inputOf(deps, token);
     expect(input.resume?.runId).toBe(EARLIER);
     expect(input.skills).toEqual(before);
@@ -203,14 +203,14 @@ describe("a run that picks its session up again", () => {
 });
 
 describe("a run's settings, read once as it starts", () => {
-  const first = authored("claude-sonnet-5-5", "high", { invariants: "docs/invariants.md" });
+  const first = authored("claude-sonnet-5-6", "high", { invariants: "docs/invariants.md" });
   const later = authored("claude-haiku-5-5", "low", { invariants: "RULES.md" });
 
   it("are what its input gives, whatever is saved between its start and its input", async () => {
     const { deps, launches } = ready();
     await save(deps, first);
     await start(deps);
-    expect(envOf(launches[0]!)).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    expect(envOf(launches[0]!)).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
     // Saved after the task started, before its worker asked for its input: from the next run on.
     await save(deps, later);
     const input = await inputOf(deps, launches[0]!.environment.AUTOPILOT_RUN_TOKEN!);
@@ -284,7 +284,7 @@ describe("a run's settings, read once as it starts", () => {
     deps.ui.objects = { getJson: objects.getJson, putJson: objects.putJson, uploadUrl: objects.uploadUrl, downloadUrl: objects.downloadUrl } as ObjectStorePort;
     const run = { runId: runOf("delivery-1"), issueId: ISSUE_ID, ticketKey: "ENG-42", repo: REPO };
     const kept = await settingsForRun(deps, run, undefined, { branch: BRANCH });
-    expect(kept.claude).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    expect(kept.claude).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
     expect(await runSettingsOf(deps, run)).toEqual(kept);
   });
 
@@ -314,7 +314,7 @@ describe("a run's settings, read once as it starts", () => {
     expect(again).toMatchObject({ outcome: "started" });
     const token = launches[1]!.environment.AUTOPILOT_RUN_TOKEN!;
     expect(verifyRunToken(token, RUN_KEY, NOW / 1000)).toMatchObject({ resumes: lost });
-    expect(envOf(launches[1]!)).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    expect(envOf(launches[1]!)).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
     const input = await inputOf(deps, token);
     expect(input.resumeShared?.runId).toBe(lost);
     expect(input.skills).toEqual({ ...first, picked: null });
@@ -325,10 +325,10 @@ describe("a run's settings, read once as it starts", () => {
 describe("Settings → Skills, seen by the Send sheet and by a run", () => {
   it("starts the sheet's Model and Effort from the author binding saved, and the run goes by the same settings", async () => {
     const { deps, launches } = ready({ files: { site: {} } });
-    const settings = authored("claude-sonnet-5-5", "high", { invariants: "docs/invariants.md" });
+    const settings = authored("claude-sonnet-5-6", "high", { invariants: "docs/invariants.md" });
     await save(deps, settings);
     const list = JSON.parse((await http(asApp("GET", "/api/repos/web/skills"), deps)).body);
-    expect(list.author).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    expect(list.author).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
     expect(list.defaultSkill).toBe(settings.defaultSkill);
     expect(list.library.map((skill: { name: string }) => skill.name)).toEqual(
       ["ap-feature"].filter((name) => !settings.off.includes(name)),
@@ -350,8 +350,102 @@ describe("Settings → Skills, seen by the Send sheet and by a run", () => {
     const read = JSON.parse((await http(asApp("GET", "/api/settings/skills"), deps)).body) as SkillsSettingsData;
     expect(read.unreadable).toBe(true);
     expect(SKILLS_SAID.keptUnreadable).toBe("The saved settings could not be read, so every repository has the defaults until the next save.");
-    await save(deps, authored("claude-sonnet-5-5", "high"));
+    await save(deps, authored("claude-sonnet-5-6", "high"));
     const after = JSON.parse((await http(asApp("GET", "/api/settings/skills"), deps)).body) as SkillsSettingsData;
     expect(after).not.toHaveProperty("unreadable");
+  });
+});
+
+describe("a model no longer offered (Opus 5.5, Sonnet 5.5)", () => {
+  const pickKey = "config/claude/ENG-42.json";
+  const settingsKey = (runId: string) => `transcripts/sessions/${runId}/settings.json`;
+  const run = { runId: runOf("delivery-1"), issueId: ISSUE_ID, ticketKey: "ENG-42", repo: REPO };
+  const keptAs = (model: string) => ({ ...authored(model, "high", { invariants: "docs/invariants.md" }), picked: null }) satisfies RunSkills;
+
+  it("kept as a ticket's pick starts its next run on the model that took its place, at the effort kept, and the pick stays as it was", async () => {
+    const { deps, launches, comments, s3 } = ready();
+    const kept = { v: 1, model: "claude-opus-5-5", effort: "high", skill: "ap-feature", by: "octo-cat", at: new Date(NOW - 7 * 86_400_000).toISOString() };
+    s3.put(pickKey, kept);
+    expect(await start(deps)).toMatchObject({ outcome: "started" });
+    expect(envOf(launches[0]!)).toEqual({ model: "claude-opus-5-6", effort: "high" });
+    expect(launches[0]!.environment.AUTOPILOT_CLAUDE_SKILL).toBe("ap-feature");
+    expect(comments.at(-1)).toContain("- Model: `claude-opus-5-6` at `high` effort");
+    expect(s3.get(pickKey)).toEqual(kept);
+  });
+
+  it("kept with a run's own settings is what that same run goes by, on a later pass or a restart", async () => {
+    const { deps, launches, s3 } = ready();
+    await save(deps, authored("claude-haiku-5-5", "low"));
+    // Started before the upgrade: its settings were kept on Opus 5.5.
+    const own = { v: 1, runId: run.runId, issueId: ISSUE_ID, repo: REPO, of: run.runId, skills: keptAs("claude-sonnet-5-5"), claude: { model: "claude-opus-5-5", effort: "max" }, picked: true };
+    s3.put(settingsKey(run.runId), own);
+    expect((await settingsForRun(deps, run, undefined, { branch: BRANCH })).claude).toEqual({ model: "claude-opus-5-5", effort: "max" });
+    expect((await runSettingsOf(deps, run))?.skills.bindings.author).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    // A pass for this very run starts its task on what it kept, and its input says the same.
+    await start(deps);
+    expect(envOf(launches[0]!)).toEqual({ model: "claude-opus-5-5", effort: "max" });
+    const input = await inputOf(deps, launches[0]!.environment.AUTOPILOT_RUN_TOKEN!);
+    expect(input.skills?.bindings.author).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    expect(input.settingsOf).toBe(run.runId);
+  });
+
+  it("kept with the session a new run goes on from starts it on the model that took its place", async () => {
+    const world = ready();
+    world.comments.push(say.startedComment({ repo: REPO, branch: BRANCH, runId: EARLIER, taskId: TASK_ID }));
+    const parked = await http(asWorker(signRunToken(codeClaims(), RUN_KEY), "/runs/resume", { ...KEPT, skills: keptAs("claude-sonnet-5-5") }), world.deps);
+    expect(parked.statusCode, parked.body).toBe(200);
+    world.comments.push(
+      say.resultComment(codeClaims(), {
+        status: "blocked",
+        summary: "Nobody answered Claude Code in the time Autopilot waits for a person, so the run stopped with its questions.",
+        details: ["Which file is meant: a or b?"],
+      }),
+    );
+    await save(world.deps, authored("claude-haiku-5-5", "low"));
+
+    expect(await start(world.deps)).toMatchObject({ outcome: "started" });
+    const token = world.launches[0]!.environment.AUTOPILOT_RUN_TOKEN!;
+    expect(verifyRunToken(token, RUN_KEY, NOW / 1000)).toMatchObject({ resumes: EARLIER });
+    expect(envOf(world.launches[0]!)).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
+    const input = await inputOf(world.deps, token);
+    expect(input.resume?.runId).toBe(EARLIER);
+    expect(input.skills).toEqual(keptAs("claude-sonnet-5-6"));
+    // What the session's run kept stays as it was: it is that run's record.
+    expect((world.s3.get(keptKey(EARLIER)) as { skills: RunSkills }).skills.bindings.author.model).toBe("claude-sonnet-5-5");
+  });
+
+  it("kept with the settings of the run a new one goes on from starts it on the model that took its place", async () => {
+    const { deps, launches, comments, s3 } = ready();
+    const lost = runOf("delivery-1");
+    s3.put(settingsKey(lost), { v: 1, runId: lost, issueId: ISSUE_ID, repo: REPO, of: lost, skills: keptAs("claude-sonnet-5-5"), claude: { model: "claude-sonnet-5-5", effort: "xhigh" }, picked: false });
+    comments.push(say.startedComment({ repo: REPO, branch: BRANCH, runId: lost, taskId: TASK_ID }));
+    comments.push(say.workerWentQuietComment(lost, { lastStatus: "STOPPED", stopCode: "EssentialContainerExited", exitCode: 137 }));
+
+    expect(await handle({ ...startJob, deliveryId: "delivery-2" }, deps)).toMatchObject({ outcome: "started" });
+    const token = launches[0]!.environment.AUTOPILOT_RUN_TOKEN!;
+    expect(verifyRunToken(token, RUN_KEY, NOW / 1000)).toMatchObject({ resumes: lost });
+    expect(envOf(launches[0]!)).toEqual({ model: "claude-sonnet-5-6", effort: "xhigh" });
+    const input = await inputOf(deps, token);
+    expect(input.skills?.bindings.author).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
+    expect(input.settingsOf).toBe(lost);
+    // The lost run's own record still says what it used.
+    expect((await runSettingsOf(deps, { runId: lost, issueId: ISSUE_ID, repo: REPO }))?.claude).toEqual({ model: "claude-sonnet-5-5", effort: "xhigh" });
+  });
+
+  it("saved as a repository's author shows and runs as the model that took its place, with nothing saved again", async () => {
+    const { deps, launches, s3 } = ready({ files: { site: {} } });
+    // Saved before the upgrade, as Settings kept it then.
+    s3.put(SKILLS_SETTINGS_KEY, { v: 1, repos: { [repoSkillsKey(REPO)]: { ...authored("claude-opus-5-5", "max"), by: "octo-cat", at: new Date(NOW - 86_400_000).toISOString() } } });
+    const read = JSON.parse((await http(asApp("GET", "/api/settings/skills"), deps)).body) as SkillsSettingsData;
+    expect(read.repos.find((row) => row.repo.toLowerCase() === REPO.toLowerCase())?.settings.bindings.author).toEqual({ model: "claude-opus-5-6", effort: "max" });
+    const list = JSON.parse((await http(asApp("GET", "/api/repos/web/skills"), deps)).body);
+    expect(list.author).toEqual({ model: "claude-opus-5-6", effort: "max" });
+    await start(deps);
+    expect(envOf(launches[0]!)).toEqual({ model: "claude-opus-5-6", effort: "max" });
+    expect((await inputOf(deps, launches[0]!.environment.AUTOPILOT_RUN_TOKEN!)).skills?.bindings.author).toEqual({ model: "claude-opus-5-6", effort: "max" });
+    // Saving it as it shows changes nothing a person did not change.
+    await save(deps, authored("claude-opus-5-5", "max"));
+    const kept = s3.get(SKILLS_SETTINGS_KEY) as { repos: Record<string, RepoSkillSettings> };
+    expect(kept.repos[repoSkillsKey(REPO)]!.bindings.author).toEqual({ model: "claude-opus-5-6", effort: "max" });
   });
 });

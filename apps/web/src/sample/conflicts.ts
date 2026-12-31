@@ -8,6 +8,7 @@
  * - `merge-stopped`: the merge after a fix stopped;
  * - `checks-failed`: no conflict, a check failed (Merge anyway).
  */
+import { CONFLICTS_CLAUDE, currentClaudeModel } from "@autopilot/core/screens";
 import type {
   ConflictFix,
   ConflictResult,
@@ -61,7 +62,7 @@ const RESULT: Omit<ConflictResult, "headSha" | "at"> = {
 /** With `?sample=fixing`, a fix asked for alone is at work as the page opens. */
 function seed(key: string, now: number, scenario: string | null): void {
   if (key === CONFLICTED && scenario === "fixing" && !started.has(key)) {
-    started.set(key, { at: now, fixMs: FIXING_MS, merge: false, model: "claude-sonnet-5-5", effort: "high" });
+    started.set(key, { at: now, fixMs: FIXING_MS, merge: false, ...CONFLICTS_CLAUDE });
   }
 }
 
@@ -79,7 +80,8 @@ function entryOf(detail: FeatureDetail, row: FeatureRepoRow, now: number, scenar
     blocked: null,
     fix: null,
   };
-  if (detail.key !== CONFLICTED || scenario === "checks-failed") return base;
+  // In `auto-merge` and `auto-record` it has none: it is the ticket Merge automatically leaves for a person.
+  if (detail.key !== CONFLICTED || scenario === "checks-failed" || scenario === "auto-merge" || scenario === "auto-record") return base;
   seed(detail.key, now, scenario);
   const asked = started.get(detail.key);
   if (pull.state !== "open" && asked === undefined) return base;
@@ -167,11 +169,12 @@ export function sampleConflicts(detail: FeatureDetail, now: number, scenario: st
   return { key: detail.key, pulls, canFix: true, generatedAt: iso(now) };
 }
 
+/** As the server takes a fix's pick: the default for what it leaves out, an earlier model as the one that took its place. */
 const pickOf = (body: unknown): Pick<Started, "model" | "effort"> => {
   const asked = typeof body === "object" && body !== null ? (body as { model?: unknown; effort?: unknown }) : {};
   return {
-    model: typeof asked.model === "string" ? (asked.model as Started["model"]) : "claude-sonnet-5-5",
-    effort: typeof asked.effort === "string" ? (asked.effort as Started["effort"]) : "high",
+    model: currentClaudeModel(asked.model) ?? CONFLICTS_CLAUDE.model,
+    effort: typeof asked.effort === "string" ? (asked.effort as Started["effort"]) : CONFLICTS_CLAUDE.effort,
   };
 };
 

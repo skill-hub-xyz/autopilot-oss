@@ -1,5 +1,6 @@
 import { createSign } from "node:crypto";
 import type { GitHubAccess } from "@autopilot/core";
+import { userGrantOf, type UserGrant } from "./github-user";
 import { HttpError, requestJson, requestText, type FetchLike } from "./http";
 
 const API = "https://api.github.com";
@@ -32,7 +33,7 @@ export function appJwt(appId: string, privateKeyPem: string, nowSeconds: number)
  * "pulls" reads pull requests and nothing else: the web app's Home asks how each one stands.
  * "review" reads a pull request together with what it changes, as a diff.
  */
-export type RepoAccess = "read" | "write" | "pulls" | "review" | "actions" | "rerun" | "checks" | "alerts" | "meta";
+export type RepoAccess = "read" | "write" | "pulls" | "review" | "actions" | "rerun" | "checks" | "alerts" | "meta" | "gates";
 
 const PERMISSIONS: Record<RepoAccess, Record<string, string>> = {
   // A run waits for its pull request's checks and reads a failed job's log to fix it.
@@ -50,9 +51,17 @@ const PERMISSIONS: Record<RepoAccess, Record<string, string>> = {
   // Add a skill reads public repositories with this alone, for GitHub's rate limit, not for access
   // (skill-source.ts): the narrowest token an App can be given. Used for nothing else.
   meta: { metadata: "read" },
+  // What GitHub's merge rules need of a pull request (github-pulls.ts, gates): its reviews and its
+  // checks in one question, which a token for either alone is refused part of. Reads only.
+  gates: { pull_requests: "read", checks: "read", statuses: "read" },
 };
 
 /** The GitHub App itself: finds where it is installed and issues repository tokens. */
+/** Whether `name` can be a branch's name as git allows it (git check-ref-format), for a URL's path. */
+export function isBranchName(name: string): boolean {
+  return name !== "" && name.length <= 250 && !name.includes("..") && !name.includes("@{") && !/[\s~^:?*[\\\x00-\x1f\x7f]/.test(name) && !name.startsWith("/") && !name.endsWith("/") && !name.endsWith(".");
+}
+
 export class GitHubApp {
   constructor(
     private readonly appId: string,
@@ -207,6 +216,33 @@ export class GitHubApp {
     const owners = await list("admin");
     const ownerIds = new Set(owners.map((one) => one.id));
     return [...owners, ...(await list("all")).filter((one) => !ownerIds.has(one.id))];
+  }
+
+  /**
+   * The logins of one team's members, its child teams' too, as GitHub lists them: the first
+   * ORG_PAGES pages. Needs the Members permission. Null when the organization has no such team.
+   */
+  async teamMembers(installationId: number, org: string, team: string): Promise<string[] | null> {
+    const token = await this.membersToken(installationId);
+    const headers = { ...BASE_HEADERS, authorization: `Bearer ${token}` };
+    const found: string[] = [];
+    for (let page = 1; page <= ORG_PAGES; page++) {
+      let people: { login?: unknown }[];
+      try {
+        people = await requestJson<{ login?: unknown }[]>(
+          "GitHub",
+          `${API}/orgs/${encodeURIComponent(org)}/teams/${encodeURIComponent(team)}/members?per_page=${ORG_PAGE}&page=${page}`,
+          { method: "GET", headers },
+          { fetchImpl: this.fetchImpl },
+        );
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404 && page === 1) return null;
+        throw error;
+      }
+      for (const one of people) if (typeof one.login === "string") found.push(one.login);
+      if (people.length < ORG_PAGE) break;
+    }
+    return found;
   }
 
   /** One account's membership now: null when it is not an active member of the organization. */
@@ -407,6 +443,30 @@ export class GitHubRepo {
       return await requestText(
         "GitHub",
         `${this.base}/pulls/${number}`,
+        { method: "GET", headers: { ...this.headers(), accept: "application/vnd.github.diff" } },
+        { fetchImpl: this.fetchImpl, timeoutMs: 15_000 },
+      );
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * What one commit changes against a branch, as a diff: GitHub's comparison of `base` with the
+   * commit `head` by its id, three dots, as a pull request's diff is made (from where the two
+   * meet). It is that commit's, whatever is pushed meanwhile. Null when GitHub has no such
+   * branch or commit. GitHub refuses a very large diff: that fails like any refusal. The token
+   * must read the repository's contents, as for pullDiff.
+   */
+  async commitDiff(base: string, head: string): Promise<string | null> {
+    if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("not a commit");
+    if (!isBranchName(base)) throw new Error("not a branch");
+    const ref = base.split("/").map(encodeURIComponent).join("/");
+    try {
+      return await requestText(
+        "GitHub",
+        `${this.base}/compare/${ref}...${head}`,
         { method: "GET", headers: { ...this.headers(), accept: "application/vnd.github.diff" } },
         { fetchImpl: this.fetchImpl, timeoutMs: 15_000 },
       );
@@ -662,12 +722,19 @@ export interface GitHubPerson {
    * it may not, or GitHub did not give them.
    */
   verifiedEmails?: string[] | null;
+  /**
+   * The person's permission GitHub gave at sign-in (github-user.ts). Only the sign-in reads it,
+   * to keep it in the person's own secret once they are let in: it never goes into the hand-off,
+   * the session, an address or an answer. Left out, or null: none.
+   */
+  grant?: UserGrant | null;
 }
 
 /**
  * Who is signing in to the web app. GitHub sent the browser back with a code; this trades
- * the code for a token of that person's, asks GitHub who they are, and keeps nothing: the
- * token is never stored and never leaves this function.
+ * the code for a token of that person's and asks GitHub who they are. The token, with its
+ * refresh token and when each ends, is handed back to the sign-in alone (`grant`), which keeps
+ * it for a person it lets in; nothing here stores or logs it.
  *
  * Null when GitHub does not accept the code (used twice, too old, or made up): the person
  * starts again. Any other refusal is a fault in the setup, such as a wrong client secret,
@@ -682,6 +749,7 @@ export async function identifyPerson(
     codeVerifier: string;
   },
   fetchImpl?: FetchLike,
+  now: () => number = Date.now,
 ): Promise<GitHubPerson | null> {
   // The secret goes in the body, never in the address.
   const answer = await quietly(() =>
@@ -714,6 +782,7 @@ export async function identifyPerson(
   }
 
   const token = answer.access_token;
+  const grant = userGrantOf(answer, now());
   const user = await quietly(() =>
     requestJson<{ id?: unknown; login?: unknown; name?: unknown; avatar_url?: unknown; email?: unknown }>(
       "GitHub",
@@ -732,6 +801,7 @@ export async function identifyPerson(
     avatarUrl: typeof user.avatar_url === "string" ? user.avatar_url : null,
     publicEmail: typeof user.email === "string" && user.email.includes("@") ? user.email : null,
     verifiedEmails: await verifiedEmails(token, fetchImpl),
+    grant,
   };
 }
 

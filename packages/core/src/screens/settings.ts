@@ -186,6 +186,43 @@ export interface SaveRunsAtOnceRequest {
   limit: number | null;
 }
 
+/** One of Settings, Runs' switches that let Autopilot act by itself, as kept. */
+export interface RunAutoSwitch {
+  /** Off unless an admin turned it on: the default. */
+  on: boolean;
+  /** Who changed it last, by login, and when (ISO 8601). Null while nobody has. */
+  changedBy: string | null;
+  changedAt: string | null;
+}
+
+/**
+ * GET /api/settings/run-auto, and what a save answers: the three switches of Settings, Runs, each
+ * with who changed it last. All off by default.
+ */
+export interface RunAutoData {
+  /** "Approve plans automatically": a plan is approved once Codex has reviewed it. */
+  approvePlans: RunAutoSwitch;
+  /** "Take Claude's recommended answers": a question Claude recommended an answer to is answered with it. */
+  takeRecommended: RunAutoSwitch;
+  /**
+   * "Merge automatically": a ticket's pull requests are merged, in the name of the person the run
+   * is for, once Codex approved the commit, every check passed and GitHub's merge rules are met
+   * (docs/how-it-works.md, "Merging by itself"). Left out by an older API: off.
+   */
+  autoMerge?: RunAutoSwitch;
+  /** False: Autopilot has no bucket to keep the switches in yet, and both are off. */
+  canSave: boolean;
+  /** ISO 8601 */
+  generatedAt: string;
+}
+
+/** POST /api/settings/run-auto: the switches to change; one left out stays as it is. */
+export interface SaveRunAutoRequest {
+  approvePlans?: boolean;
+  takeRecommended?: boolean;
+  autoMerge?: boolean;
+}
+
 /**
  * What a person can set on Settings, Connectors. Each secret is kept in Secrets Manager under
  * the key it has always had; the team key is a setting in the bucket. See

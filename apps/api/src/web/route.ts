@@ -23,6 +23,17 @@ export interface WebCall {
   who: SessionClaims & { role: Role };
   deps: Deps;
   web: WebConfig;
+  /**
+   * The change stamp as the call looked at it, before it decided who is calling (stamp.ts): null
+   * when nothing has moved it yet; undefined when it could not be read in time.
+   */
+  stamp?: string | null;
+  /**
+   * The caller came in as a reviewer of the route's ticket (`reviewers`): it is not theirs, and
+   * GitHub lists them on one of its pull requests. Left out for its person, an admin, and anyone
+   * the ticket is open to anyway.
+   */
+  reviewer?: true;
 }
 
 export interface WebRoute {
@@ -43,6 +54,14 @@ export interface WebRoute {
    * route is asked; an admin never is. Routes that name a ticket in their body check it themselves.
    */
   ticket?: "key" | "run";
+  /**
+   * A reviewer of the ticket may call it too (team/reviewers.ts: GitHub lists them on one of its
+   * pull requests): the routes that only read the ticket and its runs, and the review itself.
+   * Left out: steering (answers, the plan, stop, drop, try again, fix conflicts, merge), which
+   * stays with the ticket's person and admins, and a reviewer gets the same refusal as anyone.
+   * Only with `ticket`.
+   */
+  reviewers?: true;
   handle(call: WebCall): Promise<HttpResponse>;
 }
 

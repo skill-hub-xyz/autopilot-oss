@@ -14,6 +14,8 @@ import { STEP_TAGS, type EventKind, type ReviewVerdict, type StepTag } from "./e
  * - `person`: a question or the plan waiting on a person (`turn`), from the ask to the answer, with
  *   who answered. One left open as the run ended has `to` null: its answer, which may come after
  *   the run, is kept on the run's record by the control function (run-record.ts, `answers`).
+ *   An answer Autopilot gave by itself (`auto`, Settings, Runs) makes it no person's turn: its
+ *   seconds are Claude's.
  * - `limit`: a wait on the Claude plan's usage limit. It cuts into whatever stretch it falls in:
  *   a wait inside a review is not Codex's time.
  * - `claude`: everything else of the run: Claude Code working, and the worker's own steps.
@@ -23,7 +25,13 @@ import { STEP_TAGS, type EventKind, type ReviewVerdict, type StepTag } from "./e
  * Events are taken in the order of their number (their time when it is missing), up to the first
  * `end`. A gap in the numbers is a line lost: the fold goes on without it. A stretch whose end was
  * lost ends at the next stretch's start or at the run's end: a review or the checks left open end
- * as the next review, checks or person's turn begins. Bounded: RUN_STEPS_MAX steps.
+ * as the next review, checks or person's turn begins. A wait on the limit left open ends at the
+ * first event that shows work went on after it: a question or plan asked (Claude worked), Codex's
+ * start, verdict or none, and every moment of the checks, the tests and the pull request. None of
+ * these comes while a run waits on the limit, which nothing of the run's goes on beside but a
+ * step's own wait. What may come then ends no wait: the wait's own note again (`limit_start`), a
+ * person's answer or message (a person answers when they will, also while a merge beside the
+ * session waits), and any event the fold does not know. Bounded: RUN_STEPS_MAX steps.
  *
  * Browser-safe.
  */
@@ -77,6 +85,8 @@ export interface FoldEvent {
   verdict?: ReviewVerdict;
   round?: number;
   by?: string;
+  /** On an answer: Autopilot gave it by itself (Settings, Runs), so the wait was nobody's turn. */
+  auto?: boolean;
   askId?: string;
   ask?: { askId: string; kind: AskKind };
 }
@@ -212,13 +222,31 @@ export function foldSteps(events: readonly FoldEvent[]): Folded {
     return false;
   };
   const mark = (k: MarkKind) => marks.push({ k, from: now });
+  /** Work went on: a wait on the limit still open lost its end, and ends now. */
+  const resumed = () => {
+    while (close("limit"));
+  };
 
   for (const event of ordered) {
     now = Math.max(now, timeOf(event));
     if (event.kind === "end") break;
     if (event.kind === "ask" && event.ask) {
       known = true;
+      resumed();
       open("person", { turn: event.ask.kind, askId: event.ask.askId });
+      continue;
+    }
+    if (event.kind === "answer" && event.askId !== undefined && event.auto === true) {
+      // Autopilot answered by itself (Settings, Runs): nobody's turn, and no person's wait. The
+      // seconds from the ask to the answer are Claude's, as if it had not asked.
+      known = true;
+      const asked = stack.find((one) => one.k === "person" && one.facts.askId === event.askId);
+      if (asked) {
+        asked.k = "claude";
+        for (const one of asked.pieces) one.k = "claude";
+        asked.facts = {};
+        close("claude", {}, (one) => one === asked);
+      }
       continue;
     }
     if (event.kind === "answer" && event.askId !== undefined) {
@@ -230,6 +258,7 @@ export function foldSteps(events: readonly FoldEvent[]): Folded {
     }
     if (event.kind === "review" && event.verdict !== undefined) {
       known = true;
+      resumed();
       const facts = { verdict: event.verdict, ...(event.round ? { round: event.round } : {}) };
       if (!close("codex", facts)) {
         // Its start was lost: the review counts, with no time.
@@ -240,6 +269,7 @@ export function foldSteps(events: readonly FoldEvent[]): Folded {
     const tag = tagOf(event);
     if (tag === null) continue;
     known = true;
+    if (tag !== "limit_start" && tag !== "limit_end") resumed();
     switch (tag) {
       case "codex_start":
         close("codex");

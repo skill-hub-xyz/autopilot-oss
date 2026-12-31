@@ -9,13 +9,13 @@ import {
   pricesWords,
   tokenExact,
   tokenWords,
-  usageModelWords,
   type UsageCompany,
   type UsageWindow,
   type WindowCompany,
 } from "@autopilot/core/screens";
 import { Card } from "../../components/Card";
 import { plural } from "../../lib/format";
+import { usageModelNameIn, useModels } from "../../lib/models";
 
 /**
  * Runners' "Used in the last 30 days": for each company, each model with its tokens, its cost and
@@ -49,6 +49,7 @@ function costTitle(company: UsageCompany, cost: { costUsd: number | null; costMi
 }
 
 function Company({ company }: { company: WindowCompany }) {
+  const models = useModels();
   const { name } = USAGE_COMPANIES[company.company];
   return (
     <section className="runners-used__company" aria-label={name}>
@@ -62,7 +63,7 @@ function Company({ company }: { company: WindowCompany }) {
       <ul className="runners-used__models" role="list">
         {company.models.map((model) => (
           <li key={model.model ?? ""} className="runners-used__model">
-            <span className="runners-used__model-name">{usageModelWords(company.company, model.model)}</span>
+            <span className="runners-used__model-name">{usageModelNameIn(models, company.company, model.model)}</span>
             <span className="runners-used__figures">
               <span title={tokenExact(model.tokens)}>{tokenWords(model.tokens)}</span>
               <span title={costTitle(company.company, model)}>{modelCost(company.company, model)}</span>

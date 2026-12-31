@@ -1,12 +1,13 @@
 import { isRecord, repositories, type MembersAccess, type NoAccessWhy, type Role } from "@autopilot/core";
 import type { WebConfig } from "../../config";
 import { safeReason } from "../../errors";
+import { setupApp } from "../../first-run";
 import type { Deps } from "../../ports";
 import { moveStamp, sinceChange } from "../../stamp";
 
 /**
  * Who may come in: the accounts set at install (WEB_ADMIN_IDS, always admins) and the members of
- * the GitHub organization that owns the repositories, read with the App's Members permission.
+ * the install's GitHub organization (teamOrg), read with the App's Members permission.
  * Owners of the organization are admins; everyone else in it is a member.
  *
  * The tick reads the organization's members once a minute and keeps them in the bucket, so each
@@ -55,11 +56,25 @@ export interface KeptMembers {
 export type Entry = { role: Role; fixed: boolean } | { refused: NoAccessWhy };
 
 /**
- * The organization whose members come in: the one that owns the repositories, as Settings,
- * Repositories has them (the first one's owner). None until one is added: then only the
- * accounts set at install come in.
+ * The organization whose members come in: the account the install's GitHub App belongs to, when
+ * setup made that App and it is still the one in use. Setup's App is private, so GitHub installs
+ * it on its owner's account alone, and every repository it can work on is that account's; the
+ * order of Settings, Repositories changes nothing. Its id unreadable for a moment, it is still
+ * taken. Otherwise (an install set up without setup, as production is, or another App put in its
+ * place in Settings) the owner of the first repository there, as before. None until one is
+ * known: then only the accounts set at install come in.
  */
-export const teamOrg = (): string => repositories()[0]?.owner ?? "";
+export async function teamOrg(deps: Deps): Promise<string> {
+  const app = setupApp(deps);
+  if (app) {
+    const inUse = await deps.secrets().then(
+      (secrets) => secrets.githubAppId,
+      () => null,
+    );
+    if (inUse === null || inUse === String(app.id)) return app.owner;
+  }
+  return repositories()[0]?.owner ?? "";
+}
 
 const NEVER = new Date(0).toISOString();
 
@@ -89,7 +104,7 @@ async function readKept(deps: Deps): Promise<{ doc: KeptMembers | null; etag: st
   const read = await objects.getJsonTagged(MEMBERS_KEY);
   if (!read) return { doc: null, etag: null };
   const doc = membersOf(read.value);
-  return { doc: doc && doc.org === teamOrg() ? doc : null, etag: read.etag };
+  return { doc: doc && doc.org === (await teamOrg(deps)) ? doc : null, etag: read.etag };
 }
 
 /**
@@ -105,7 +120,7 @@ export async function keptMembers(deps: Deps): Promise<KeptMembers | null> {
     memory.members = { at: deps.now(), doc };
     return doc;
   } catch (error) {
-    deps.recent.note("team", `who is in ${teamOrg()} could not be read from the bucket: ${safeReason(error)}`);
+    deps.recent.note("team", `who is in ${await teamOrg(deps)} could not be read from the bucket: ${safeReason(error)}`);
     return held?.doc ?? null;
   }
 }
@@ -167,7 +182,7 @@ export async function refreshMembers(deps: Deps): Promise<string> {
   const now = deps.now();
   if (memory.membersReadAt !== undefined && now - memory.membersReadAt < MEMBERS_READ_MS) return "";
   memory.membersReadAt = now;
-  const org = teamOrg();
+  const org = await teamOrg(deps);
   if (!org) return "";
   try {
     const before = await readKept(deps);
@@ -208,7 +223,7 @@ export async function refreshMembers(deps: Deps): Promise<string> {
 export async function keepMember(deps: Deps, member: { id: number; login: string; avatarUrl: string | null; owner: boolean }): Promise<void> {
   const objects = deps.ui.team.objects;
   if (!objects) return;
-  const org = teamOrg();
+  const org = await teamOrg(deps);
   if (!org) return;
   try {
     for (let attempt = 0; attempt < 3; attempt++) {

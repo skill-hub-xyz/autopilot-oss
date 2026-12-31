@@ -118,7 +118,7 @@ async function draftInput({ claims, deps }: TaskCall<DraftClaims>): Promise<Http
  * One token that reads the draft's repositories and writes to none, and where each one is.
  * A string says why there is none.
  */
-async function readAccess(
+export async function readAccess(
   keys: readonly RepoKey[],
   deps: Deps,
 ): Promise<Pick<DraftInput, "repos" | "github"> | string> {

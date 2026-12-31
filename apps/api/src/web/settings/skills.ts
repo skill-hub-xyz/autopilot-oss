@@ -3,6 +3,9 @@ import {
   LIBRARY_SKILLS,
   IMPORT_SAID,
   repositories,
+  boundImport,
+  boundSettings,
+  importIdOf,
   liveImport,
   repoByKey,
   SKILLS_SAID,
@@ -16,6 +19,7 @@ import {
   type ImportedRow,
   newerOf,
   type KeptRepoSkills,
+  type RepoSkillSettings,
   type RepoSkillsRow,
   type SkillsSettingsData,
   type SkillsSettingsDoc,
@@ -83,13 +87,14 @@ function importedRows(imported: KeptImported, doc: SkillsSettingsDoc): ImportedR
     .filter((skill) => skill.removed === undefined)
     .map((skill) => ({
       name: skill.name,
+      id: importIdOf(skill),
       description: skill.description,
       source: { ...skill.source },
       commit: skill.commit,
       committedAt: skill.committedAt,
       addedBy: skill.addedBy,
       addedAt: skill.addedAt,
-      on: onFor(skill.name, doc),
+      on: onFor(skill.name, doc, imported.doc),
       programs: skill.counts.programs,
       ...(skill.moved ? { moved: { by: skill.moved.by, at: skill.moved.at } } : {}),
     }));
@@ -98,7 +103,10 @@ function importedRows(imported: KeptImported, doc: SkillsSettingsDoc): ImportedR
 function dataOf(doc: SkillsSettingsDoc, canSave: boolean, unreadable = false, imported: KeptImported | null = null, whyNot: string = SKILLS_SAID.noBucket): SkillsSettingsData {
   const repos: RepoSkillsRow[] = workedOn().map(({ repo, key }) => {
     const kept = doc.repos[repoSkillsKey(repo)];
-    return { repo, key, settings: repoSkillSettingsIn(doc, repo), savedBy: kept?.by ?? null, savedAt: kept?.at ?? null, revision: revisionOf(kept) };
+    // Only the switches on for the very record they were turned on for: a later add of the same
+    // name shows off, and a save leaves it off. With the library unreadable, as kept.
+    const settings = imported === null || imported.unreadable ? repoSkillSettingsIn(doc, repo) : boundSettings(repoSkillSettingsIn(doc, repo), imported.doc);
+    return { repo, key, settings, savedBy: kept?.by ?? null, savedAt: kept?.at ?? null, revision: revisionOf(kept) };
   });
   return {
     library: LIBRARY_SKILLS.map((skill) => ({ ...skill, suits: [...skill.suits], roles: [...skill.roles] })),
@@ -148,6 +156,12 @@ export async function getSkillsSettings({ deps, who }: WebCall): Promise<HttpRes
   }
 }
 
+/** The settings as kept: each import on with the id of its record, and nothing of the old rule. */
+function savedOf(settings: RepoSkillSettings, ids: Record<string, string>): RepoSkillSettings {
+  const { importedIds: _sent, importedUpTo: _upTo, ...rest } = settings;
+  return { ...rest, ...(Object.keys(ids).length > 0 ? { importedIds: ids } : {}) };
+}
+
 /** PUT /api/settings/skills: one repository's settings, whole. It answers the tab, read again. */
 export async function saveSkillsSettings({ body, who, deps }: WebCall): Promise<HttpResponse> {
   if (!isRecord(body) || typeof body.repo !== "string") return refuse(SKILLS_SAID.unreadable);
@@ -162,11 +176,23 @@ export async function saveSkillsSettings({ body, who, deps }: WebCall): Promise<
   try {
     const imported = await readImportedOnly(objects);
     const switched = checked.value.imported ?? [];
+    // Each switch on names the very record it is on for (importedIds), set here, never as sent.
+    const ids: Record<string, string> = {};
     if (switched.length > 0) {
       if (imported.unreadable) return refuse(IMPORT_SAID.unreadable, 409);
-      if (switched.some((name) => !liveImport(imported.doc, name))) return refuse(IMPORT_SAID.notLive);
+      const bound = boundSettings(repoSkillSettingsIn((await readKeptSkills(objects)).doc, target.repo), imported.doc);
+      for (const name of switched) {
+        const record = liveImport(imported.doc, name);
+        if (!record) return refuse(IMPORT_SAID.notLive);
+        // The record the page showed: a switch the page turned on for an add since removed is not
+        // carried over to a later add of the same name. A page that sends no id keeps only what was on.
+        const shown = checked.value.importedIds?.[name];
+        const was = boundImport(bound, imported.doc, name);
+        if (shown === undefined ? was !== record : shown !== importIdOf(record)) return refuse(IMPORT_SAID.notLive);
+        ids[name] = importIdOf(record);
+      }
       // Newly on: not a name one of the repository's own skills has (the list the Send sheet reads).
-      const before = (await readKeptSkills(objects)).doc.repos[repoSkillsKey(target.repo)]?.imported ?? [];
+      const before = bound.imported ?? [];
       const fresh = switched.filter((name) => !before.includes(name));
       const named = fresh.length > 0 ? repoByKey(target.key ?? "") : undefined;
       if (named) {
@@ -191,7 +217,7 @@ export async function saveSkillsSettings({ body, who, deps }: WebCall): Promise<
       }
       const next: SkillsSettingsDoc = {
         v: 1,
-        repos: { ...kept.doc.repos, [repoSkillsKey(target.repo)]: { ...checked.value, by: who.login, at } },
+        repos: { ...kept.doc.repos, [repoSkillsKey(target.repo)]: { ...savedOf(checked.value, ids), by: who.login, at } },
       };
       const written = await objects.putJsonIf(SKILLS_SETTINGS_KEY, next, kept.etag === null ? { ifNoneMatch: "*" } : { ifMatch: kept.etag });
       if (written !== null) {

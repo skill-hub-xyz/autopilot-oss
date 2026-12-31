@@ -3,6 +3,8 @@ import { chmod, mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
   HISTORY_LIMITS,
+  currentClaudeModel,
+  currentRunSkills,
   repositories,
   answerForClaude,
   answerParts,
@@ -32,9 +34,13 @@ import { HttpError, type FetchLike } from "@autopilot/connectors/http";
 import { PLAN_TOOLS, claudeEnv, runClaude, type TestDatabase } from "./claude";
 import type { ClaudeAccess } from "./claude-access";
 import { longTexts, type LongTexts } from "./long-text";
+import { RunContext, TICKETS_DIR, cloneCopy } from "./context";
+import { TicketFiles, type FilesPort } from "./ticket-files";
+import { publicFetch } from "./public-fetch";
 import type {
   ArchivePort,
   BaseFailuresPort,
+  ContextPort,
   ControlPort,
   ExplanationPort,
   ResumePort,
@@ -156,6 +162,10 @@ export interface RunnerContext {
     Partial<ResumePort> &
     Partial<ArchivePort> &
     Partial<ExplanationPort> &
+    // Another ticket's card and a read of another repository (context.ts). Without them, neither.
+    Partial<ContextPort> &
+    // A ticket's pictures and files, signed for the runner to download (ticket-files.ts). Without it, none.
+    Partial<FilesPort> &
     // What the repository's tests did on the base commit, kept between runs (steps/tests.ts).
     Partial<BaseFailuresPort> &
     // The check of the run's own change before the pull request (steps/pull-check.ts).
@@ -268,6 +278,16 @@ export interface RunnerContext {
   /** GitHub's API for the steps after the pull request: checks, logs, comments. Tests replace it. */
   fetchGitHub?: FetchLike;
   /**
+   * The download of a ticket's pictures and files from Linear's uploads (ticket-files.ts). Left
+   * out: the worker's check of public addresses, which follows no redirect. Tests replace it.
+   */
+  fetchFiles?: FetchLike;
+  /**
+   * The run's own ticket's pictures and files, once fetched for its session: every later step that
+   * calls Claude Code reads them too, and is told where they are (ticketFilesFor). Set by the run.
+   */
+  ticketFiles?: TicketFiles;
+  /**
    * Tests only: where the MCP gate listens (0: any free port), how often the session looks for
    * answers, and how long it waits on the person in all.
    */
@@ -350,6 +370,11 @@ export function keptWhen(at: string | undefined): string {
 
 /** Where the person's long answers are put for Claude, in the run's folder. */
 export const ANSWERS_DIR = "answers";
+/**
+ * Where the read-only copies of other repositories go (context.ts), in the run's folder: the
+ * runner's, beside the agent's folder and never inside its repository.
+ */
+export const OTHERS_DIR = "others";
 
 /** The history's answers, each whole where the whole was handed (TicketHistory.whole). */
 export function withWholeAnswers(history: TicketHistory): HandedAnswer[] {
@@ -376,8 +401,9 @@ export async function historyAnswerFiles(texts: LongTexts, history: TicketHistor
 /** The answer a picked-up session was paused for, as Claude is given it: in place, or as a file when long. */
 export async function answeredForClaude(texts: LongTexts, answered: { ask: Ask; record: AnswerRecord }): Promise<string> {
   const { ask, record } = answered;
-  const parts = answerParts(ask, record.answer, record.by);
-  return parts ? await texts.handOver("answer", ask.askId, parts) : answerForClaude(ask, record.answer, record.by);
+  const auto = record.auto === true;
+  const parts = answerParts(ask, record.answer, record.by, auto);
+  return parts ? await texts.handOver("answer", ask.askId, parts) : answerForClaude(ask, record.answer, record.by, auto);
 }
 
 /** What a run is told of its ticket's history, in a few words for the run's page. */
@@ -694,13 +720,15 @@ async function attempt(ctx: RunnerContext, held: Held): Promise<RunResult> {
   }
   // A session picked up from the shared disk goes by the settings and the author its run went by,
   // as its save holds them, when the input's are not that run's: the bucket could not say. The
-  // ticket's own pick of a model still holds (RunInput.authorPicked).
+  // ticket's own pick of a model still holds (RunInput.authorPicked). This run is a new start:
+  // an earlier model there is the one that took its place (core's currentClaudeModel), at the
+  // effort it was saved with, as the control function settles it for a run it can read.
   let givenSkills = input.skills;
   if (fromDisk && resume && input.settingsOf !== resume.runId) {
     const { skills: earlier, claude: author } = resume;
-    if (earlier) givenSkills = earlier;
+    if (earlier) givenSkills = currentRunSkills(earlier);
     if (author && !input.authorPicked) {
-      ctx.claudeModel = author.model;
+      ctx.claudeModel = currentClaudeModel(author.model) ?? author.model;
       ctx.claudeEffort = author.effort;
     }
     if (earlier || author) log.step(`Going by the settings run ${resume.runId} went by, as its save on the shared disk holds them`);
@@ -725,8 +753,12 @@ async function attempt(ctx: RunnerContext, held: Held): Promise<RunResult> {
       meta: historyMeta(history),
       note: head(
         [
-          ...history.answered.map((one) => `Answered on ${keptWhen(one.at)}: ${oneLine(answerSummary(one.ask, one.answer), 160)}`),
-          ...(history.plan ? [`Plan approved on ${keptWhen(history.plan.at)}: ${oneLine(history.plan.plan.summary, 160)}`] : []),
+          ...history.answered.map(
+            (one) => `${one.auto ? "Claude's recommended answer, taken by Autopilot" : "Answered"} on ${keptWhen(one.at)}: ${oneLine(answerSummary(one.ask, one.answer), 160)}`,
+          ),
+          ...(history.plan
+            ? [`Plan approved${history.plan.auto ? " by Autopilot, once Codex had reviewed it," : ""} on ${keptWhen(history.plan.at)}: ${oneLine(history.plan.plan.summary, 160)}`]
+            : []),
           ...history.notes.map((one) => `Note from run ${one.runId}: ${oneLine(one.text, 160)}`),
         ].join("\n") || "How earlier runs ended.",
         1_200,
@@ -903,6 +935,22 @@ async function attempt(ctx: RunnerContext, held: Held): Promise<RunResult> {
   await mkdir(answersDir, { mode: 0o755 });
   await chmod(answersDir, 0o755);
   const texts = longTexts(answersDir);
+  // The read-only copies of other repositories Claude asks for (context.ts): the runner's folder
+  // too, which Claude Code reads and cannot change. Empty until Claude asks; gone with the session.
+  const othersDir = path.join(ctx.workDir, OTHERS_DIR);
+  await mkdir(othersDir, { mode: 0o755 });
+  await chmod(othersDir, 0o755);
+  // The tickets' pictures and files (ticket-files.ts), in that folder too, which the copies' end
+  // leaves: the run's own, fetched before Claude Code starts, at every start of a worker.
+  const ticketFiles = new TicketFiles({
+    home: path.join(othersDir, TICKETS_DIR),
+    own: issue.key,
+    port: filesPortOf(ctx.control),
+    fetch: ctx.fetchFiles ?? publicFetch,
+    log,
+    events,
+  });
+  ctx.ticketFiles = ticketFiles;
 
   // The kept session, back where Claude Code looks for it, and the files Claude had changed.
   if (resume && kept) {
@@ -1075,6 +1123,10 @@ async function attempt(ctx: RunnerContext, held: Held): Promise<RunResult> {
     browser: browser === undefined ? undefined : browser === "mobile" ? "mobile" : "web",
   });
 
+  // The ticket's pictures and files, for Claude to open: a failure is a line in the prompt, never a stop.
+  checkpoint(ctx, "fetching the ticket's pictures and files");
+  await ticketFiles.fetchOwn();
+
   // 3. Claude Code, in a session with the person who watches the run: see session.ts. It asks
   // and sends its plan through Autopilot's own tools, and Codex reviews the plan first.
   checkpoint(ctx, "starting Claude Code");
@@ -1097,9 +1149,24 @@ async function attempt(ctx: RunnerContext, held: Held): Promise<RunResult> {
   // when long: Claude reads them, and the prompt says where.
   const historyFiles = await historyAnswerFiles(texts, history);
   const answeredText = resume?.answered ? await answeredForClaude(texts, resume.answered) : undefined;
+  // What Claude may find out beyond this repository: another ticket's card, a read of another
+  // repository with a token that only the runner holds.
+  const context = new RunContext({
+    calls: contextPortOf(ctx.control),
+    home: othersDir,
+    copy: cloneCopy({ exec: ctx.exec, env: runnerEnv(ctx), git: RUNNER_GIT, auth: gitAuthEnv, log }),
+    others: input.others ?? [],
+    log,
+    events,
+    mark,
+    files: ticketFiles,
+    ...(ctx.allowLocalRemote ? { allowLocalRemote: true } : {}),
+  });
+  const filesSection = await ticketFiles.section(mark);
   const session = new Session({
     runId: input.runId,
     port: sessionPortOf(ctx.control),
+    context,
     log,
     events,
     now: () => ctx.now(),
@@ -1165,6 +1232,7 @@ async function attempt(ctx: RunnerContext, held: Held): Promise<RunResult> {
               ...(answeredText === undefined ? {} : { answeredText }),
               ...(startNews ? { news: startNews } : {}),
               facts,
+              files: filesSection,
             })
           : agentPrompt(input, mark, asideShown, {
               session: true,
@@ -1178,6 +1246,7 @@ async function attempt(ctx: RunnerContext, held: Held): Promise<RunResult> {
               historyFiles,
               ...(startNews ? { news: startNews } : {}),
               facts,
+              files: filesSection,
             }),
         sessionId,
         resume: resume !== null,
@@ -1197,7 +1266,7 @@ async function attempt(ctx: RunnerContext, held: Held): Promise<RunResult> {
         ...(shotsDir !== null ? { dirs: [shotsDir] } : {}),
         // The skills' own files, which their SKILL.md says to read, and the person's long
         // answers: see ClaudeRun.readOnlyDirs.
-        readOnlyDirs: [...(skills.length > 0 || given.imported.given.length > 0 ? [skillsHome(ctx)] : []), answersDir],
+        readOnlyDirs: [...(skills.length > 0 || given.imported.given.length > 0 ? [skillsHome(ctx)] : []), answersDir, othersDir],
       },
       givenTools,
       session,
@@ -1206,6 +1275,8 @@ async function attempt(ctx: RunnerContext, held: Held): Promise<RunResult> {
     // An ask nobody waits for any more is withdrawn: the screens stop asking for it.
     session.finish();
     await saver?.end();
+    // The copies of other repositories go with the session: none is kept, none is saved.
+    await context.removeCopies();
   }
   await stopUser(ctx, ctx.agent);
   // The copy was left in a state nobody chose (see `news`): nothing of it is kept or pushed.
@@ -1719,7 +1790,7 @@ async function planAttempt(ctx: RunnerContext, input: PlanInput): Promise<RunRes
       ...(ctx.usage ? { usage: { tally: ctx.usage, step: "plan" as const } } : {}),
     },
     {
-      schema: planSchema(names, (input.chosen?.repos.length ?? 0) > 0),
+      schema: planSchema(names, input.chosen !== undefined),
       tools: PLAN_TOOLS,
       read: parsePlanReport,
       missing: "Claude Code finished but did not return its plan.",
@@ -1732,8 +1803,14 @@ async function planAttempt(ctx: RunnerContext, input: PlanInput): Promise<RunRes
   const account = head(report.summary.trim(), 2_400);
   const keyOf = (name: string) => repos.find((repo) => repo.name === name)?.key;
   // The person picked: their pick decides. Parts in other repositories are left out, and when the
-  // check named none of the picked ones, each picked one is a part of its own.
+  // check named none of the picked ones, each picked one is a part of its own. Answered in their
+  // own words alone, the check goes by the words and its own reading, and is not offered to ask again.
   const chosen = input.chosen && input.chosen.repos.length > 0 ? input.chosen.repos : null;
+  if (report.outcome === "needs_repository" && input.chosen !== undefined && chosen === null) {
+    // Asked anyway: the same question again would cost the person another answer and another run.
+    log.step("Could not tell the repository, even with the person's answer");
+    throw new Stop("blocked", `Claude Code could not tell which repository this ticket needs, even with your answer.\n\n${account}`.trim(), report.outside);
+  }
   if (report.outcome === "needs_repository" && chosen === null) {
     // Its question goes to the person with the candidates as options (the control function keeps
     // it as a question left for later); the ticket's next check has the answer.
@@ -1796,9 +1873,13 @@ async function planAttempt(ctx: RunnerContext, input: PlanInput): Promise<RunRes
 
 /**
  * The branch is pushed by now, and a branch without a pull request blocks the next try on
- * the same ticket. So one failed call does not end it: GitHub is asked whether the pull
- * request is there after all (an answer can get lost on the way back), and a failure that
- * may pass is tried again.
+ * the same ticket. So one failed call does not end it: a failure that may pass is tried again.
+ *
+ * The control function opens it (POST /runs/pull), in the name of the run's person where it
+ * can: asked again, it gives back the one it opened, so an answer lost on the way back costs
+ * nothing. A control function from before it did that has no such call: then the worker opens it
+ * itself with the App's token, as it always did, and GitHub is asked whether it is there after
+ * all when a call fails.
  */
 async function openPullRequest(
   ctx: RunnerContext,
@@ -1806,6 +1887,25 @@ async function openPullRequest(
 ): Promise<{ url: string; number: number }> {
   const waits = [3_000, 10_000];
   const sleep = ctx.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const asked = ctx.control.openPull?.bind(ctx.control);
+  if (asked) {
+    const { title, head, base, body } = request;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const opened = await asked({ title, head, base, body });
+        if (opened === null) break;
+        ctx.log.step(`The pull request is in ${opened.as === "person" ? "the name of the person whose run it is" : "Autopilot's own name"}`);
+        return { url: opened.url, number: opened.number };
+      } catch (error) {
+        ctx.log.step(`Opening the pull request failed: ${describe(error)}`);
+        const refused = error instanceof HttpError && error.status < 500 && error.status !== 429;
+        const wait = waits[attempt];
+        if (refused || wait === undefined || ctx.now() + wait >= ctx.deadlineAt) throw error;
+        await sleep(wait);
+      }
+    }
+    ctx.log.step("The control function opens no pull requests: the run opens it itself");
+  }
   for (let attempt = 0; ; attempt++) {
     try {
       return await ctx.openPull(request);
@@ -1942,6 +2042,23 @@ export function asideNames(
 
 // --- the session ----------------------------------------------------------------------
 
+/** The control function's route for a ticket's pictures and files, when it has one. */
+function filesPortOf(control: RunnerContext["control"]): FilesPort | null {
+  const { ticketFiles } = control;
+  if (!ticketFiles) return null;
+  return { ticketFiles: (ticket) => ticketFiles.call(control, ticket) };
+}
+
+/** The control function's routes for another ticket's card and a read of another repository, when it has both. */
+function contextPortOf(control: RunnerContext["control"]): ContextPort | null {
+  const { lookUp, readRepository } = control;
+  if (!lookUp || !readRepository) return null;
+  return {
+    lookUp: (key) => lookUp.call(control, key),
+    readRepository: (ask) => readRepository.call(control, ask),
+  };
+}
+
 /** The control function's session routes, when the run's control port has them all. */
 function sessionPortOf(control: RunnerContext["control"]): SessionPort | null {
   const { openAsk, closeAsk, parkAsk, answer, messages } = control;
@@ -2027,7 +2144,10 @@ async function giveImports(
   taken: { repo: readonly string[]; library: readonly string[] },
 ): Promise<StagedImports> {
   const imports = skills.runImports ?? [];
-  if (imports.length === 0) return { given: [], leftOut: [] };
+  // Those the control function could not give as the run started: said first, as left out.
+  const missing = skills.importsMissing ?? [];
+  if (missing.length > 0) ctx.log.step(`${missing.length} imported skill(s) left out as the run started: ${missing.map((one) => one.why).join(", ")}`);
+  if (imports.length === 0) return { given: [], leftOut: missing.map((one) => ({ ...one })) };
   const verdict = ctx.claude.throughRelay();
   const handed =
     verdict === null
@@ -2036,7 +2156,7 @@ async function giveImports(
   const staged = await stageImported(verdict, handed, staging, taken);
   if (verdict === null) ctx.log.step(`${imports.length} imported skill(s) left out: Claude's sign-in is within the agent's reach in this run`);
   else if (staged.leftOut.length > 0) ctx.log.step(`${staged.leftOut.length} imported skill(s) left out: ${staged.leftOut.map((one) => one.why).join(", ")}`);
-  return staged;
+  return { given: staged.given, leftOut: [...missing.map((one) => ({ ...one })), ...staged.leftOut] };
 }
 
 /**

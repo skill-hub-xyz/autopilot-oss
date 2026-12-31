@@ -9,6 +9,7 @@
     "./http": "./src/http.ts",
     "./linear": "./src/linear.ts",
     "./github": "./src/github.ts",
+    "./github-user": "./src/github-user.ts",
     "./aws": "./src/aws.ts",
     "./s3": "./src/s3.ts",
     "./github-pulls": "./src/github-pulls.ts",

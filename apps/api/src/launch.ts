@@ -15,25 +15,32 @@ import {
   type PlanClaims,
   type PlanScope,
   type RepoTarget,
+  type RunSkills,
   type TaskClaims,
   type TaskClaimsKind,
 } from "@autopilot/core";
 import { LaunchConflict, type TaskState } from "@autopilot/connectors/aws";
+import type { StopOutcome } from "@autopilot/connectors/worker-tasks";
 import type { LinearIssue } from "@autopilot/connectors/linear";
 import { keepRunStart } from "./run-record";
+import { keepLaunchCount, launchCountOf } from "./launch-count";
 import { keepBusiest } from "./insights-days";
 import { openRun } from "./usage-rollup";
 import { claudeEnvironment, sentOf, runChoiceFor, runSettingsOf, settingsForRun, type RunStart } from "./claude-choice";
 import { resumableRun, savedOn } from "./resume";
 import { safeReason } from "./errors";
+import { namesAnImport } from "./skill-imports";
 import * as say from "./messages";
 import { readNotes } from "./messages";
 import type { Deps, GitHubAppPort, RepoPort } from "./ports";
 import { BRANCH_LINE, REPO_LINE } from "./web/runs/notes";
 import { sayItStopped } from "./watch";
 import { closeParked, reopenParked, type ClosedParked, type SessionObjects } from "./web/runs/sessions";
+import { releasePostLease, takePostLease, type PostLease } from "./web/development/posts";
 import { runLimit } from "./web/settings/runs-at-once";
+import { withinWait } from "./web/settings/connector-config";
 import { runOwnerOf } from "./web/team/mine";
+import { ownPullOf } from "./web/development/own-pulls";
 import { chooseClaudeToken, tokenEnvironment } from "./web/team/claude-token";
 import { holdForToken, type HeldStart, type TokenWait } from "./held";
 
@@ -57,6 +64,18 @@ export const MAX_LAUNCH_ATTEMPTS = 3;
 /** For how long the requests that find a token held by nothing alive go on under one token. */
 export const SHARED_RETRY_MS = 10 * 60_000;
 
+/**
+ * The most a launch waits on what is kept of a run's start (its own record, its place in the
+ * daily sums, the most runs at once) before the ticket is told the run started. By then ECS has
+ * started the task, so the ticket must be told within the function's minute: a write that fails is
+ * tried three times, seconds apart (try-again.ts), and the bucket's client sets no time limit on a
+ * request, so one request that never answers would hold the launch to the minute's end. The keeping
+ * takes well under a second in the ordinary case. Past the limit it goes on by itself and the
+ * ticket is told: a start that is kept late, or never, is one whose write failed, which the run's
+ * end, its row and the sums already take (a record begun at its end, a run never opened).
+ */
+export const START_KEEPING_MS = 10_000;
+
 export type StartOutcome =
   | { outcome: "started"; runId: string; taskArn: string }
   | { outcome: "ignored" | "rejected" | "failed"; reason: string };
@@ -65,8 +84,18 @@ export type StartOutcome =
 export interface Launching {
   deps: Deps;
   issue: LinearIssue;
-  /** Autopilot's comments on the ticket, oldest first. Nothing is launched without them. */
+  /**
+   * Autopilot's comments on the ticket, oldest first, from its newest start over on (sinceStartOver
+   * in messages.ts): what every choice about the run reads. Nothing is launched without them.
+   */
   said: readonly string[];
+  /**
+   * Every one of them, a start over's earlier ones too: what ECS's token, the tasks in the way and
+   * the count of the ticket's start overs read (startOversIn). Never left out: a launch that knew
+   * only `said` would count no start over, and so be stood down, without a word, on every ticket
+   * that was ever started over.
+   */
+  all: readonly string[];
   runId: string;
   baseUrl: string;
   /** When the request that leads to this run arrived, in milliseconds. The token's expiry counts from here. */
@@ -117,17 +146,35 @@ async function inTheWay(
   announce: (taskArn: string, found?: true) => Promise<StartOutcome>,
   wrap: (body: string) => string,
 ): Promise<StartOutcome | null> {
-  const { deps, issue, runId, said } = at;
+  const { deps, issue, runId } = at;
+  const said = at.all ?? at.said;
+  // How many times the ticket was started over, as this launch read it: only a ticket started over
+  // has a run of an earlier beginning to look for.
+  const read = say.startOversIn(said);
+  const countOf = (run: string) => (read > 0 ? launchCountOf(deps, { runId: run, issueId: issue.id }) : Promise.resolve(null));
   let leaving = 0;
   let inProgress = false;
   for (const taskArn of await deps.launcher.findForIssue(issue.identifier)) {
     const state = await deps.launcher.describe(taskArn).catch(() => null);
-    // This very run's task, with nothing on the ticket: an earlier pass started it and
-    // died before it could say so. Finish what it began.
-    if (state?.runId === runId) return await announce(taskArn, true);
-    const ended = state?.runId;
-    if (ended && said.some((body) => say.saysEnded(body, ended))) leaving++;
-    else inProgress = true;
+    // This very run's task, with nothing on the ticket: an earlier pass started it and died before
+    // it could say so. Finish what it began, by what that pass read of the ticket.
+    if (state?.runId === runId) return await unlessStartedOver(at, (await countOf(runId)) ?? read, taskArn, () => announce(taskArn, true));
+    const other = state?.runId;
+    if (other && said.some((body) => say.saysEnded(body, other))) leaving++;
+    // A run whose launch read the ticket before its newest start over is over for the ticket: its
+    // launch stops its task, and its worker is refused every call. It is on its way out. Still
+    // listed, its stop may have failed: it is asked again, and this launch goes on all the same.
+    else if (other && ((await countOf(other)) ?? read) < read) {
+      leaving++;
+      await standDownAgain(at, taskArn, other);
+    } else inProgress = true;
+  }
+  // A later pass of a run whose launch read the ticket before its newest start over (the first pass
+  // kept what it read, launch-count.ts): over before it began. Nothing is done, and nothing is said.
+  const kept = await countOf(runId);
+  if (kept !== null && kept < read) {
+    deps.recent.note("launch", `run ${runId}: ${issue.identifier} was started over since its launch first read it: not started, nothing said`);
+    return { outcome: "ignored", reason: "the ticket was started over since this run's launch read it" };
   }
   if (inProgress) {
     return await rejected(
@@ -156,6 +203,108 @@ async function watch(at: Launching, taskArn: string): Promise<void> {
 const taskIdOf = (taskArn: string) => taskArn.split("/").pop() ?? taskArn;
 
 /**
+ * A run's start, once its task is started: made with the lease on the ticket's posts held
+ * (web/development/posts.ts), the one a start over is written under. The ticket is looked at
+ * again first. Started over more times than `read`, what the run's launch read (its token says
+ * the same), the run began before that start over and is over before it began: its task is
+ * stopped, nothing of its start is kept, no start note is written and no watch asked for, and the
+ * launch answers as one that was not wanted. Otherwise `then`, the keeping and the start note,
+ * with the lease still held: no start over comes between the look and the note, so the note lands
+ * before the start over, or not at all.
+ *
+ * The lease is waited for as a post waits for it, about six seconds, and is held a moment in the
+ * ordinary case. Still held by another post then, or not to be had, or the ticket not to be read
+ * again, the run starts and is said as before: a launch is not made to fail for it. Its token's
+ * count still has its worker refused once the ticket was started over.
+ */
+async function unlessStartedOver(
+  at: Launching,
+  read: number,
+  taskArn: string,
+  then: () => Promise<StartOutcome>,
+): Promise<StartOutcome> {
+  const { deps, issue, runId } = at;
+  const writes = deps.ui.development.writes;
+  let lease: PostLease | null = null;
+  if (writes) {
+    lease = await takePostLease(deps, writes, issue.identifier).catch((error: unknown) => {
+      deps.recent.note("launch", `the lease on ${issue.identifier}'s posts could not be taken for run ${runId}'s start: ${safeReason(error)}`);
+      return null;
+    });
+    if (!lease) deps.recent.note("launch", `run ${runId}'s start was looked at and said without the lease on ${issue.identifier}'s posts`);
+  }
+  try {
+    const now = await (async () => (await deps.linear()).commentBodies(issue.id))().catch((error: unknown) => {
+      deps.recent.note("launch", `${issue.identifier} could not be looked at again before run ${runId}'s start note: ${safeReason(error)}`);
+      return null;
+    });
+    if (now !== null && say.startOversIn(now) > read) return await standDown(at, taskArn);
+    return await then();
+  } finally {
+    if (lease && writes) await releasePostLease(deps, writes, lease);
+  }
+}
+
+/** How often a stand-down asks for its task's stop when the asking throws, and how long apart. */
+export const STAND_DOWN_TRIES = 3;
+export const STAND_DOWN_WAIT_MS = 250;
+
+/** What ECS is told of a task stood down, or asked again to stop: it shows it beside the task. */
+const startedOverReason = (issue: LinearIssue) => `${issue.identifier} was started over as the run started: stopped by Autopilot`;
+
+/** What a stop answered, for a note. */
+const stopWords = (stop: StopOutcome) => (stop.kind === "refused" ? `refused: ${stop.why}` : stop.kind);
+
+const STOOD_DOWN: StartOutcome = { outcome: "ignored", reason: "the ticket was started over as the run started" };
+
+/**
+ * A run whose ticket was started over as it started: its task is stopped, and nothing is said on
+ * the ticket. A stop that throws is asked again, STAND_DOWN_WAIT_MS later, STAND_DOWN_TRIES times
+ * in all: the lease on the ticket's posts is held meanwhile, so no longer. An answer, a refusal
+ * too, is not asked again. Once every try threw, the task is the next launch's to ask again
+ * (inTheWay): nothing else stops it, and its worker, refused every call, hears of it only when it
+ * next calls, which a worker deep in Claude Code's work may not do for as long as its run takes.
+ */
+async function standDown(at: Launching, taskArn: string): Promise<StartOutcome> {
+  const { deps, issue, runId } = at;
+  const what = `run ${runId}: ${issue.identifier} was started over as the run started`;
+  let failed: unknown;
+  for (let tried = 1; tried <= STAND_DOWN_TRIES; tried++) {
+    if (tried > 1) await deps.sleep(STAND_DOWN_WAIT_MS);
+    try {
+      const stop = await deps.ui.runs.tasks.stopRun(taskIdOf(taskArn), runId, startedOverReason(issue));
+      const asked = tried > 1 ? `, asked ${tried} times` : "";
+      deps.recent.note("launch", `${what}, so its task was stopped (${stopWords(stop)}${asked}) and nothing was said on the ticket`);
+      return STOOD_DOWN;
+    } catch (error) {
+      failed = error;
+    }
+  }
+  deps.recent.note(
+    "launch",
+    `${what}, and its task could not be stopped in ${STAND_DOWN_TRIES} tries: ${safeReason(failed)}. Its worker is refused every call, the ticket's next launch asks for its stop again, and nothing was said on the ticket`,
+  );
+  return STOOD_DOWN;
+}
+
+/**
+ * A live task of a run whose launch read the ticket before its newest start over, and whose end
+ * the ticket does not have: its launch stood it down, and the stop may have failed. It is asked to
+ * stop again, once, best effort: the launch that finds it goes on whatever the answer, and never
+ * fails for it.
+ */
+async function standDownAgain(at: Launching, taskArn: string, other: string): Promise<void> {
+  const { deps, issue, runId } = at;
+  const what = `run ${other}: ${issue.identifier} was started over since its launch read it, and its task still runs`;
+  try {
+    const stop = await deps.ui.runs.tasks.stopRun(taskIdOf(taskArn), other, startedOverReason(issue));
+    deps.recent.note("launch", `${what}: asked to stop again (${stopWords(stop)})`);
+  } catch (error) {
+    deps.recent.note("launch", `${what}: it could not be asked to stop again (${safeReason(error)}), and run ${runId} goes on`);
+  }
+}
+
+/**
  * What ECS is given to tell one launch from another. ECS starts one task for a token, hands
  * the same task back when the very same request comes again, and refuses a different
  * request under the same token.
@@ -166,14 +315,18 @@ const taskIdOf = (taskArn: string) => taskArn.split("/").pop() ?? taskArn;
  * label added twice in one second, or a label added in the moment a plan goes from one part
  * to the next. Under one token ECS takes the first and refuses the other.
  *
- * Only an ending makes the token a new one. A note that a run started does not, and neither
- * does one that a request was turned away: while the task is alive, each would open the
- * ticket to a second task.
+ * Only an ending makes the token a new one, and a start over. A note that a run started does
+ * not, and neither does one that a request was turned away: while the task is alive, each would
+ * open the ticket to a second task.
  */
-function launchToken(issueId: string, said: readonly string[]): string {
+function launchToken(issueId: string, said: readonly string[], startOvers = 0): string {
   const ended = say.lastEndedRun(said);
   const state = ended ? `${ended} ended` : "no run has ended";
-  return createHash("sha256").update(`launch\n${issueId}\n${state}`).digest("hex");
+  // A start over makes it a new one too: a launch of the new beginning is never held for the task of
+  // one that read the ticket before it, which stops its task (unlessStartedOver). A ticket never
+  // started over has the token it always had.
+  const over = startOvers > 0 ? `\n${startOvers} start overs` : "";
+  return createHash("sha256").update(`launch\n${issueId}\n${state}${over}`).digest("hex");
 }
 
 /**
@@ -221,30 +374,43 @@ async function startTask(
   const closed = await closeEarlierAsk(at);
   // ECS gave a task, or this run's own was found: from here on the ask stays closed.
   let launched = false;
+  const startOvers = run.claims.startOvers ?? say.startOversIn(at.all ?? at.said);
   const announced = async (taskArn: string, found?: true) => {
     launched = true;
+    // Looked at again under the lease first: a run whose ticket was started over as it started keeps nothing.
+    return await unlessStartedOver(at, startOvers, taskArn, () => keptThenSaid(taskArn, found));
+  };
+  const keptThenSaid = async (taskArn: string, found?: true) => {
     // The run's own record begins (run-record.ts), and it is open in the daily sums until it
-    // hands in its result (usage-rollup.ts). Neither ever throws.
-    const sent = await sentOf(deps, issue.identifier);
-    await keepRunStart(deps, runId, {
-      ticket: issue.identifier,
-      title: issue.title,
-      kind: run.kind,
-      repos: run.repos,
-      model: run.claude.model,
-      effort: run.claude.effort,
-      sentBy: sent?.by ?? null,
-      sentAt: sent?.at ?? null,
-      // Whose run it is: the ticket's assignee as it starts, and the person linked to them (Team, step 2).
-      owner,
-      // Who created the ticket: whose it is when nobody has it and nobody sent it (core's whose.ts).
-      ...(issue.creator !== undefined ? { creator: issue.creator } : {}),
-      // Whose Claude plan it uses (Team, step 3): its worker hands it in again with its result.
-      plan: token.plan,
-    }, token.use === "own" ? token.kind : undefined);
-    await openRun(deps, runId, { key: issue.identifier, title: issue.title, repo: run.kind === "plan" ? null : (run.repos[0] ?? null) }, token.plan);
-    // Insights' most runs at once, counted as Runs at once counts them (insights-days.ts).
-    if (found === undefined) await keepBusiest(deps);
+    // hands in its result (usage-rollup.ts). None of it ever throws. Who sent it is taken first:
+    // a Send beyond the hour goes to one run only (sentOf).
+    const keeping = (async () => {
+      const sent = await sentOf(deps, issue.identifier, runId);
+      await keepRunStart(deps, runId, {
+        ticket: issue.identifier,
+        title: issue.title,
+        kind: run.kind,
+        repos: run.repos,
+        model: run.claude.model,
+        effort: run.claude.effort,
+        sentBy: sent?.by ?? null,
+        sentAt: sent?.at ?? null,
+        // Whose run it is: the ticket's assignee as it starts, and the person linked to them (Team, step 2).
+        owner,
+        // Who created the ticket: whose it is when nobody has it and nobody sent it (core's whose.ts).
+        ...(issue.creator !== undefined ? { creator: issue.creator } : {}),
+        // Whose Claude plan it uses (Team, step 3): its worker hands it in again with its result.
+        plan: token.plan,
+      }, token.use === "own" ? token.kind : undefined);
+      await openRun(deps, runId, { key: issue.identifier, title: issue.title, repo: run.kind === "plan" ? null : (run.repos[0] ?? null) }, token.plan);
+      // Insights' most runs at once, counted as Runs at once counts them (insights-days.ts).
+      if (found === undefined) await keepBusiest(deps);
+    })().catch((error: unknown) => deps.recent.note("launch", `what is kept of run ${runId}'s start was not kept: ${safeReason(error)}`));
+    // Kept first, so a pass that dies before it tells the ticket is done again whole; but never
+    // for longer than START_KEEPING_MS: the rest goes on by itself.
+    if ((await withinWait(keeping, START_KEEPING_MS)) === "late") {
+      deps.recent.note("launch", `what is kept of run ${runId}'s start was not kept within ${START_KEEPING_MS / 1000} s: the ticket is told now, and it goes on`);
+    }
     return await announce(taskArn, found);
   };
   // A run on its person's own token has the person in its run token: with it, and only with it,
@@ -253,7 +419,7 @@ async function startTask(
   const claims: RunClaims = { ...run.claims, ...(token.use === "own" ? { person: token.plan.person } : {}) };
   const runToken = signRunToken(claims, (await deps.secrets()).runTokenKey);
   try {
-    return await launchUnder(at, { ...environment, AUTOPILOT_RUN_TOKEN: runToken, ...tokenEnvironment(token) }, announced, wrap);
+    return await launchUnder(at, { ...environment, AUTOPILOT_RUN_TOKEN: runToken, ...tokenEnvironment(token) }, announced, wrap, startOvers);
   } catch (error) {
     // Nothing was started (ECS failed, or held the ticket for runs that stopped): the ask is put
     // back as it was, answerable. A request turned away for another's task is no throw: that
@@ -283,10 +449,11 @@ async function launchUnder(
   environment: Record<string, string>,
   announce: (taskArn: string, found?: true) => Promise<StartOutcome>,
   wrap: (body: string) => string,
+  startOvers: number,
 ): Promise<StartOutcome> {
   const { deps, issue, runId } = at;
   const tried = new Set<string>();
-  let token = launchToken(issue.id, at.said);
+  let token = launchToken(issue.id, at.all ?? at.said, startOvers);
   for (let attempt = 1; ; attempt++) {
     tried.add(token);
     const got = await deps.launcher
@@ -325,7 +492,7 @@ async function launchUnder(
       for (const { state } of holders) {
         if (state?.runId) await sayItStopped({ runId: state.runId, issueId: issue.id }, state, deps);
       }
-      next = launchToken(issue.id, await (await deps.linear()).commentBodies(issue.id));
+      next = launchToken(issue.id, await (await deps.linear()).commentBodies(issue.id), startOvers);
     }
     token = tried.has(next) ? sharedRetryToken(token, at.issuedAt) : next;
   }
@@ -342,7 +509,8 @@ async function launchUnder(
  */
 async function closeEarlierAsk(at: Launching): Promise<{ sessions: SessionObjects; runId: string; closed: ClosedParked } | null> {
   const sessions = at.deps.ui.runs.sessions ?? null;
-  const notes = readNotes(at.said);
+  // Every note: a run before a start over still holds the question it left.
+  const notes = readNotes(at.all ?? at.said);
   const earlier = notes.findLast((note) => note?.state === "started")?.runId;
   if (!sessions || earlier === undefined || earlier === at.runId || !RUN_ID.test(earlier)) return null;
   // A run still going (pausing, say) keeps its question: ECS starts no second task for the ticket.
@@ -357,6 +525,7 @@ async function closeEarlierAsk(at: Launching): Promise<{ sessions: SessionObject
  * branch is at, when GitHub says.
  */
 async function ownOpenPull(
+  deps: Deps,
   github: RepoPort,
   app: GitHubAppPort,
   number: number,
@@ -366,8 +535,12 @@ async function ownOpenPull(
   const pull = await github.pull(number);
   if (pull?.state !== "open" || pull.head?.ref !== branch) return null;
   if (pull.head.repo?.toLowerCase() !== repo.toLowerCase()) return null;
+  const adds = { number: pull.number, url: pull.url, sha: pull.head.sha ?? null };
   const { slug } = await app.describe();
-  return pull.author === `${slug}[bot]` ? { number: pull.number, url: pull.url, sha: pull.head.sha ?? null } : null;
+  if (pull.author === `${slug}[bot]`) return adds;
+  // Opened in the name of the person whose run it was: Autopilot's own by its record (own-pulls.ts).
+  const [owner = "", name = ""] = repo.split("/");
+  return (await ownPullOf(deps, owner, name, pull.number, true)) ? adds : null;
 }
 
 /**
@@ -454,6 +627,8 @@ export async function launchCodeRun(
 
   // Read once the task is started, or by a later pass that finds it started: the same pick.
   let claude: ClaudeChoice | undefined;
+  // The skills the run goes by, once settled: its note never names an imported skill picked.
+  let skills: RunSkills | undefined;
   let addsTo: { url: string; sha: string | null } | undefined;
   // Where the task was started, as kept with the run's settings by the pass that started it.
   let started: RunStart | undefined;
@@ -468,6 +643,7 @@ export async function launchCodeRun(
   const recall = async (): Promise<void> => {
     const kept = await runSettingsOf(deps, { runId, issueId: issue.id, repo });
     if (kept) claude ??= kept.claude;
+    if (kept) skills ??= kept.skills;
     started ??= kept?.start;
     if (started || continues === undefined) return;
     try {
@@ -475,7 +651,7 @@ export async function launchCodeRun(
       const installationId = await app.repoInstallationId(target.owner, target.name);
       if (installationId === null) return;
       const reader = await app.createRepoToken(installationId, target.name, "review");
-      const adds = await ownOpenPull(deps.repo(reader.token, target.owner, target.name), app, continues, repo, branch);
+      const adds = await ownOpenPull(deps, deps.repo(reader.token, target.owner, target.name), app, continues, repo, branch);
       if (adds === null) return;
       addsTo = { url: adds.url, sha: null };
       resumes = resumableRun(at.said, repo, branch, adds.number) ?? undefined;
@@ -488,7 +664,8 @@ export async function launchCodeRun(
     if (started) ({ branch, resumes, addsTo } = started);
     await watch(at, taskArn);
     claude ??= (await runSettingsOf(deps, { runId, issueId: issue.id, repo }))?.claude ?? (await runChoiceFor(deps, issue.identifier, repo, resumes));
-    await at.comment(say.startedComment({ repo, branch, runId, taskId: taskIdOf(taskArn), part, claude, resumes, addsTo }));
+    const skillImported = claude.skill !== undefined && (await namesAnImport(deps, claude.skill, skills, "launch"));
+    await at.comment(say.startedComment({ repo, branch, runId, taskId: taskIdOf(taskArn), part, claude, skillImported, resumes, addsTo }));
     return { outcome: "started", runId, taskArn };
   };
 
@@ -511,7 +688,7 @@ export async function launchCodeRun(
   const reader = await app.createRepoToken(installationId, target.name, continues ? "review" : "read");
   const github = deps.repo(reader.token, target.owner, target.name);
   const exists = await github.branchExists(branch);
-  const adds = exists && continues ? await ownOpenPull(github, app, continues, repo, branch) : null;
+  const adds = exists && continues ? await ownOpenPull(deps, github, app, continues, repo, branch) : null;
   // A branch an earlier run of the ticket saved Claude's work to is not in the way: this run
   // builds on it (resume.ts).
   const saved = exists && adds === null ? savedOn(at.said, repo, branch) : null;
@@ -532,6 +709,10 @@ export async function launchCodeRun(
   resumes = moved ? undefined : (resumableRun(at.said, repo, branch, adds?.number) ?? undefined);
   if (adds !== null) addsTo = { url: adds.url, sha: adds.sha };
 
+  // What the launch read of the ticket's start overs, kept with the run before its task is asked
+  // for: a later pass goes by the first's (launch-count.ts). Kept before the settings below, so a
+  // later pass never goes by a count read after the start it goes by.
+  const startOvers = await keepLaunchCount(deps, { runId, issueId: issue.id }, say.startOversIn(at.all ?? at.said));
   // Read once, and kept with the run: its input goes by the same (settingsForRun). Kept once: a
   // pass that finds another pass of this run kept them first goes by that one's start for all it
   // does next, the task's token and its start note, so whichever launch ECS takes, the task, its
@@ -542,6 +723,7 @@ export async function launchCodeRun(
     ...(addsTo ? { addsTo } : {}),
   });
   claude = settings.claude;
+  skills = settings.skills;
   let continuing = adds?.number;
   let savedAt = saved;
   if (settings.start) {
@@ -562,6 +744,7 @@ export async function launchCodeRun(
     repo,
     branch,
     exp: Math.floor(at.issuedAt / 1000) + CODE_RUN_TOKEN_TTL_SECONDS,
+    startOvers,
     ...(plan ? { plan: plan.scope } : {}),
     ...(continuing !== undefined ? { continues: continuing } : {}),
     ...(resumes ? { resumes } : {}),
@@ -620,6 +803,8 @@ export async function launchPlanRun(at: Launching): Promise<StartOutcome> {
     issueId: issue.id,
     issueKey: issue.identifier,
     exp: Math.floor(at.issuedAt / 1000) + RUN_TOKEN_TTL_SECONDS,
+    // As a coding run's: what its launch read of the ticket's start overs, kept first.
+    startOvers: await keepLaunchCount(deps, { runId, issueId: issue.id }, say.startOversIn(at.all ?? at.said)),
   };
   return await startTask(
     at,
@@ -655,6 +840,11 @@ export const TASK_MINUTES: Readonly<Record<TaskClaimsKind, number>> = {
   "plan-read": 5,
   // A few checks and a few bytes uploaded: the card waits ten minutes (CHECK_LOST_MS).
   "runner-check": 5,
+  // One small Claude Code call on the model to add: the page reads it as failed after twelve (CHECK_LOST_MS).
+  "model-check": 5,
+  // Claude Code reads a few tickets and the code, and answers which waits for which: the Queue
+  // reads a check that has not reported after twenty as failed (batches.ts, checkGiveUpMs).
+  "queue-order": 15,
 };
 
 /** A task's claims before they have an expiry: each kind on its own. */
@@ -724,7 +914,10 @@ export async function launchTask(input: {
     return { outcome: "started", runId: claims.runId, taskArn: got.taskArns[0] ?? "" };
   }
   deps.recent.note("task", `started a ${claims.kind} task, ${claims.runId}`);
-  // Insights' most runs at once: it counts every task, as Runs at once does. Never throws.
-  await keepBusiest(deps);
+  // Insights' most runs at once: it counts every task, as Runs at once does. Never throws, and
+  // never holds the answer longer than a ticket's run waits on what is kept of its start.
+  if ((await withinWait(keepBusiest(deps), START_KEEPING_MS)) === "late") {
+    deps.recent.note("task", `the runs at once were not counted within ${START_KEEPING_MS / 1000} s for ${claims.runId}: it goes on`);
+  }
   return { outcome: "started", runId: claims.runId, taskArn: got };
 }

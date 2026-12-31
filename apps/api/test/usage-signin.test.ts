@@ -630,6 +630,20 @@ describe("the weekly ledger rebuilt once from the kept readings", () => {
     await usageFillTick(deps);
     expect(JSON.stringify(readUsageRollup(bucket.saved.get(USAGE_ROLLUP_KEY)))).toBe(once);
   });
+
+  it("is not marked done from kept readings that do not read", async () => {
+    const { deps } = setup({});
+    const bucket = taggedObjects();
+    const old = addToRollup(null, "ddddddddddd1", NOW - HOUR, [work()], { ticket: "ENG-42", repo: REPO, waits: [], readings: [] }, [], NOW)!;
+    delete old.ledgerVersion;
+    bucket.saved.set(USAGE_ROLLUP_KEY, old);
+    bucket.saved.set(PLAN_LIMIT_KEY, { v: 2, held: "by a later version" });
+    bucket.saved.set(USAGE_FILL_KEY, { v: 1, queue: [], read: [], fails: null, retryAt: 0, doneAt: NOW - HOUR, tags: { rollup: null, rows: null } });
+    withBucket(deps, bucket);
+    expect(await usageFillTick(deps)).not.toContain("weekly ledger rebuilt");
+    expect(readUsageRollup(bucket.saved.get(USAGE_ROLLUP_KEY))!.ledgerVersion).toBeUndefined();
+    expect(deps.recent.list().some((one) => one.outcome.includes("the weekly ledger was not rebuilt"))).toBe(true);
+  });
 });
 
 describe("Codex's runs from before its use was recorded", () => {

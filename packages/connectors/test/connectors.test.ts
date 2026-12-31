@@ -284,6 +284,113 @@ describe("Linear", () => {
     expect(await new LinearClient("k", none.fetchImpl).ticketBlocks("gone")).toBeNull();
   });
 
+  it("gives the tickets linked to one: what blocks it, and what is related to it either way, each once", async () => {
+    const source = (id: string, identifier: string, state: string) => ({
+      id,
+      identifier,
+      title: `Title of ${identifier}`,
+      url: `https://linear.app/acme/issue/${identifier}/x`,
+      team: { key: "ENG" },
+      state: { type: state },
+    });
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      body: {
+        data: {
+          issue: {
+            parent: source("b-2", "ENG-2", "started"),
+            relations: {
+              nodes: [
+                // This ticket blocks ENG-5: not one it needs.
+                { type: "blocks", relatedIssue: source("b-5", "ENG-5", "started") },
+                { type: "related", relatedIssue: source("b-6", "ENG-6", "completed") },
+                { type: "related", relatedIssue: source("b-633", "ENG-633", "started") },
+              ],
+            },
+            inverseRelations: {
+              nodes: [
+                { type: "blocks", issue: source("b-633", "ENG-633", "started") },
+                { type: "related", issue: source("b-7", "ENG-7", "backlog") },
+                { type: "duplicate", issue: source("b-8", "ENG-8", "started") },
+                { type: "related", issue: null },
+              ],
+            },
+          },
+        },
+      },
+    }));
+    const linked = await new LinearClient("k", fetchImpl).linkedTickets("issue-uuid-1");
+    expect(linked?.parent?.identifier).toBe("ENG-2");
+    expect(linked?.blockedBy.map((one) => one.identifier)).toEqual(["ENG-633"]);
+    expect(linked?.related.map((one) => one.identifier)).toEqual(["ENG-7", "ENG-6"]);
+    const { query } = sentTo(calls[0]!);
+    expect(query).toContain("parent { id identifier title url team { key } state { type } }");
+    expect(query).toContain("relations(first: 50)");
+    expect(query).toContain("inverseRelations(first: 50)");
+    expect(balanced(query)).toBe(true);
+    const none = fakeFetch(() => ({ body: { data: { issue: null } } }));
+    expect(await new LinearClient("k", none.fetchImpl).linkedTickets("gone")).toBeNull();
+    const down = fakeFetch(() => ({ status: 503, text: "upstream down" }));
+    expect((await failure(new LinearClient("k", down.fetchImpl).linkedTickets("x"))).status).toBe(503);
+  });
+
+  it("reads a ticket's pictures and files with their addresses signed, from its text and its attachments, and nothing else", async () => {
+    const signed = (id: string) => `https://uploads.linear.app/org-1/${id}/${id}?signature=sig-${id}`;
+    const description = [
+      "The new home screen, as designed:",
+      `![Home screen.png](${signed("a1")})`,
+      `![](${signed("a2")} "the dark one")`,
+      `The whole design is in [design-concept.zip](${signed("a3")}), and the [spec on Figma](https://www.figma.com/design/abc/Spec).`,
+      `See also <${signed("a4")}> and the same picture again: ![again](${signed("a1")}).`,
+      "The parent is ENG-12, its pull request https://github.com/acme/web/pull/31.",
+      "An upload over http is no upload: ![old](http://uploads.linear.app/org-1/x/x).",
+    ].join("\n");
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      body: {
+        data: {
+          issue: {
+            identifier: "ENG-42",
+            description,
+            attachments: {
+              nodes: [
+                { title: "flows.pdf", url: signed("b1") },
+                { title: "acme/web#31", url: "https://github.com/acme/web/pull/31" },
+                { title: "Sentry issue", url: "https://sentry.io/issues/1" },
+                { title: "  Wireframe.PNG ", url: signed("b2") },
+              ],
+            },
+          },
+        },
+      },
+    }));
+    const read = await new LinearClient("k", fetchImpl).ticketFiles("ENG-42", 600);
+    // The header asks Linear for addresses that open without the key, for ten minutes.
+    expect(calls[0]!.headers["public-file-urls-expire-in"]).toBe("600");
+    expect(calls[0]!.headers.authorization).toBe("k");
+    const { query, variables } = sentTo(calls[0]!);
+    expect(variables).toEqual({ id: "ENG-42" });
+    expect(query).toContain("attachments(first: 50) { nodes { title url } }");
+    expect(balanced(query)).toBe(true);
+    expect(read).toEqual({
+      identifier: "ENG-42",
+      files: [
+        { name: "Home screen.png", kind: "picture", from: "text", url: signed("a1") },
+        { name: "a2", kind: "picture", from: "text", url: signed("a2") },
+        { name: "design-concept.zip", kind: "file", from: "text", url: signed("a3") },
+        { name: "a4", kind: "file", from: "text", url: signed("a4") },
+        { name: "flows.pdf", kind: "file", from: "attachment", url: signed("b1") },
+        { name: "Wireframe.PNG", kind: "picture", from: "attachment", url: signed("b2") },
+      ],
+    });
+    // Unsigned, without the header: Linear's own addresses, for a card that names the files.
+    const plain = fakeFetch(() => ({ body: { data: { issue: { identifier: "ENG-42", description: "", attachments: { nodes: [] } } } } }));
+    expect(await new LinearClient("k", plain.fetchImpl).ticketFiles("ENG-42")).toEqual({ identifier: "ENG-42", files: [] });
+    expect(plain.calls[0]!.headers).not.toHaveProperty("public-file-urls-expire-in");
+    const gone = fakeFetch(() => ({ body: { errors: [{ message: "Entity not found: Issue" }] } }));
+    expect(await new LinearClient("k", gone.fetchImpl).ticketFiles("gone", 600)).toBeNull();
+    const down = fakeFetch(() => ({ status: 503, text: "upstream down" }));
+    expect((await failure(new LinearClient("k", down.fetchImpl).ticketFiles("x", 600))).status).toBe(503);
+  });
+
   it("answers that nothing blocks a ticket Linear does not have", async () => {
     const gone = fakeFetch(() => ({ body: { errors: [{ message: "Entity not found: Issue" }] } }));
     expect(await new LinearClient("k", gone.fetchImpl).blockedBy("gone")).toEqual([]);
@@ -431,6 +538,49 @@ describe("Linear", () => {
     ).toEqual([]);
   });
 
+  it("lists the board's tickets lightly, a page at a time, by the board's own filter", async () => {
+    const pages = [
+      {
+        nodes: [
+          { identifier: "ENG-42", completedAt: "2026-12-04T19:00:00.000Z", canceledAt: null, state: { type: "completed" } },
+          { identifier: "ENG-41", canceledAt: "2026-12-03T10:00:00.000Z", state: { type: "canceled" } },
+          { identifier: "ENG-40", state: null },
+        ],
+        pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
+      },
+      { nodes: [{ identifier: "ENG-39", completedAt: null, canceledAt: null, state: { type: "started" } }], pageInfo: { hasNextPage: false, endCursor: "cursor-2" } },
+    ];
+    const { fetchImpl, calls } = fakeFetch(() => ({ body: { data: { issues: pages[calls.length - 1] } } }));
+    const client = new LinearClient("lin_api_key", fetchImpl);
+    const first = await client.labelledTickets({ teamKey: "ENG", label: "autopilot", first: 250, after: null });
+    expect(first).toEqual({
+      tickets: [
+        { identifier: "ENG-42", stateType: "completed", overAt: "2026-12-04T19:00:00.000Z" },
+        { identifier: "ENG-41", stateType: "canceled", overAt: "2026-12-03T10:00:00.000Z" },
+        { identifier: "ENG-40", stateType: "", overAt: null },
+      ],
+      next: "cursor-1",
+    });
+    expect(await client.labelledTickets({ teamKey: "ENG", label: "autopilot", first: 250, after: "cursor-1" })).toEqual({
+      tickets: [{ identifier: "ENG-39", stateType: "started", overAt: null }],
+      next: null,
+    });
+    const asked = sentTo(calls[1]!);
+    expect(asked.variables).toEqual({ team: "ENG", label: "autopilot", first: 250, after: "cursor-1" });
+    expect(balanced(asked.query)).toBe(true);
+    // The very filter the board goes by, so the two cannot drift apart.
+    await client.board({ teamKey: "ENG", label: "autopilot", marker: "**Autopilot**", tickets: 40, notes: 10 }).catch(() => undefined);
+    const filterOf = (query: string) => /filter: (\{ team: .*? \} \})\n/.exec(query)?.[1];
+    expect(filterOf(asked.query)).toBe("{ team: { key: { eq: $team } }, labels: { name: { eqIgnoreCase: $label } } }");
+    expect(filterOf(asked.query)).toBe(filterOf(sentTo(calls[2]!).query));
+    // In the order they were made, which no change to a ticket moves: none slips between two pages.
+    expect(asked.query).toContain("orderBy: createdAt");
+    expect(sentTo(calls[2]!).query).toContain("orderBy: updatedAt");
+    // Only which each ticket is and how it stands: no notes, no people.
+    expect(asked.query).not.toContain("comments");
+    expect(asked.query).not.toContain("assignee");
+  });
+
   it("reads every note of one ticket, oldest first", async () => {
     const nodes = [
       { id: "c3", body: "third", createdAt: "2026-12-04T18:30:00.000Z" },
@@ -481,21 +631,22 @@ describe("Linear", () => {
 
   it("reads everyone's comments on a ticket, oldest first, each saying whether the key's account wrote it", async () => {
     const nodes = [
-      { body: "A person asks for blue.", createdAt: "2026-12-04T18:29:15.987Z", user: { isMe: false } },
-      { body: "**Autopilot** opened a pull request: x", createdAt: "2026-12-04T18:25:17.283Z", user: { isMe: true } },
-      { body: null, createdAt: "2026-12-04T18:30:00.000Z", user: null },
+      { id: "c-2", body: "A person asks for blue.", createdAt: "2026-12-04T18:29:15.987Z", user: { isMe: false } },
+      { id: "c-1", body: "**Autopilot** opened a pull request: x", createdAt: "2026-12-04T18:25:17.283Z", user: { isMe: true } },
+      { id: "c-3", body: null, createdAt: "2026-12-04T18:30:00.000Z", user: null },
     ];
     const { fetchImpl, calls } = fakeFetch(() => ({ body: { data: { issue: { comments: { nodes } } } } }));
     expect(await new LinearClient("k", fetchImpl).comments("issue-uuid-1")).toEqual([
-      { body: "**Autopilot** opened a pull request: x", createdAt: "2026-12-04T18:25:17.283Z", mine: true },
-      { body: "A person asks for blue.", createdAt: "2026-12-04T18:29:15.987Z", mine: false },
+      { id: "c-1", body: "**Autopilot** opened a pull request: x", createdAt: "2026-12-04T18:25:17.283Z", mine: true },
+      { id: "c-2", body: "A person asks for blue.", createdAt: "2026-12-04T18:29:15.987Z", mine: false },
       // An integration's comment has no user: it is not the account's own.
-      { body: "", createdAt: "2026-12-04T18:30:00.000Z", mine: false },
+      { id: "c-3", body: "", createdAt: "2026-12-04T18:30:00.000Z", mine: false },
     ]);
     const { query, variables } = sentTo(calls[0]!);
     expect(variables).toEqual({ id: "issue-uuid-1" });
     // The newest 250, whoever wrote them.
-    expect(query).toContain("comments(first: 250) { nodes { body createdAt user { isMe } } }");
+    // With their ids: Autopilot's own record names its notes by them.
+    expect(query).toContain("comments(first: 250) { nodes { id body createdAt user { isMe } } }");
     expect(query).not.toContain("filter");
     expect(balanced(query)).toBe(true);
 
@@ -532,6 +683,111 @@ describe("Linear", () => {
     expect(
       (await failure(new LinearClient("k", refused.fetchImpl).createComment("i", "b"))).message,
     ).toBe("Linear: the comment was not created");
+  });
+
+  it("posts a note under the id Autopilot gives it, and answers that id", async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      body: { data: { commentCreate: { success: true, comment: { id: "note-id-1" } } } },
+    }));
+    expect(await new LinearClient("k", fetchImpl).postNote("issue-uuid-1", "note-id-1", "**Autopilot** started.")).toBe("note-id-1");
+    expect(calls).toHaveLength(1);
+    const { query, variables } = sentTo(calls[0]!);
+    expect(variables).toEqual({ input: { id: "note-id-1", issueId: "issue-uuid-1", body: "**Autopilot** started." } });
+    expect(query).toContain("commentCreate(input: $input) { success comment { id } }");
+    expect(balanced(query)).toBe(true);
+  });
+
+  it("counts a note as posted when Linear refuses its id because it has it on that ticket", async () => {
+    const { fetchImpl, calls } = fakeFetch((call) =>
+      sentTo(call).query.includes("commentCreate")
+        ? { body: { errors: [{ message: "Entity already exists" }] } }
+        : { body: { data: { comment: { id: "note-id-1", issue: { id: "issue-uuid-1" } } } } },
+    );
+    expect(await new LinearClient("k", fetchImpl).postNote("issue-uuid-1", "note-id-1", "b")).toBe("note-id-1");
+    // Asked once, then looked up: never posted twice.
+    expect(calls.map((call) => sentTo(call).query.includes("commentCreate"))).toEqual([true, false]);
+    expect(sentTo(calls[1]!).variables).toEqual({ id: "note-id-1" });
+  });
+
+  it("posts a note without an id when Linear will not take the id, and answers Linear's own", async () => {
+    const { fetchImpl, calls } = fakeFetch((call) => {
+      const { query, variables } = sentTo(call);
+      if (!query.includes("commentCreate")) return { body: { errors: [{ message: "Entity not found: Comment" }] } };
+      return "id" in (variables as { input: object }).input
+        ? { status: 400, body: { errors: [{ message: "Argument Validation Error" }] } }
+        : { body: { data: { commentCreate: { success: true, comment: { id: "linears-own" } } } } };
+    });
+    expect(await new LinearClient("k", fetchImpl).postNote("issue-uuid-1", "note-id-1", "b")).toBe("linears-own");
+    expect(calls).toHaveLength(3);
+    expect(sentTo(calls[2]!).variables).toEqual({ input: { issueId: "issue-uuid-1", body: "b" } });
+  });
+
+  it("takes the account's own comment of the same words, made since the note was kept, as the note when Linear will not take its id", async () => {
+    // A post without the id got there before, and its answer was lost: Linear has it under its own id.
+    const since = "2027-01-15T08:00:00.000Z";
+    const linear = (own: { id: string; body: string; createdAt: string }[]) =>
+      fakeFetch((call) => {
+        const { query, variables } = sentTo(call);
+        if (query.includes("AutopilotCommentById")) return { body: { errors: [{ message: "Entity not found: Comment" }] } };
+        if (query.includes("AutopilotOwnComments")) return { body: { data: { issue: { comments: { nodes: own } } } } };
+        return "id" in (variables as { input: object }).input
+          ? { status: 400, body: { errors: [{ message: "Argument Validation Error" }] } }
+          : { body: { data: { commentCreate: { success: true, comment: { id: "linears-second" } } } } };
+      });
+    const posted = linear([
+      { id: "older-alike", body: "b", createdAt: "2027-01-15T07:59:59.000Z" },
+      { id: "linears-first", body: "b", createdAt: "2027-01-15T08:00:01.000Z" },
+      { id: "other-words", body: "c", createdAt: "2027-01-15T08:00:02.000Z" },
+    ]);
+    expect(await new LinearClient("k", posted.fetchImpl).postNote("issue-uuid-1", "note-id-1", "b", since)).toBe("linears-first");
+    // Asked once with the id, looked up by it, then among the account's own: never posted twice.
+    expect(posted.calls.map((call) => sentTo(call).query.includes("commentCreate"))).toEqual([true, false, false]);
+    expect(sentTo(posted.calls[2]!).variables).toEqual({ id: "issue-uuid-1" });
+
+    // Only one of the same words from before the note was kept: it is another note's, and this one is posted.
+    const before = linear([{ id: "older-alike", body: "b", createdAt: "2027-01-15T07:59:59.000Z" }]);
+    expect(await new LinearClient("k", before.fetchImpl).postNote("issue-uuid-1", "note-id-1", "b", since)).toBe("linears-second");
+    expect(before.calls).toHaveLength(4);
+    expect(sentTo(before.calls[3]!).variables).toEqual({ input: { issueId: "issue-uuid-1", body: "b" } });
+
+    // The account's own comments cannot be read: it is not known whether it got there, and Linear's no stands.
+    const unread = fakeFetch((call) => {
+      const { query, variables } = sentTo(call);
+      if (query.includes("AutopilotCommentById")) return { body: { errors: [{ message: "Entity not found: Comment" }] } };
+      if (query.includes("AutopilotOwnComments")) return { status: 500, text: "down" };
+      return "id" in (variables as { input: object }).input
+        ? { status: 400, body: { errors: [{ message: "Argument Validation Error" }] } }
+        : { body: { data: { commentCreate: { success: true, comment: { id: "linears-second" } } } } };
+    });
+    const error = await failure(new LinearClient("k", unread.fetchImpl).postNote("issue-uuid-1", "note-id-1", "b", since));
+    expect((error as HttpError).status).toBe(400);
+    expect(unread.calls).toHaveLength(3);
+  });
+
+  it("does not post a note again when its first post failed on the way, or Linear could not be asked about it", async () => {
+    // The first try may have got there: only Linear's no, and its word that it has no such comment, sends it again.
+    const timedOut = fakeFetch((call) =>
+      sentTo(call).query.includes("commentCreate") ? { status: 503, text: "unavailable" } : { body: { errors: [{ message: "Entity not found: Comment" }] } },
+    );
+    expect((await failure(new LinearClient("k", timedOut.fetchImpl).postNote("i", "note-id-1", "b"))).message).toContain("503");
+    expect(timedOut.calls).toHaveLength(2);
+
+    const notAsked = fakeFetch((call) =>
+      sentTo(call).query.includes("commentCreate") ? { body: { errors: [{ message: "Body too long" }] } } : { status: 500, text: "down" },
+    );
+    expect((await failure(new LinearClient("k", notAsked.fetchImpl).postNote("i", "note-id-1", "b"))).message).toBe("Linear: Body too long");
+    expect(notAsked.calls).toHaveLength(2);
+
+    // Refused twice, the second no is the one thrown: Linear said it of the note itself.
+    const tooLong = fakeFetch((call) =>
+      sentTo(call).query.includes("commentCreate")
+        ? { status: 400, body: { errors: [{ message: "Body too long" }] } }
+        : { body: { data: { comment: null } } },
+    );
+    const error = await failure(new LinearClient("k", tooLong.fetchImpl).postNote("i", "note-id-1", "b"));
+    expect(error).toBeInstanceOf(HttpError);
+    expect((error as HttpError).status).toBe(400);
+    expect(tooLong.calls).toHaveLength(3);
   });
 
   it("names the owner of the key", async () => {
@@ -794,6 +1050,20 @@ describe("a GitHub repository", () => {
     expect((await failure(repoWith(large.fetchImpl).pullDiff(48))).status).toBe(406);
   });
 
+  it("reads what one commit, by its id, changes against a branch, as a pull request's diff is made", async () => {
+    const head = "c".repeat(40);
+    const diff = "diff --git a/x b/x\n+x\n";
+    const found = fakeFetch(() => ({ text: diff }));
+    expect(await repoWith(found.fetchImpl).commitDiff("release/2.0", head)).toBe(diff);
+    expect(found.calls[0]!.url).toBe(`${PULLS.replace(/\/pulls$/, "")}/compare/release/2.0...${head}`);
+    expect(found.calls[0]!.headers.accept).toBe("application/vnd.github.diff");
+    const none = fakeFetch(() => ({ status: 404, body: { message: "Not Found" } }));
+    expect(await repoWith(none.fetchImpl).commitDiff("main", head)).toBeNull();
+    // Never a branch's name or a short id in place of the commit.
+    await expect(repoWith(none.fetchImpl).commitDiff("main", "main")).rejects.toThrow("not a commit");
+    await expect(repoWith(none.fetchImpl).commitDiff("a..b", head)).rejects.toThrow("not a branch");
+  });
+
   it("says how a pull request stands", async () => {
     const url = "https://github.com/acme/site/pull/48";
     const open = fakeFetch(() => ({
@@ -957,7 +1227,7 @@ describe("finding out who is signing in", () => {
     codeVerifier: "v".repeat(43),
   };
 
-  it("trades the code for the person's identity, and keeps nothing else", async () => {
+  it("trades the code for the person's identity and GitHub's permission for them, and nothing else", async () => {
     const { fetchImpl, calls } = fakeFetch((call) =>
       call.url.includes("/login/oauth/access_token")
         ? { body: { access_token: "ghu_person_token", token_type: "bearer", scope: "" } }
@@ -979,8 +1249,9 @@ describe("finding out who is signing in", () => {
               },
             },
     );
-    // Only these six fields: not the token, and nothing else GitHub says about the person. The
-    // verified emails, the primary first, and the profile's own: an unverified one is left out.
+    // Only these six fields, and the permission apart, for sign-in to keep or drop: nothing else
+    // GitHub says about the person. The verified emails, the primary first, and the profile's
+    // own: an unverified one is left out.
     expect(await identifyPerson(input, fetchImpl)).toEqual({
       id: 4242,
       login: "octo-cat",
@@ -988,6 +1259,7 @@ describe("finding out who is signing in", () => {
       avatarUrl: "https://avatars.githubusercontent.com/u/4242?v=4",
       publicEmail: "someone@example.com",
       verifiedEmails: ["octo@example.com", "old@example.com"],
+      grant: { accessToken: "ghu_person_token", accessExpiresAt: null, refreshToken: null, refreshExpiresAt: null },
     });
 
     const [trade, who, emails] = calls as [Call, Call, Call];
@@ -1075,6 +1347,7 @@ describe("finding out who is signing in", () => {
       avatarUrl: null,
       publicEmail: null,
       verifiedEmails: null,
+      grant: { accessToken: "ghu_x", accessExpiresAt: null, refreshToken: null, refreshExpiresAt: null },
     });
 
     const nobody = fakeFetch((call) =>
@@ -2034,6 +2307,15 @@ describe("Autopilot's bucket, written with a condition", () => {
     state.lost = null;
     expect(await store.putJsonIf("config/mcp.lock", { owner: "b" }, { ifMatch: '"v1"' })).toBeNull();
     expect(await store.putJsonIf("config/mcp.lock", { owner: "b" }, { ifNoneMatch: "*" })).toBeNull();
+  });
+
+  it("reads a write turned down back up to what its readers read, past the usual 1 MB", async () => {
+    const { store } = tagged();
+    const large = { v: 1, text: "x".repeat(1_200_000) };
+    expect(await store.putJsonIf("config/skills/copies/a.json", large, { ifNoneMatch: "*" })).toBe('"v1"');
+    // The same again: S3 turns it down, and what is there is exactly it.
+    expect(await store.putJsonIf("config/skills/copies/a.json", large, { ifNoneMatch: "*" }, { maxBytes: 1_600_000 })).toBe('"v1"');
+    await expect(store.putJsonIf("config/skills/copies/a.json", large, { ifNoneMatch: "*" })).rejects.toThrow("larger than Autopilot reads");
   });
 
   it("writes nothing while another conditional write is under way, and throws what else S3 says", async () => {

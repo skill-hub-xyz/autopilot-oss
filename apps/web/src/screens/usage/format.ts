@@ -64,3 +64,29 @@ export function localHours(byHourUtc: readonly number[], offsetMinutes: number):
   const shift = Math.floor(-offsetMinutes / 60);
   return Array.from({ length: 24 }, (_, local) => byHourUtc[(((local - shift) % 24) + 24) % 24] ?? 0);
 }
+
+/**
+ * The waits by hour of the day in the reader's own hours, each day's hours by that day's own
+ * clock, so a clock change in the period moves no day but those after it. An answer from an
+ * older control function has no hours by day: then all by today's clock (localHours).
+ * `offsetAt` is the reader's offset at a time, in minutes, as Date's getTimezoneOffset.
+ */
+export function localWaitHours(
+  waits: { byHourUtc: readonly number[]; byDay: readonly { day: string; byHour?: readonly number[] }[] },
+  now: number,
+  offsetAt: (ms: number) => number = (ms) => new Date(ms).getTimezoneOffset(),
+): number[] {
+  const byDay = waits.byDay;
+  const whole = byDay.length > 0 && byDay.every((one) => Array.isArray(one.byHour) && one.byHour.length === 24);
+  if (!whole) return localHours(waits.byHourUtc, offsetAt(now));
+  const hours = Array.from({ length: 24 }, () => 0);
+  for (const one of byDay) {
+    const midnight = Date.parse(`${one.day}T00:00:00Z`);
+    one.byHour!.forEach((ms, hour) => {
+      if (typeof ms !== "number" || !(ms > 0)) return;
+      const shift = Math.floor(-offsetAt(midnight + hour * HOUR) / 60);
+      hours[(((hour + shift) % 24) + 24) % 24]! += ms;
+    });
+  }
+  return hours;
+}

@@ -1,16 +1,21 @@
+import { randomBytes } from "node:crypto";
 import {
   READING_FAILED_WORDS,
   READING_SAID,
   READING_WAIT_MS,
+  boundImport,
+  repoSkillSettingsIn,
   readImportedDoc,
   withRoom,
+  fitImported,
+  jsonBytes,
+  IMPORTED_BYTES,
   COPY_HASH,
   IMPORTED_KEY,
   IMPORT_SAID,
   LISTING_SAID,
   MAX_IMPORTED,
   repositories,
-  copyKey,
   headerOfCopy,
   isRecord,
   licenceOf,
@@ -31,14 +36,14 @@ import {
   type SkillsSettingsDoc,
 } from "@autopilot/core";
 import { SkillReadRefused, SkillSourceReader, type ReadSkillFolder, type ReadSkillListing, type SkillPick } from "@autopilot/connectors/skill-source";
-import { repoOwnSkills } from "../tickets/skills";
+import { keptOwnSkills } from "../tickets/skills";
 import { safeReason } from "../../errors";
 import { json, type HttpResponse } from "../../http";
 import type { Deps } from "../../ports";
 import { keptRepoToken } from "../../repo-tokens";
 import { readKeptSkills, skillsObjects } from "../../skill-settings";
 import { keptReading, readMarker, readingView, startReading } from "../../skill-readings";
-import { copyHashOf, lookHashOf, readKeptCopy, readKeptImported, readKeptLook } from "../../skill-imports";
+import { copyHashOf, keepCopy, lookHashOf, readKeptCopy, readKeptImported, readKeptLook } from "../../skill-imports";
 import { moveStamp } from "../../stamp";
 import { AGAIN, DraftBusy, untilWritten } from "../tickets/record";
 import type { WebCall } from "../route";
@@ -163,18 +168,10 @@ async function listingOf(deps: Deps, objects: NonNullable<ReturnType<typeof skil
   });
   const names = skills.map((skill) => skill.name).filter((name): name is string => name !== null);
   if (names.length > 0) {
-    // The repositories' own skills, as the Send sheet reads them (kept five minutes). One that
-    // cannot be read is not said: the switch checks again when it is turned on.
-    const own = await Promise.all(
-      repositories().map(async (target) => {
-        try {
-          return { repo: repoFullName(target), names: (await repoOwnSkills(deps, target)).skills.map((skill) => skill.name) };
-        } catch (error) {
-          deps.recent.note("POST /api/settings/skills/look", `the skills of ${repoFullName(target)} could not be read: ${safeReason(error)}`);
-          return { repo: repoFullName(target), names: [] as string[] };
-        }
-      }),
-    );
+    // The repositories' own skills as this copy of the function already keeps them (the Send
+    // sheet's and the form's reads): nothing more is read from GitHub, so a listing costs no more
+    // than its Look. One not kept is not said: the switch checks again when it is turned on.
+    const own = repositories().map((target) => ({ repo: repoFullName(target), names: keptOwnSkills(deps, target)?.skills.map((skill) => skill.name) ?? [] }));
     for (const skill of skills) {
       if (skill.name === null) continue;
       if (names.filter((name) => name === skill.name).length > 1) skill.warnings.push(LISTING_SAID.sameName(skill.name));
@@ -231,7 +228,8 @@ async function keepLook(
   const lookHash = lookHashOf(look);
   try {
     // Kept by what they hold: one already there holds the same, so a write that finds one is done.
-    await objects.putJsonIf(copyKey(hash), copy, { ifNoneMatch: "*" });
+    // Never one its readers could not read back.
+    if (!(await keepCopy(objects, hash, copy))) return refuse(IMPORT_SAID.tooLargeToKeep);
     await objects.putJsonIf(lookKey(lookHash), look, { ifNoneMatch: "*" });
   } catch (error) {
     deps.recent.note("POST /api/settings/skills/look", `the copy could not be kept: ${safeReason(error)}`);
@@ -265,6 +263,9 @@ export function whyNotAdded(look: SkillLook, doc: ImportedDoc): string | null {
   if (live.length >= MAX_IMPORTED) return IMPORT_SAID.full;
   return null;
 }
+
+/** Whether the record would read back as written: by its rules, and inside what the bucket reads of it. */
+export const readsBack = (doc: ImportedDoc): boolean => readImportedDoc(doc) !== null && jsonBytes(doc) <= IMPORTED_BYTES;
 
 /** A change refused because the record it would write could not be read back. Said with a note, never the record. */
 function wouldNotRead(deps: Deps, what: string): HttpResponse {
@@ -353,10 +354,11 @@ export async function addImported({ body, deps, who }: WebCall): Promise<HttpRes
       const why = whyNotAdded(look, kept.doc);
       if (why !== null) return refuse(why, 409);
       const { v: _v, ...rest } = look;
-      const record: ImportedSkillRecord = { ...rest, addedBy: who.login, addedAt: at };
-      const next: ImportedDoc = { v: 1, skills: [...withRoom(kept.doc.skills), record] };
+      // Its own id: a repository's switch names this add, so an add of the same name later is off there.
+      const record: ImportedSkillRecord = { ...rest, id: randomBytes(8).toString("hex"), addedBy: who.login, addedAt: at };
+      const next: ImportedDoc = { v: 1, skills: fitImported([...withRoom(kept.doc.skills), record]) };
       // Never a record that could not be read back: the library would lock itself.
-      if (readImportedDoc(next) === null) return wouldNotRead(deps, "POST /api/settings/skills/imported");
+      if (!readsBack(next)) return wouldNotRead(deps, "POST /api/settings/skills/imported");
       const written = await objects.putJsonIf(IMPORTED_KEY, next, kept.etag === null ? { ifNoneMatch: "*" } : { ifMatch: kept.etag });
       return written === null ? AGAIN : json(200, { name: look.name });
     });
@@ -372,9 +374,11 @@ export async function addImported({ body, deps, who }: WebCall): Promise<HttpRes
   }
 }
 
-/** The repositories a skill is on for, by the settings as kept: owner/name. */
-export function onFor(name: string, settings: SkillsSettingsDoc): string[] {
-  return repositories().map(repoFullName).filter((repo) => settings.repos[repo.toLowerCase()]?.imported?.includes(name) === true);
+/** The repositories a skill is on for, by the settings as kept: owner/name. Only where it is this very record that was switched on (boundImport). */
+export function onFor(name: string, settings: SkillsSettingsDoc, doc: ImportedDoc | null): string[] {
+  return repositories()
+    .map(repoFullName)
+    .filter((repo) => boundImport(repoSkillSettingsIn(settings, repo), doc, name) !== undefined);
 }
 
 /** GET /api/settings/skills/imported/:name */
@@ -391,12 +395,12 @@ export async function getImported({ params, deps }: WebCall): Promise<HttpRespon
     if (files === null) return refuse(IMPORT_SAID.copyGone, 404);
     const settings = await readKeptSkills(objects);
     const check = (await newerFor(deps))(record);
-    const { addedBy, addedAt, removed: _removed, moved, ...rest } = record;
+    const { addedBy, addedAt, removed: _removed, moved, id: _id, ...rest } = record;
     const data: SkillReadingData = {
       ...rest,
       look: null,
       files: shownFiles(files),
-      kept: { addedBy, addedAt, on: onFor(record.name, settings.doc), ...(moved ? { moved } : {}) },
+      kept: { addedBy, addedAt, on: onFor(record.name, settings.doc, kept.doc), ...(moved ? { moved } : {}) },
       newer: newerOf(record, check),
       watch: watchOf(record, check),
       reading: await readingView(deps, record.copy, files),
@@ -421,9 +425,9 @@ export async function removeImported({ params, deps, who }: WebCall): Promise<Ht
       if (!liveImport(kept.doc, name)) return refuse(IMPORT_SAID.notImported, 404);
       const next: ImportedDoc = {
         v: 1,
-        skills: kept.doc.skills.map((skill) => (skill.name === name && skill.removed === undefined ? { ...skill, removed: { by: who.login, at } } : skill)),
+        skills: fitImported(kept.doc.skills.map((skill) => (skill.name === name && skill.removed === undefined ? { ...skill, removed: { by: who.login, at } } : skill))),
       };
-      if (readImportedDoc(next) === null) return wouldNotRead(deps, "POST /api/settings/skills/imported/:name/remove");
+      if (!readsBack(next)) return wouldNotRead(deps, "POST /api/settings/skills/imported/:name/remove");
       const written = await objects.putJsonIf(IMPORTED_KEY, next, kept.etag === null ? { ifNoneMatch: "*" } : { ifMatch: kept.etag });
       return written === null ? AGAIN : json(200, { ok: true });
     });

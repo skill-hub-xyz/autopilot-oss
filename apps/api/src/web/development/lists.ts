@@ -11,6 +11,7 @@ import {
   type Role,
   type TeamTicketRow,
   type TicketsPage,
+  MERGE_AS_WORDS,
 } from "@autopilot/core";
 import { safeReason } from "../../errors";
 import { ticketOf } from "../../github-mirror";
@@ -23,22 +24,26 @@ import { sinceChange } from "../../stamp";
 import { notBuilt } from "../route";
 import { REVIEW_ROUTES } from "../review/routes";
 import {
-  appLoginOf,
   byAutopilot,
+  checkSetOf,
   commitsOf,
   forgetPull,
   freshPull,
   mergeBlock,
-  mergeToken,
   openPullsOf,
   pullsIn,
+  readerOf,
   reportedBlock,
   reviewOf,
   targetOf,
   type Kept,
 } from "./facts";
-import { refusedWords, singleMergeGate, type SingleGate } from "./features";
-import { keepIssueAssignees, refuseOthers, sees, sendersOf, viewWord, type View } from "../team/mine";
+import { PERMISSION_UNREAD, refusedWords, singleMergeGate, type SingleGate } from "./features";
+import { mergeHand, type MergeHand } from "./as-person";
+import { ownOf } from "./own-pulls";
+import { githubNeeds } from "./gates";
+import type { MergeMethod } from "@autopilot/connectors/github-pulls";
+import { keepIssueAssignees, refuseOthers, sees, sendersForList, viewWord, type View } from "../team/mine";
 import { pullsFor } from "../team/shown";
 
 /** Development's Pull requests, Tickets and Commits tabs, and the merge of one pull request. */
@@ -56,22 +61,42 @@ export const canReview = () =>
 
 /** GET /api/development/pulls: every open pull request of the repositories in Settings. */
 export async function pullsPage(login: string, deps: Deps, view: View): Promise<HttpResponse> {
-  const [app, lists] = await Promise.all([
-    appLoginOf(deps),
-    Promise.all(
-      repositories().map(async (target) => {
-        try {
-          return { target, list: await openPullsOf(deps, target) };
-        } catch (error) {
-          deps.recent.note("GET /api/development/pulls", `GitHub could not list ${target.name}: ${safeReason(error)}`);
-          return { target, list: null, error };
-        }
-      }),
-    ),
-  ]);
+  const lists = await Promise.all(
+    repositories().map(async (target) => {
+      try {
+        return { target, list: await openPullsOf(deps, target) };
+      } catch (error) {
+        deps.recent.note("GET /api/development/pulls", `GitHub could not list ${target.name}: ${safeReason(error)}`);
+        return { target, list: null, error };
+      }
+    }),
+  );
   const read = lists.filter((entry) => entry.list !== null);
   if (read.length === 0) throw new UpstreamError("GitHub", lists[0]?.error);
+  // Autopilot's own, by their records (own-pulls.ts): never by the branch's name.
+  const app = await ownOf(deps, read.flatMap(({ list }) => pullsIn(list!)));
   const me = login.toLowerCase();
+  // What GitHub's merge rules say of each row that the page would offer to merge: in Merge's place.
+  const github = new Map<string, { blocks: string | null; method: MergeMethod }>();
+  const offered = read.flatMap(({ target, list }) =>
+    pullsIn(list!)
+      .filter((pull) => byAutopilot(pull, app) && !pull.draft && pull.checksStale !== true && (pull.checks === "passed" || pull.checks === "none"))
+      .map((pull) => ({ target, pull })),
+  );
+  await Promise.all(
+    offered.map(async ({ target, pull }) => {
+      // A reader that cannot tell GitHub's rules is asked nothing more.
+      if (!readerOf(deps, target.owner, target.name).gates) return;
+      try {
+        // Kept from the list's own read of the same commit.
+        const checks = await checkSetOf(deps, target, pull.headSha);
+        const needs = await githubNeeds(deps, target, { ...pull, checkList: checks.value.list }, false, "GET /api/development/pulls");
+        if (needs) github.set(`${target.owner}/${target.name}#${pull.number}`.toLowerCase(), needs);
+      } catch {
+        // Not known: the row offers Merge as before, and the merge reads GitHub's rules again.
+      }
+    }),
+  );
   const rows = read.flatMap(({ target, list }) =>
     pullsIn(list!).map((pull) => {
       const agent = byAutopilot(pull, app);
@@ -96,6 +121,9 @@ export async function pullsPage(login: string, deps: Deps, view: View): Promise<
         openedAt: pull.createdAt,
         headSha: pull.headSha,
       };
+      const rules = github.get(`${target.owner}/${target.name}#${pull.number}`.toLowerCase());
+      if (rules?.blocks) row.githubBlocks = rules.blocks;
+      if (rules && rules.method !== "merge") row.method = rules.method;
       return { row, updatedAt: pull.updatedAt };
     }),
   );
@@ -130,14 +158,19 @@ export async function ticketsPage(deps: Deps, view: View): Promise<HttpResponse>
   if (!open) throw new UpstreamError("Linear", new Error("Linear could not list the open tickets"));
   keepIssueAssignees(deps, open.issues.map((issue) => ({ identifier: issue.identifier, assignee: issue.assignedTo })), open.at);
   // Whose tickets the call asks for (whose.ts): Linear gave each one's assignee with the list; an
-  // unassigned one is its sender's, as Insights' rows say.
-  const unassigned = view.everyone || view.login === undefined ? [] : open.issues.filter((issue) => !issue.assignedTo).map((issue) => issue.identifier);
-  const senders = unassigned.length === 0 ? new Map<string, string>() : await sendersOf(deps, unassigned);
+  // unassigned one is its sender's, as Insights' rows say. When that cannot be read, a member's
+  // list leaves the unassigned ones out (sendersForList).
+  const unassigned = open.issues.filter((issue) => !issue.assignedTo).map((issue) => issue.identifier);
+  const senders = await sendersForList(deps, view, unassigned);
+  const held = (issue: (typeof open.issues)[number]) =>
+    issue.assignedTo || senders !== null ? sees(view, issue.assignedTo, senders?.get(issue.identifier) ?? null) : false;
   const tickets: TeamTicketRow[] = open.issues
     .filter((issue) => /^https:\/\/linear\.app\//.test(issue.url))
-    .filter((issue) => sees(view, issue.assignedTo, senders.get(issue.identifier) ?? null))
+    // And the ones the person reviews, marked so (reviews/lists.ts).
+    .filter((issue) => held(issue) || view.reviews?.has(issue.identifier))
     .map((issue) => {
       const mapped = mapTitleToRepo(issue.title);
+      const reviewing = view.reviews?.has(issue.identifier) === true;
       return {
         key: issue.identifier,
         title: mapped?.rest || issue.title,
@@ -146,6 +179,7 @@ export async function ticketsPage(deps: Deps, view: View): Promise<HttpResponse>
         repo: mapped?.target.key ?? null,
         labelled: carriesLabel(issue.labels),
         updatedAt: issue.updatedAt,
+        ...(reviewing ? { reviewing: true as const } : {}),
       };
     })
     .sort((a, b) => time(b.updatedAt) - time(a.updatedAt));
@@ -223,16 +257,21 @@ export async function mergePull(body: unknown, who: { id: number; login: string;
   ) {
     return json(400, { error: "name a pull request and its head commit" });
   }
-  const [app, workflows] = await Promise.all([appLoginOf(deps), runsWorkflowsOnChanges(deps, target.key)]);
+  const workflows = await runsWorkflowsOnChanges(deps, target.key);
   let block: string | null;
   let gate: SingleGate | null = null;
   let ticket: string | null = null;
+  let method: MergeMethod = "merge";
+  let hand: MergeHand | null = null;
   try {
     const pull = await freshPull(deps, target.owner, target.name, number, workflows !== false);
     // Another person's ticket's pull request: a member is told whose it is (web/team/mine.ts).
     const refused = pull ? await refuseOthers({ who, deps }, ticketOf({ branch: pull.branch, title: pull.title }, deps.env.teamKey)) : null;
     if (refused) return refused;
-    block = mergeBlock(pull, app, workflows, { sha, noChecks: noChecks === true });
+    // GitHub's rules, read afresh, before Autopilot's own.
+    const github = pull?.state === "open" ? await githubNeeds(deps, target, pull, true, "POST /api/pulls/merge") : undefined;
+    if (github) method = github.method;
+    block = github?.blocks ?? mergeBlock(pull, await ownOf(deps, pull ? [pull] : [], true), workflows, { sha, noChecks: noChecks === true });
     if (!block && pull) block = reportedBlock(pull, workflows, deps.now());
     if (!block && pull) {
       ticket = ticketOf({ branch: pull.branch, title: pull.title }, deps.env.teamKey);
@@ -244,22 +283,34 @@ export async function mergePull(body: unknown, who: { id: number; login: string;
     if (error instanceof UpstreamError) throw error;
     throw new UpstreamError("GitHub", error);
   }
-  if (block) {
+  // In the name of who pressed, never the App's for them (as-person.ts).
+  if (!block) {
+    try {
+      const how = await mergeHand(deps, { id: who.id, login }, target);
+      if ("why" in how) block = MERGE_AS_WORDS[how.why];
+      else hand = how;
+    } catch (error) {
+      deps.recent.note("POST /api/pulls/merge", `whether ${login} may merge ${target.name}#${number} could not be read: ${safeReason(error)}`);
+      block = PERMISSION_UNREAD;
+    }
+  }
+  if (block || !hand) {
     deps.recent.note("POST /api/pulls/merge", `${login} could not merge ${target.name}#${number}: ${block}`);
     return json(200, { merged: false, reason: block });
   }
   let outcome;
   try {
-    // Only now is a token made that can merge.
-    const token = await mergeToken(deps, target.owner, target.name);
+    // Only now is a token made that can merge, where the App's own merges.
+    const merge = await hand.ready();
     // Linear last, just before the merge call: nothing is read after it.
     const late = await gate!.again();
     if (late) {
       deps.recent.note("POST /api/pulls/merge", `${login} could not merge ${target.name}#${number}: ${late}`);
       return json(200, { merged: false, reason: late });
     }
-    // At the commit the page showed: one pushed since is refused.
-    outcome = await deps.ui.development.githubToMerge(target.owner, target.name, token).merge(number, sha);
+    // At the commit the page showed: one pushed since is refused. As GitHub allows it: a merge
+    // commit, as before, unless the repository allows none.
+    outcome = await merge(number, sha, method);
   } catch (error) {
     throw new UpstreamError("GitHub", error);
   } finally {
@@ -268,10 +319,10 @@ export async function mergePull(body: unknown, who: { id: number; login: string;
   deps.webMemory.home = undefined;
   if (!outcome.merged) {
     deps.recent.note("POST /api/pulls/merge", `${login} could not merge ${target.name}#${number}: ${outcome.why}`);
-    return json(200, { merged: false, reason: refusedWords(outcome.why, outcome.message) });
+    return json(200, { merged: false, reason: outcome.why === "as_you" ? outcome.message : refusedWords(outcome.why, outcome.message) });
   }
   deps.recent.note("POST /api/pulls/merge", `${login} merged ${target.name}#${number}`);
-  // GitHub will name the App's bot: who pressed Merge is kept for Insights (insights-days.ts).
-  await keepMerge(deps, { owner: target.owner, name: target.name, number, ticket, by: login, how: "autopilot" });
+  // Who pressed Merge is kept for Insights (insights-days.ts), with the commit the merge made.
+  await keepMerge(deps, { owner: target.owner, name: target.name, number, ticket, by: login, how: "autopilot", sha: outcome.sha });
   return json(200, { merged: true, sha: outcome.sha });
 }

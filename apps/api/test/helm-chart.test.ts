@@ -43,9 +43,9 @@ const valueOf = (deployment: K8sObject, name: string) => envOf(deployment).find(
 const APP_VERSION = /appVersion:\s*"([^"]+)"/.exec(readFileSync(path.join(CHART, "Chart.yaml"), "utf8"))![1]!;
 
 describe.skipIf(!HAS_HELM)("the Helm chart", () => {
-  it("passes helm lint, at version 0.1.0", () => {
+  it("passes helm lint, at version 0.2.0", () => {
     expect(() => execFileSync("helm", ["lint", CHART], { encoding: "utf8" })).not.toThrow();
-    expect(readFileSync(path.join(CHART, "Chart.yaml"), "utf8")).toMatch(/^version: 0\.1\.0$/m);
+    expect(readFileSync(path.join(CHART, "Chart.yaml"), "utf8")).toMatch(/^version: 0\.2\.0$/m);
   });
 
   it("with its defaults: the API, the web app, their services, the data claim, the key, and the runner's account", () => {
@@ -110,11 +110,13 @@ describe.skipIf(!HAS_HELM)("the Helm chart", () => {
     expect(data.metadata.annotations).toEqual({ "helm.sh/resource-policy": "keep" });
     expect(data.spec).toEqual({ accessModes: ["ReadWriteOnce"], resources: { requests: { storage: "10Gi" } } });
 
-    // Only what the runner needs, in this namespace only.
+    // Only what the runner needs, in this namespace only: a Job is let go once its keys are handed
+    // over (patch), and each worker's keys are a Secret it makes and never reads back.
     expect(one(objects, "Role", "ap-autopilot-runner").rules).toEqual([
-      { apiGroups: ["batch"], resources: ["jobs"], verbs: ["create", "get", "list", "watch", "delete"] },
+      { apiGroups: ["batch"], resources: ["jobs"], verbs: ["create", "get", "list", "watch", "patch", "delete"] },
       { apiGroups: [""], resources: ["pods"], verbs: ["get", "list"] },
       { apiGroups: [""], resources: ["pods/log"], verbs: ["get"] },
+      { apiGroups: [""], resources: ["secrets"], verbs: ["create"] },
     ]);
     expect(one(objects, "RoleBinding", "ap-autopilot-runner")).toMatchObject({
       roleRef: { kind: "Role", name: "ap-autopilot-runner" },

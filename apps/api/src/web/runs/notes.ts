@@ -2,7 +2,7 @@ import {
   GITHUB_LOGIN,
   repositories,
   isClaudeEffort,
-  isClaudeModel,
+  isModelId,
   readSignInWithinReach,
   readUsageNote,
   repoFullName,
@@ -42,7 +42,7 @@ export interface RunRecord {
   pullUrl: string | null;
   /** Who stopped it from the web app, by GitHub login: "" when the note does not say. */
   stoppedBy: string | null;
-  /** The model and effort its start note names. Null when it names none Autopilot offers. */
+  /** The model and effort its start note names. Null when it names none. */
   claude: ClaudeChoice | null;
   /** The open pull request it adds to, and the commit its branch was at, as its start note says. Null when it says none. */
   addsTo: { url: string; sha: string | null } | null;
@@ -59,12 +59,12 @@ export const TASK_LINE = /^- ECS task: `([0-9a-f]{32})`$/m;
 /** The lines of a coding run's start note that name its repository and its branch. */
 export const REPO_LINE = /^- Repository: `([\w.-]{1,100}\/[\w.-]{1,100})`$/m;
 export const BRANCH_LINE = /^- Branch: `([^`\s]{1,200})`$/m;
-const MODEL_LINE = /^- Model: `([\w.-]{1,60})` at `([a-z]{1,10})` effort$/m;
+const MODEL_LINE = /^- Model: `([\w.:@/[\]-]{1,80})` at `([a-z]{1,10})` effort$/m;
 
-/** The model and effort a start note names (messages.ts), when they are ones a person may pick. */
+/** The model and effort a start note names (messages.ts): any model's id, one added in Settings, Models too. */
 function claudeOf(body: string): ClaudeChoice | null {
   const [, model, effort] = MODEL_LINE.exec(body) ?? [];
-  return isClaudeModel(model) && isClaudeEffort(effort) ? { model, effort } : null;
+  return isModelId(model) && isClaudeEffort(effort) ? { model, effort } : null;
 }
 
 /** A ticket's runs, oldest first. A request that started nothing is not a run. */

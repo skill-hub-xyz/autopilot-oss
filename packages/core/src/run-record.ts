@@ -6,6 +6,7 @@ import type { AskKind } from "./ask";
 import type { ReviewVerdict } from "./events";
 import type { RunOwner } from "./screens/team";
 import { readClaudePlan, type ClaudePlan } from "./claude-plan";
+import { RECORD_READS, readRunRead, type RunRead } from "./run-context";
 
 /**
  * A run's own record (docs/how-it-works.md, "What runs used"): one small document per run in the
@@ -34,6 +35,9 @@ import { readClaudePlan, type ClaudePlan } from "./claude-plan";
  *   log group's read back by the fill. Null: not recorded.
  * - `answers`: each answer to the run's questions or plan, with who gave it and when, kept by the
  *   control function as it takes it, also when it comes after the run ended (a paused question).
+ *   One Autopilot gave by itself (Settings, Runs) is marked `auto`.
+ * - `reads`: each read of another repository the run was given (run-context.ts), kept before its
+ *   token was handed out: which repository, at what, why and when. Left out when there are none.
  * Nothing about money by person is kept here or anywhere else for Insights.
  *
  * Bounded besides: RUN_STEPS_MAX steps (insights-steps.ts) and RECORD_ANSWERS answers.
@@ -81,7 +85,7 @@ export interface RunPull {
   added: boolean;
 }
 
-/** A person's answer to a run's question or plan. */
+/** A person's answer to a run's question or plan, or one Autopilot gave by itself (`auto`). */
 export interface RunAnswer {
   askId: string;
   turn: AskKind;
@@ -90,6 +94,11 @@ export interface RunAnswer {
   by: string;
   /** For a plan: approved, or sent back. */
   verdict?: Extract<ReviewVerdict, "approved" | "changes">;
+  /**
+   * Autopilot gave it by itself, by a switch in Settings, Runs: no person's answer and no person's
+   * turn (`by` is ask.ts's AUTO_BY). Insights counts it apart (insights-rows.ts).
+   */
+  auto?: true;
 }
 
 export interface RunRecord {
@@ -150,6 +159,8 @@ export interface RunRecord {
   stepsCut: number;
   stepsFrom: "worker" | "log" | null;
   answers: RunAnswer[];
+  /** Each read of another repository it was given, oldest first (run-context.ts). Left out when there are none. */
+  reads?: RunRead[];
   /**
    * For a run filled from the past (Insights' fill): what its note on the ticket says it used,
    * when its record has no sessions of its own. Null otherwise.
@@ -249,7 +260,25 @@ export function readRunRecord(value: unknown, runId: string): RunRecord | null {
     answers: Array.isArray(value.answers)
       ? value.answers.map(answerOf).filter((one): one is RunAnswer => one !== null).slice(-RECORD_ANSWERS)
       : [],
+    ...readsOf(value.reads),
   };
+}
+
+/** The reads as kept: left out when there are none. */
+function readsOf(value: unknown): { reads?: RunRead[] } {
+  const reads = Array.isArray(value) ? value.map(readRunRead).filter((one): one is RunRead => one !== null).slice(-RECORD_READS) : [];
+  return reads.length > 0 ? { reads } : {};
+}
+
+/**
+ * The record with a read of another repository the run is about to be given (run-context.ts): kept
+ * before the token is handed out. Null when it does not read as one.
+ */
+export function runReadIn(record: RunRecord | null, runId: string, read: RunRead): RunRecord | null {
+  const checked = readRunRead(read);
+  if (checked === null) return null;
+  const kept = record ?? empty(runId);
+  return { ...kept, reads: [...(kept.reads ?? []), checked].slice(-RECORD_READS) };
 }
 
 function endingOf(value: unknown): RunEnding | null {
@@ -272,7 +301,7 @@ function answerOf(value: unknown): RunAnswer | null {
   const turn = value.turn === "plan" || value.turn === "questions" ? value.turn : null;
   if (askId === null || by === null || at === null || turn === null) return null;
   const verdict = value.verdict === "approved" || value.verdict === "changes" ? value.verdict : undefined;
-  return { askId, turn, at, by, ...(verdict ? { verdict } : {}) };
+  return { askId, turn, at, by, ...(verdict ? { verdict } : {}), ...(value.auto === true ? { auto: true as const } : {}) };
 }
 
 const empty = (runId: string): RunRecord => ({

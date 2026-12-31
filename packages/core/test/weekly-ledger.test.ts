@@ -224,6 +224,38 @@ describe("the weekly window's ledger", () => {
     expect(parts(other).unclear).toBeCloseTo(0.05 + 0.1, 6);
   });
 
+  it("holds nothing unclear for a lost run once it hands in, but what another lost run still holds", () => {
+    // run-lost goes from 0 and is found stopped at 30; run-1 then reads 0.20 at 45 and 0.25 at 55:
+    // the gap 0.10..0.20 rose while run-lost may have gone, so it is held unclear.
+    let doc = runLost(open(accountedTo010(), "run-lost", 0), "run-lost", NOW + 30 * MIN)!;
+    doc = handIn(open(doc, "run-1", 40), "run-1", NOW + 60 * MIN, [
+      [45, 0.2],
+      [55, 0.25],
+    ])!;
+    expect(parts(doc).unclear).toBeCloseTo(0.05 + 0.1, 6);
+    // It was not lost after all: it hands in late, having read 0.12 at 5 and 0.18 at 25.
+    const late = handIn(doc, "run-lost", NOW + 70 * MIN, [
+      [5, 0.12],
+      [25, 0.18],
+    ])!;
+    // Its own span is Autopilot's; the rest of the gap rose while no run was open: outside. Only
+    // the first window's start, from before recording, stays unclear.
+    expect(parts(late)).toEqual({ autopilot: expect.closeTo(0.05 + 0.06 + 0.05, 6), outside: expect.closeTo(0.04, 6), unclear: expect.closeTo(0.05, 6) });
+    expect(late.weekly![0]!.pieces.filter((piece) => piece.kept && !piece.early)).toEqual([]);
+    expectWellFormed(late);
+
+    // With another lost run in the same time, what it went in stays held.
+    let both = open(open(accountedTo010(), "run-lost", 0), "run-gone", 10);
+    both = runLost(runLost(both, "run-lost", NOW + 30 * MIN)!, "run-gone", NOW + 35 * MIN)!;
+    both = handIn(open(both, "run-1", 40), "run-1", NOW + 60 * MIN, [
+      [45, 0.2],
+      [55, 0.25],
+    ])!;
+    both = handIn(both, "run-lost", NOW + 70 * MIN, [])!;
+    expect(parts(both).unclear).toBeCloseTo(0.05 + 0.1, 6);
+    expect(both.lost!.map((one) => one.runId)).toEqual(["run-gone"]);
+  });
+
   it("keeps unclear the rest of a gap whose lower part another run's span took, when a lost run went in it", () => {
     // run-gone goes from 0 and is found stopped at 60. run-c reads 0.11 at 12 and 0.15 at 20;
     // run-b reads 0.20 at 40. The gap 0.10..0.20 rose between -50 and 40.

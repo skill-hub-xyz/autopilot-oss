@@ -10,7 +10,7 @@ import { exec } from "../src/exec";
 import { RunLog } from "../src/log";
 import { decideSignIn, runsClaude, type TaskContext } from "../src/modes";
 import { answerJson, readingPrompt, runSkillReading } from "../src/modes/skill-reading";
-import { codexArgs } from "../src/codex";
+import { codexArgs, runCodex } from "../src/codex";
 import { NO_TOOL_FEATURES } from "../src/codex-no-tools";
 
 /**
@@ -38,6 +38,12 @@ writeFileSync(path.join(here, "seen-" + n + ".json"), JSON.stringify({ prompt, a
 const answers = JSON.parse(readFileSync(path.join(here, "answers.json"), "utf8"));
 const answer = answers[Math.min(n, answers.length - 1)];
 if (answer === "exit") { process.stderr.write("stream error: usage limit reached\n"); process.exit(1); }
+if (answer === "quote" || answer === "quote-limit") {
+  // As a fooled model's partial answer before the call fails: the prompt, quoted, on both outputs.
+  process.stdout.write(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: prompt.slice(-3000) } }) + "\n");
+  process.stderr.write(prompt.slice(-3000) + (answer === "quote-limit" ? "\nstream error: usage limit reached\n" : "\n"));
+  process.exit(2);
+}
 writeFileSync(args[args.indexOf("--output-last-message") + 1], typeof answer === "string" ? answer : JSON.stringify(answer));
 `;
 
@@ -212,6 +218,51 @@ describe("the reading task", () => {
     // A line the file does not have, the same.
     const past = task([{ does: [], reaches: [{ kind: "address", what: "x", places: [{ file: "SKILL.md", line: 99 }] }] }]);
     expect(await runSkillReading(past.ctx)).toBe(1);
+  });
+
+  it("puts nothing Codex printed in the log when it fails: it may quote the skill", async () => {
+    // The skill speaks of limits itself, as many do: quoted back, those are its words, not Codex's.
+    const files = [{ ...FILES[0]!, data: new TextEncoder().encode(`${SKILL}\nWhen the service answers 429 Too Many Requests, or says its rate limit or quota is reached, wait.\n`) }, ...FILES.slice(1)];
+    const input = { kind: "skill-reading", copy: createHash("sha256").update(copyCanonical(files), "utf8").digest("hex"), value: makeSkillCopy(files) };
+    for (const [answer, why] of [["quote", "failed"], ["quote-limit", "limit"]] as const) {
+      const t = task([answer], input);
+      expect(await runSkillReading(t.ctx)).toBe(1);
+      expect(t.results[0]).toMatchObject({ status: "failed", why });
+      // What was quoted did hold the skill's words on limits: the stand-in was given them.
+      expect(t.seen(0).prompt.slice(-3000)).toContain("429 Too Many Requests");
+      const said = [...t.printed, ...t.events, JSON.stringify(t.results)].join("\n");
+      expect(said).toContain("Codex exited with 2");
+      expect(said).not.toContain("flaky");
+      expect(said).not.toContain("example.com");
+    }
+  });
+
+  it("puts nothing Codex printed in the log when it hangs", async () => {
+    writeFileSync(
+      path.join(root, "hang.mjs"),
+      `let prompt = ""; for await (const chunk of process.stdin) prompt += chunk;
+       process.stdout.write(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: prompt } }) + "\\n");
+       process.stderr.write(prompt);
+       setTimeout(() => {}, 20_000);`,
+    );
+    const printed: string[] = [];
+    const log = new RunLog(Date.now, (line) => printed.push(line));
+    const note = await runCodex(exec, {
+      command: [process.execPath, path.join(root, "hang.mjs")],
+      apiKey: CODEX,
+      cwd: path.join(root, "work"),
+      home: path.join(root, "home"),
+      path: process.env.PATH ?? "",
+      prompt: `Read this: ${SKILL}`,
+      timeoutMs: 15_000,
+      quietMs: 500,
+      log,
+      extraArgs: ["--strict-config"],
+      outsideText: true,
+    });
+    expect(note).toMatchObject({ ran: false, reason: expect.stringContaining("printed nothing") });
+    expect(printed.join("\n")).toContain("Codex was stopped");
+    expect(printed.join("\n")).not.toContain("flaky");
   });
 
   it("says Codex's limit as the limit", async () => {

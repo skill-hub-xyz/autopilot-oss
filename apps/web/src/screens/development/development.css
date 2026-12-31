@@ -115,3 +115,39 @@
   align-items: center;
   gap: var(--space-xs);
 }
+
+/* Why GitHub's merge rules hold a pull request back, in Merge's place: it wraps, never cut off. */
+.dev-why {
+  display: block;
+  width: 14rem;
+  white-space: normal;
+}
+
+/* A tick box in a table: as tall as a touch target, the main colour when ticked. */
+.dev-tick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  margin-block: calc(-1 * var(--space-sm));
+  margin-inline-start: calc(-1 * var(--space-sm));
+  cursor: pointer;
+}
+
+/* A tick box before a cell's words, the words keeping their place where a row has none. */
+.dev-ticked {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.dev-tick input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}

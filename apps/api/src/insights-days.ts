@@ -82,21 +82,33 @@ export async function keepHomeDay(deps: Deps, home: Omit<HomeLine, "at">): Promi
 export const HOME_DAY_TICK_HOUR = 20;
 /** The share of the tick's minute that build may take. Past it, the tick goes on without waiting. */
 export const HOME_DAY_TICK_MS = 15_000;
+/**
+ * How long a copy waits after a try that did not keep the day's line before it tries again. A
+ * build of Home asks Linear and GitHub, so it is not made every minute while one of them is down.
+ */
+export const HOME_DAY_RETRY_MS = 30 * 60_000;
 
 /**
  * The tick's part: late in the UTC day, when today has no line of Home's numbers, Home is built
- * once (the same build a person's Home makes, which keeps the line). At most one try a day by each
- * copy, inside HOME_DAY_TICK_MS; it never fails the tick. Nothing while the team is not known.
+ * (the same build a person's Home makes, which keeps the line), inside HOME_DAY_TICK_MS; it never
+ * fails the tick. Nothing while the team is not known. A try that kept the whole line, or found it
+ * there, ends the day's tries by this copy. One that did not (a read or a build that failed, a
+ * line kept without all four numbers, a build that is late) is made again by the same copy, no
+ * sooner than HOME_DAY_RETRY_MS after it began, and never while a late build is still going.
  */
 export async function homeDayByTick(deps: Deps, build: () => Promise<unknown>, options: { teamKnown?: boolean } = {}): Promise<string> {
   if (options.teamKnown === false) return "";
   const now = deps.now();
   const today = dayOf(now);
   if (new Date(now).getUTCHours() < HOME_DAY_TICK_HOUR) return "";
-  if ((deps.webMemory.homeDay?.day === today && deps.webMemory.homeDay.known === 4) || deps.webMemory.homeDayTried === today) return "";
+  const keptWhole = () => deps.webMemory.homeDay?.day === today && deps.webMemory.homeDay.known === 4;
+  if (keptWhole()) return "";
+  const last = deps.webMemory.homeDayTried;
+  if (last?.day === today && (last.going || now - last.at < HOME_DAY_RETRY_MS)) return "";
   const objects = deps.ui.development.writes;
   if (!objects) return "";
-  deps.webMemory.homeDayTried = today;
+  const tried = { day: today, at: now, going: false };
+  deps.webMemory.homeDayTried = tried;
   try {
     const there = await objects.getJsonTagged(INSIGHTS_DAYS_KEY);
     const doc = there === null ? null : readInsightsDays(there.value);
@@ -104,13 +116,26 @@ export async function homeDayByTick(deps: Deps, build: () => Promise<unknown>, o
       deps.webMemory.homeDay = { day: today, known: 4 };
       return "";
     }
+    // A build that is late goes on by itself, and keeps the line if it can when it ends; until it
+    // ends, no other is started. It never rejects.
+    tried.going = true;
+    const building = build()
+      .then(
+        () => "built" as const,
+        (error: unknown) => {
+          deps.recent.note(WHERE, `the tick did not keep Home's numbers for ${today}: ${safeReason(error)}`);
+          return "failed" as const;
+        },
+      )
+      .finally(() => {
+        tried.going = false;
+      });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<"late">((resolve) => {
       timer = setTimeout(() => resolve("late"), HOME_DAY_TICK_MS);
     });
-    const built = await Promise.race([build().then(() => "built" as const), late]).finally(() => clearTimeout(timer));
-    // A build that is late goes on by itself, and keeps the line when it ends.
-    return built === "built" ? "Home's numbers kept for the day" : "";
+    const built = await Promise.race([building, late]).finally(() => clearTimeout(timer));
+    return built === "built" && keptWhole() ? "Home's numbers kept for the day" : "";
   } catch (error) {
     deps.recent.note(WHERE, `the tick did not keep Home's numbers for ${today}: ${safeReason(error)}`);
     return "";
@@ -132,12 +157,13 @@ export async function keepBusiest(deps: Deps): Promise<void> {
 }
 
 /**
- * A pull request Autopilot merged, and who pressed Merge: GitHub will name the App's bot. The
- * first write stays. Never throws.
+ * A pull request Autopilot merged, who pressed Merge, and the commit the merge made: GitHub names
+ * them too, or the App's bot on an install that keeps no one's GitHub permission. The first write
+ * stays. `at`: when GitHub merged it, epoch ms, where it is written later; else now. Never throws.
  */
 export async function keepMerge(
   deps: Deps,
-  merge: { owner: string; name: string; number: number; ticket: string | null; by: string; how: "autopilot" | "after_fix" },
+  merge: { owner: string; name: string; number: number; ticket: string | null; by: string; how: "autopilot" | "after_fix" | "auto"; sha?: string; at?: number },
 ): Promise<void> {
   const objects = deps.ui.development.writes;
   const key = pullMergeKey(merge.owner, merge.name, merge.number);
@@ -147,9 +173,10 @@ export async function keepMerge(
     repo: `${merge.owner}/${merge.name}`,
     number: merge.number,
     ticket: merge.ticket,
-    mergedAt: deps.now(),
+    mergedAt: merge.at ?? deps.now(),
     mergedBy: merge.by,
     how: merge.how,
+    ...(merge.sha !== undefined && /^[0-9a-f]{40}$/.test(merge.sha) ? { sha: merge.sha } : {}),
   };
   try {
     await triedAgain(deps, () => objects.putJsonIf(key, kept, { ifNoneMatch: "*" }));

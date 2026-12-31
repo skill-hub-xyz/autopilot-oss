@@ -6,13 +6,16 @@ import {
   EVENT_LIMITS,
   EVENT_LINE_BYTES,
   LOGIN,
+  AUTO_BY,
   PLAN_VERDICTS,
   REVIEW_VERDICTS,
+  RUN_AUTO_OFF,
   answerExcerpt,
   answerForClaude,
   answerLength,
   answerParts,
   answerSummary,
+  autoAnswerOf,
   checkAnswer,
   checkMessage,
   checkPlan,
@@ -28,6 +31,8 @@ import {
   readSessionMessage,
   withReview,
   type Ask,
+  type AskAnswer,
+  type AskQuestion,
 } from "../src/screens";
 import { HISTORY_LIMITS, handover, readHistory, readLedger, shortenAnswer, wholeAnswerKey, withEntry } from "../src/history";
 
@@ -329,5 +334,133 @@ describe("long answers", () => {
     expect(read.whole).toEqual([{ askId: asked.askId, answer }]);
     expect(wholeAnswerKey("ENG-7", asked.askId)).toBe(`config/tickets/ENG-7/answers/${asked.askId}.json`);
     expect(() => wholeAnswerKey("ENG-7", "../x")).toThrow("Not an ask id");
+  });
+});
+
+describe("Claude's recommended answers and Autopilot's own answers", () => {
+  const recommending: AskQuestion = {
+    ...question,
+    options: [{ ...question.options[0]!, recommended: true }, question.options[1]!],
+  };
+  const apps: AskQuestion = {
+    question: "Which apps?",
+    multiSelect: true,
+    options: [{ label: "Web", recommended: true }, { label: "iOS", recommended: true }, { label: "Android" }],
+  };
+  const on = { approvePlans: true, takeRecommended: true };
+  const reviewed = (verdict: "approved" | "changes" | "blocked" | "none" | null, note = "F1: say how the fallback is tested."): Ask => ({
+    ...planned,
+    plan: { ...planned.plan, ...(verdict === null ? {} : { review: { verdict, note } }) },
+  } as Ask);
+
+  it("takes the mark on an option, at most one where one option is picked, and never from the label", () => {
+    const kept = checkQuestions([recommending, apps]);
+    expect(kept.ok && kept.value[0]!.options.map((option) => option.recommended)).toEqual([true, undefined]);
+    expect(kept.ok && kept.value[1]!.options.filter((option) => option.recommended).map((option) => option.label)).toEqual(["Web", "iOS"]);
+    // false is no mark, and is not kept.
+    const unmarked = checkQuestions([{ ...question, options: question.options.map((option) => ({ ...option, recommended: false })) }]);
+    expect(unmarked.ok && unmarked.value[0]!.options.some((option) => "recommended" in option)).toBe(false);
+    expect(checkQuestions([{ ...question, options: question.options.map((option) => ({ ...option, recommended: true })) }])).toEqual({
+      ok: false,
+      why: "Question 1 takes one option, so mark at most one as recommended.",
+    });
+    expect(checkQuestions([{ ...question, options: [{ ...question.options[0]!, recommended: "yes" }, question.options[1]!] }])).toEqual({
+      ok: false,
+      why: "Question 1, option 1's recommended must be true or false.",
+    });
+    // A label that says it is recommended is only a label.
+    const worded = checkQuestions([{ ...question, options: [{ label: "Open the project (Recommended)" }, { label: "Wait" }] }]);
+    expect(worded.ok && autoAnswerOf({ askId: asked.askId, kind: "questions", questions: worded.value }, on)).toBeNull();
+  });
+
+  it("leaves an ask's identity as it was: a mark changes neither the labels nor what an answer may pick", () => {
+    const marked: Ask = { ...asked, questions: [recommending] };
+    const answer = { kind: "questions", answers: [{ picked: ["Open the project"] }] };
+    expect(checkAnswer(answer, marked)).toEqual(checkAnswer(answer, asked));
+    expect(readAsk(marked)).toEqual(marked);
+    // An ask from before the mark reads as it always did.
+    expect(readAsk(asked)).toEqual(asked);
+  });
+
+  it("answers questions with exactly the recommended options, only when every question has one and the switch is on", () => {
+    const both: Ask = { askId: asked.askId, kind: "questions", questions: [recommending, apps] };
+    expect(autoAnswerOf(both, on)).toEqual({ kind: "questions", answers: [{ picked: ["Join your project card"] }, { picked: ["Web", "iOS"] }] });
+    expect(autoAnswerOf(both, { ...on, takeRecommended: false })).toBeNull();
+    expect(autoAnswerOf(both, RUN_AUTO_OFF)).toBeNull();
+    // One question without a mark: the whole ask waits for a person.
+    expect(autoAnswerOf({ ...both, questions: [recommending, { ...apps, options: apps.options.map(({ label }) => ({ label })) }] }, on)).toBeNull();
+    expect(autoAnswerOf(asked, on)).toBeNull();
+    // The answer is one a person could have given.
+    expect(checkAnswer(autoAnswerOf(both, on), both).ok).toBe(true);
+  });
+
+  it("approves a plan Codex reviewed, approved or with changes, and leaves one with no review or a blocked one", () => {
+    expect(autoAnswerOf(reviewed("approved"), on)).toEqual({ kind: "plan", approved: true });
+    expect(autoAnswerOf(reviewed("changes"), on)).toEqual({ kind: "plan", approved: true });
+    expect(autoAnswerOf(reviewed(null), on)).toBeNull();
+    expect(autoAnswerOf(reviewed("none"), on)).toBeNull();
+    expect(autoAnswerOf(reviewed("blocked"), on)).toBeNull();
+    expect(autoAnswerOf(reviewed("approved"), { ...on, approvePlans: false })).toBeNull();
+    // Questions are the other switch's: the plan's switch takes none.
+    expect(autoAnswerOf({ askId: asked.askId, kind: "questions", questions: [recommending] }, { approvePlans: true, takeRecommended: false })).toBeNull();
+  });
+
+  it("is kept marked as Autopilot's, and read back with its mark", () => {
+    const record = { v: 1, askId: planned.askId, answer: { kind: "plan", approved: true }, by: AUTO_BY, at: "2026-12-30T04:10:00.000Z", auto: true };
+    expect(readAnswerRecord(record, planned)).toEqual(record);
+    // Only true marks it: anything else is a record without the mark.
+    const { auto: _mark, ...unmarked } = record;
+    expect(readAnswerRecord({ ...record, auto: "yes" }, planned)).toEqual(unmarked);
+  });
+
+  it("is read by a worker from before the switches as a person's answer, and goes on", () => {
+    // That worker's reader, word for word as it was (24ce2ca8): it never looks at the mark.
+    const before = (value: unknown, ask: Ask) => {
+      if (typeof value !== "object" || value === null) return null;
+      const v = value as Record<string, unknown>;
+      if (v.v !== 1 || v.askId !== ask.askId) return null;
+      if (typeof v.by !== "string" || !LOGIN.test(v.by) || typeof v.at !== "string" || Number.isNaN(Date.parse(v.at))) return null;
+      const checked = checkAnswer(v.answer, ask);
+      return checked.ok ? { v: 1, askId: ask.askId, answer: checked.value, by: v.by, at: v.at } : null;
+    };
+    const kept = { v: 1, askId: planned.askId, answer: autoAnswerOf(reviewed("changes"), { approvePlans: true, takeRecommended: false }), by: AUTO_BY, at: "2026-12-30T04:10:00.000Z", auto: true };
+    const read = before(JSON.parse(JSON.stringify(kept)), planned);
+    expect(read).toEqual({ v: 1, askId: planned.askId, answer: { kind: "plan", approved: true }, by: "Autopilot", at: kept.at });
+    // And tells Claude what it always told it, by the name kept.
+    expect(answerForClaude(planned, read!.answer, read!.by)).toBe("Autopilot approved the plan. Implement it now.");
+  });
+
+  it("tells Claude nobody was asked, with Codex's last notes to build by when the review still asked for changes", () => {
+    const approved = answerForClaude(reviewed("changes"), { kind: "plan", approved: true }, AUTO_BY, true);
+    expect(approved).toContain("Autopilot approved the plan by itself");
+    expect(approved).toContain("without waiting for a person. Implement it now.");
+    expect(approved).toContain("They are not a refusal: the plan stands approved.");
+    expect(approved.endsWith("F1: say how the fallback is tested.")).toBe(true);
+    // Codex approved it: nothing more to build by.
+    expect(answerForClaude(reviewed("approved"), { kind: "plan", approved: true }, AUTO_BY, true)).not.toContain("Codex's last look");
+    const both: Ask = { askId: asked.askId, kind: "questions", questions: [recommending] };
+    const said = answerForClaude(both, autoAnswerOf(both, on)!, AUTO_BY, true);
+    expect(said.startsWith("Nobody was asked: this Autopilot is set to take your recommended answers")).toBe(true);
+    expect(said).toContain("A: Join your project card");
+    expect(said.endsWith("Go on with these answers.")).toBe(true);
+    // A person's answer reads as it always did.
+    expect(answerForClaude(planned, { kind: "plan", approved: true }, "mona-lisa")).toBe("mona-lisa approved the plan. Implement it now.");
+  });
+
+  it("is marked on the session's answer event, and only there", () => {
+    const base = { v: 1, seq: 4, ts: "2026-12-09T04:10:00.000Z", runId: "0123456789ab", phase: 2, title: "Autopilot approved the plan", doing: "Working" };
+    expect(readRunEvent({ ...base, kind: "answer", askId: planned.askId, by: AUTO_BY, note: "Approved the plan", auto: true })).toMatchObject({ auto: true, by: AUTO_BY });
+    expect(readRunEvent({ ...base, kind: "answer", askId: planned.askId, by: AUTO_BY, note: "Approved the plan", auto: "yes" })?.auto).toBeUndefined();
+    expect(readRunEvent({ ...base, kind: "message", by: "mona-lisa", note: "Hi", auto: true })?.auto).toBeUndefined();
+  });
+
+  it("is kept in the ticket's history as Autopilot's, for the next run to say so", () => {
+    const at = "2026-12-30T10:00:00.000Z";
+    const answer: AskAnswer = { kind: "plan", approved: true };
+    const ledger = withEntry(readLedger(null, "ENG-7"), { kind: "answer", runId: "0123456789ab", at, ask: reviewed("changes"), answer, by: AUTO_BY, auto: true })!;
+    expect(readLedger(JSON.parse(JSON.stringify(ledger)), "ENG-7")?.entries[0]).toMatchObject({ auto: true });
+    const history = handover(ledger, [], { title: "t", description: "d" }, "bbbbbbbbbbbb")!;
+    expect(history.plan).toMatchObject({ by: AUTO_BY, auto: true });
+    expect(readHistory(JSON.parse(JSON.stringify(history)))?.plan).toMatchObject({ auto: true });
   });
 });

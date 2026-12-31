@@ -12,6 +12,7 @@ import { sinceText } from "./derive";
 import { askedWords, skillWords, spanWords, waitWords } from "./transcript";
 import { SignedOutError } from "../../api/client";
 import { failureWords } from "../../api/resource";
+import { useShell } from "../../shell/useShell";
 import type { AnswerStep, MessagesState } from "./useRun";
 import "./session.css";
 
@@ -184,8 +185,35 @@ function Lines({ lines }: { lines: AnswerLine[] }) {
   );
 }
 
+/**
+ * An answer Autopilot gave by itself, by a switch in Settings, Runs: the agent's spark, never a
+ * person's avatar, and words that say nobody was asked.
+ */
+function AutoSaid({ event, ask, from }: { event: RunEvent; ask: Ask | null; from: string }) {
+  const plan = ask?.kind === "plan" || event.verdict !== undefined;
+  const { lines } = eventLines(ask, event.note ?? "");
+  return (
+    <li className="run-event run-say" data-kind="auto">
+      <Mark who="claude" />
+      <div className="run-event__body">
+        <p className="run-say__head">{plan ? AUTO_APPROVED_WORDS : AUTO_ANSWERED_WORDS}</p>
+        {!plan && <Lines lines={lines} />}
+        <p className="run-say__status">{plan ? AUTO_APPROVED_WHY : AUTO_ANSWERED_WHY}</p>
+      </div>
+      <When event={event} from={from} />
+    </li>
+  );
+}
+
+/** What the run page says of an answer Autopilot gave by itself. */
+export const AUTO_APPROVED_WORDS = "Autopilot approved the plan";
+export const AUTO_APPROVED_WHY = "Approved once Codex had reviewed it, as Settings, Runs says. Nobody was asked.";
+export const AUTO_ANSWERED_WORDS = "Autopilot took Claude's recommended answers";
+export const AUTO_ANSWERED_WHY = "Claude recommended these, and Settings, Runs lets Autopilot take them. Nobody was asked.";
+
 /** An answer as the session's answer event shows it: who, and what they picked or said. */
 export function AnswerSaid({ event, ask, from }: { event: RunEvent; ask: Ask | null; from: string }) {
+  if (event.auto === true) return <AutoSaid event={event} ask={ask} from={from} />;
   const by = event.by ?? "Someone";
   const { plan, lines } = eventLines(ask, event.note ?? "");
   const heading =
@@ -392,7 +420,15 @@ function QuestionsText({ questions }: { questions: AskQuestion[] }) {
             {question.header !== undefined && <span className="ask-tag">{question.header}</span>}
             {question.question}
           </p>
-          <p className="run-asked__options">{question.options.map((option) => option.label).join(" · ")}</p>
+          <p className="run-asked__options">
+            {question.options.map((option, at) => (
+              <span key={option.label}>
+                {at > 0 && " · "}
+                {option.label}
+                {option.recommended === true && <span className="ask-recommended"> (Recommended)</span>}
+              </span>
+            ))}
+          </p>
         </li>
       ))}
     </ol>
@@ -401,12 +437,31 @@ function QuestionsText({ questions }: { questions: AskQuestion[] }) {
 
 /**
  * A question or plan of Claude's that is not waiting on the person now: answered, or no longer
- * asked. `note` says why it was not answered here, when it was not.
+ * asked. `note` says why it was not answered here, when it was not. A plan Autopilot approved by
+ * itself (`byAutopilot`) asked nobody's OK, and is headed so.
  */
-export function AskSaid({ ask, event, from, note }: { ask: Ask; event: RunEvent; from: string; note?: string }) {
+export function AskSaid({
+  ask,
+  event,
+  from,
+  note,
+  reviewer = false,
+  byAutopilot = false,
+}: {
+  ask: Ask;
+  event: RunEvent;
+  from: string;
+  note?: string;
+  reviewer?: boolean;
+  byAutopilot?: boolean;
+}) {
   const heading =
     ask.kind === "plan"
-      ? "Claude's plan, for your OK"
+      ? byAutopilot
+        ? "Claude's plan"
+        : reviewer
+        ? "Claude's plan, for the ticket's person's OK"
+        : "Claude's plan, for your OK"
       : ask.questions.length === 1
         ? "Claude asked"
         : `Claude asked ${ask.questions.length} questions`;
@@ -508,6 +563,12 @@ function QuestionsForm({
                     <span className="ask-option__text">
                       <span id={`${optionId}-label`} className="ask-option__label">
                         {option.label}
+                        {option.recommended === true && (
+                          <>
+                            <span className="visually-hidden">,</span>{" "}
+                            <span className="ask-tag ask-option__recommended">Recommended</span>
+                          </>
+                        )}
                       </span>
                       {option.description !== undefined && (
                         <span id={`${optionId}-about`} className="ask-option__about">
@@ -863,11 +924,36 @@ export function ReplyBox({ open, state, after }: { open: boolean; state: Message
   );
 }
 
+/** Settings, Runs' switches, as the frame says them. An older API leaves the third out: off. */
+export type RunAutoOn = { approvePlans: boolean; takeRecommended: boolean; autoMerge?: boolean };
+
+/** How a run ends: who merges its pull request, by Settings, Runs' "Merge automatically". */
+export function endWords(auto: RunAutoOn | undefined): string {
+  return auto?.autoMerge
+    ? "Autopilot opens a pull request when the work is done, and merges it once Codex has approved the code and its checks have passed (Settings, Runs). Anything else waits for you."
+    : "Autopilot opens a pull request when the work is done. You merge it.";
+}
+
+/**
+ * How "When it needs you" starts: what Autopilot answers by itself with Settings, Runs' switches
+ * on, then that it asks the rest. With both off, the words are as they always were.
+ */
+export function autoLead(auto: RunAutoOn | undefined): string {
+  if (auto?.approvePlans && auto.takeRecommended) {
+    return "Autopilot approves a plan once Codex has reviewed it, and takes Claude's recommended answers, without waiting (Settings, Runs). Anything else, it asks";
+  }
+  if (auto?.approvePlans) return "Autopilot approves a plan once Codex has reviewed it, without waiting (Settings, Runs). Anything else, it asks";
+  if (auto?.takeRecommended) return "Autopilot takes Claude's recommended answers without waiting (Settings, Runs). Anything else, it asks";
+  return "It asks";
+}
+
 /**
  * This session, in the side column: where it runs, the skill it uses, what happens when it
  * needs the person, and how it ends. docs/sessions.md says each of these.
  */
 export function ThisSession({ skill, live }: { skill: string | null; live: boolean }) {
+  // Settings, Runs' switches, as the frame has them: what Autopilot answers by itself.
+  const auto = useShell().data?.runAuto;
   const from =
     skill === null
       ? null
@@ -894,14 +980,14 @@ export function ThisSession({ skill, live }: { skill: string | null; live: boole
         <div>
           <dt>When it needs you</dt>
           <dd>
-            It asks here and in Home's Needs you, and waits up to 2 hours in all, which do not count against its working
-            time. With no answer by then, Autopilot saves Claude's work to the branch and pauses the run. The question
+            {autoLead(auto)} here and in Home's Needs you, and waits up to 2 hours in all, which do not count against its
+            working time. With no answer by then, Autopilot saves Claude's work to the branch and pauses the run. The question
             stays open here: answer it any time, and a new run picks the session back up.
           </dd>
         </div>
         <div>
           <dt>At the end</dt>
-          <dd>Autopilot opens a pull request when the work is done. You merge it.</dd>
+          <dd>{endWords(auto)}</dd>
         </div>
       </dl>
     </Card>

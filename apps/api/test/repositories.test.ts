@@ -20,7 +20,8 @@ import { NO_BUCKET } from "../src/web/settings/tools";
 import { teamOrg } from "../src/web/team/members";
 import { ANSWER_DIFF_BYTES, DIFF_BUDGET_BYTES, diffBudgetFor } from "../src/web/development/diff";
 import { TEST_REPOS } from "../../../packages/core/test/repositories";
-import { NOW, RUN_KEY, http, httpEvent, noted, setup, type World } from "./world";
+import { configStore } from "../src/store";
+import { NOW, RUN_KEY, http, httpEvent, noted, setup, taggedObjects, type World } from "./world";
 
 /**
  * Settings, Repositories: the repositories Autopilot works on are a setting in the bucket, entered
@@ -181,6 +182,52 @@ describe("a save", () => {
     expect(repositories()).toEqual([TEST_REPOS[0]]);
   });
 
+  it("of two admins saving at the same moment keeps one, and tells the other theirs was not saved", async () => {
+    const world = cold();
+    const read = await shown(world);
+    // Both read the list before either writes: each finds the revision its page read.
+    const store = world.deps.ui.store!;
+    let held = 2;
+    const waiting: (() => void)[] = [];
+    const bothRead = () =>
+      new Promise<void>((resolve) => {
+        waiting.push(resolve);
+        if (waiting.length === 2) for (const go of waiting) go();
+      });
+    world.deps.ui = {
+      ...world.deps.ui,
+      store: {
+        ...store,
+        get: async (name) => {
+          const value = await store.get(name);
+          if (name === "repositories" && held-- > 0) await bothRead();
+          return value;
+        },
+      },
+    };
+    const lists = [[TEST_REPOS[0]], [TEST_REPOS[1]]];
+    const saves = await Promise.all(lists.map((list) => save(world, list, read.revision)));
+    expect(saves.map((one) => one.status).sort()).toEqual([200, 409]);
+    const lost = saves.find((one) => one.status === 409)!;
+    expect(lost.body).toEqual({ error: REPOS_STALE });
+    // What is kept is what the one told yes saved, and it is in force.
+    const kept = lists[saves.findIndex((one) => one.status === 200)]!;
+    expect(world.config.saved.repositories).toMatchObject({ repositories: kept, by: "octo-cat" });
+    expect(repositories()).toEqual(kept);
+    expect(noted(world.deps)).toContain("PUT /api/settings/repositories | octo-cat's save was refused: another save landed first");
+  });
+
+  it("on the bucket, is written only over the version it read", async () => {
+    const bucket = taggedObjects();
+    const store = configStore({ getJson: async (key) => bucket.saved.get(key) ?? null, putJson: async (key, value) => void bucket.saved.set(key, value), getJsonTagged: bucket.getJsonTagged, putJsonIf: bucket.putJsonIf });
+    const first = await store.putIf!("repositories", { v: 1, repositories: [], by: "a", at: "1" }, { ifNoneMatch: "*" });
+    expect(bucket.saved.get("config/repositories.json")).toMatchObject({ by: "a" });
+    expect(await store.putIf!("repositories", { v: 1, repositories: [], by: "b", at: "2" }, { ifNoneMatch: "*" })).toBeNull();
+    expect(await store.getTagged!("repositories")).toEqual({ value: { v: 1, repositories: [], by: "a", at: "1" }, etag: first });
+    // A stand-in that has no conditional writes is given none: a save then writes as it is.
+    expect(configStore({ getJson: async () => null, putJson: async () => undefined }).putIf).toBeUndefined();
+  });
+
   it("cannot be kept without a bucket", async () => {
     const world = cold();
     world.deps.ui = { ...world.deps.ui, store: null };
@@ -207,10 +254,10 @@ describe("a ticket over many repositories", () => {
 });
 
 describe("the team", () => {
-  it("comes from the organization that owns the repositories, and from none before there is one", () => {
-    setRepositories([]);
-    expect(teamOrg()).toBe("");
+  it("comes from the organization that owns the repositories, and from none before there is one, on an install set up without setup", async () => {
+    const world = cold();
+    expect(await teamOrg(world.deps)).toBe("");
     setRepositories(TEST_REPOS);
-    expect(teamOrg()).toBe("acme");
+    expect(await teamOrg(world.deps)).toBe("acme");
   });
 });

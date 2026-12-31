@@ -12,7 +12,8 @@ import { PUSH_LIST_KEY, clip, deliverAlert, savedBrowsers } from "./push";
  * The alerts besides Claude's asks (docs/alerts.md). The rule: whatever newly puts a ticket under
  * "Needs you" with nobody at the screen alerts once. A run that stopped and waits on a person
  * without having asked, a run that changed nothing, a start that was refused or could not be
- * made, and a ticket that is ready to merge. All go through the one send (deliverAlert), so only
+ * made, and a ticket that is ready to merge. Claude's asks (push.ts) are sent where they are made,
+ * and given as these are (alertOnce). All go through the one send (deliverAlert), so only
  * to the browsers of people who may use Autopilot, and each is given once: it is claimed first,
  * for a minute (ALERT_LEASE_MS), with a write over the version read of one small list in the
  * bucket (ALERTED_KEY), however many copies of the function see it. It counts as given once a
@@ -102,7 +103,7 @@ export function stopAlert(ticketKey: string, comment: string, context: { goesOn?
   return {
     id: `stop:${note.runId}`,
     title: clip(`A run stopped on ${ticketKey}`, 120),
-    body: `${WHY[note.kind] ?? "The run stopped."} Open the ticket to see why and try again.`,
+    body: `${note.kind === "interrupted" && note.by === "install" ? "Autopilot was stopped or upgraded before the run finished." : (WHY[note.kind] ?? "The run stopped.")} Open the ticket to see why and try again.`,
     path,
   };
 }
@@ -135,6 +136,8 @@ interface Pending {
   since: string;
   /** ISO 8601: until when the copy that claimed it last holds it. */
   until: string;
+  /** The accounts it is for, by GitHub's number. Left out: whoever's view holds its ticket. */
+  to?: number[];
 }
 
 /** The list in the bucket. */
@@ -178,7 +181,8 @@ function readPending(value: unknown): Record<string, Pending> {
     if (!isRecord(entry) || !text(entry.contact) || !text(entry.since) || !text(entry.until) || !isRecord(entry.alert)) continue;
     const { id: alertId, title, body, path } = entry.alert;
     if (alertId !== id || !text(title) || !text(body) || !text(path)) continue;
-    pending[id] = { alert: { id, title, body, path }, contact: entry.contact, since: entry.since, until: entry.until };
+    const to = Array.isArray(entry.to) ? entry.to.filter((one): one is number => typeof one === "number") : undefined;
+    pending[id] = { alert: { id, title, body, path }, contact: entry.contact, since: entry.since, until: entry.until, ...(to ? { to } : {}) };
   }
   return pending;
 }
@@ -224,19 +228,20 @@ const isTaken = (alerted: Alerted, id: string, nowMs: number): boolean => {
   return held !== undefined && Date.parse(held.until) > nowMs;
 };
 
-/** The list with an alert held from now, for ALERT_LEASE_MS: since when it is tried is kept. */
-const holding = (alerted: Alerted, alert: Omit<PushAlert, "v">, contact: string, nowMs: number): Alerted => {
+/** The list with an alert held from now, for ALERT_LEASE_MS: since when it is tried is kept, and whom it is for. */
+const holding = (alerted: Alerted, alert: Omit<PushAlert, "v">, contact: string, nowMs: number, to?: readonly number[]): Alerted => {
   const since = alerted.pending?.[alert.id]?.since ?? iso(nowMs);
-  return { ...alerted, pending: { ...alerted.pending, [alert.id]: { alert, contact, since, until: iso(nowMs + ALERT_LEASE_MS) } } };
+  const held: Pending = { alert, contact, since, until: iso(nowMs + ALERT_LEASE_MS), ...(to ? { to: [...to] } : {}) };
+  return { ...alerted, pending: { ...alerted.pending, [alert.id]: held } };
 };
 
 /**
  * Claims one alert: true for the one caller that is to send it now, false when it was given, or
  * another copy holds it. A claim runs out after ALERT_LEASE_MS, so one whose copy died is taken over.
  */
-export async function claimAlert(objects: TaggedObjects, alert: Omit<PushAlert, "v">, contact: string, nowMs: number): Promise<boolean> {
+export async function claimAlert(objects: TaggedObjects, alert: Omit<PushAlert, "v">, contact: string, nowMs: number, to?: readonly number[]): Promise<boolean> {
   return await changeAlerted(objects, (alerted) =>
-    isTaken(alerted, alert.id, nowMs) ? { next: null, out: false } : { next: holding(alerted, alert, contact, nowMs), out: true },
+    isTaken(alerted, alert.id, nowMs) ? { next: null, out: false } : { next: holding(alerted, alert, contact, nowMs, to), out: true },
   );
 }
 
@@ -251,8 +256,8 @@ async function settleAlert(objects: TaggedObjects, id: string, given: boolean, n
 }
 
 /** Sends an alert this copy claimed, and keeps what came of it. True when it was given. Never throws. */
-async function sendClaimed(deps: Deps, objects: TaggedObjects, alert: Omit<PushAlert, "v">, contact: string): Promise<boolean> {
-  const given = await deliverAlert(deps, alert, contact);
+export async function sendClaimed(deps: Deps, objects: TaggedObjects, alert: Omit<PushAlert, "v">, contact: string, to?: readonly number[]): Promise<boolean> {
+  const given = await deliverAlert(deps, alert, contact, to);
   try {
     await settleAlert(objects, alert.id, given, deps.now());
   } catch (error) {
@@ -290,8 +295,8 @@ export async function retryAlerts(deps: Deps): Promise<string> {
         if (dropped) deps.recent.note("push", `${entry.alert.id} given up: no push service took it in ${ALERT_RETRY_MS / 60_000} minutes`);
         continue;
       }
-      if (!(await claimAlert(objects, entry.alert, entry.contact, now))) continue;
-      if (await sendClaimed(deps, objects, entry.alert, entry.contact)) given.push(entry.alert.id);
+      if (!(await claimAlert(objects, entry.alert, entry.contact, now, entry.to))) continue;
+      if (await sendClaimed(deps, objects, entry.alert, entry.contact, entry.to)) given.push(entry.alert.id);
     }
   } catch (error) {
     deps.recent.note("push", `the alerts to try again could not be read: ${safeReason(error)}`);
@@ -300,7 +305,7 @@ export async function retryAlerts(deps: Deps): Promise<string> {
 }
 
 /** Whether any browser takes alerts: when none does, nothing is looked at. */
-async function anyBrowser(objects: TaggedObjects): Promise<boolean> {
+export async function anyBrowser(objects: TaggedObjects): Promise<boolean> {
   return (savedBrowsers((await objects.getJsonTagged(PUSH_LIST_KEY))?.value ?? null) ?? []).length > 0;
 }
 
@@ -310,27 +315,45 @@ export function contactHere(deps: Deps, own?: string): string | null {
 }
 
 /**
+ * Sends an alert once, and keeps it to try again: it is claimed first, so it is given once however
+ * many copies of the function, or calls from one worker, send it; one not given is tried again by
+ * the tick (retryAlerts). `to` as for deliverAlert. True when it was given now. Never throws: an
+ * alert that cannot be claimed is noted.
+ */
+export async function alertOnce(deps: Deps, alert: Omit<PushAlert, "v">, contact: string | null, to?: readonly number[]): Promise<boolean> {
+  const objects = deps.ui.alerts.objects;
+  if (!objects || contact === null) return false;
+  try {
+    // A list that cannot be read now does not end the alert: it is claimed, and the delivery
+    // keeps it to try again. Only a list that names no browser ends it here.
+    if (!(await anyBrowser(objects).catch(() => true))) return false;
+    if (!(await claimAlert(objects, alert, contact, deps.now(), to))) return false;
+    return await sendClaimed(deps, objects, alert, contact, to);
+  } catch (error) {
+    deps.recent.note("push", `${alert.id} was not alerted: ${safeReason(error)}`);
+    return false;
+  }
+}
+
+/**
  * A run's ending note was written on its ticket: when it is a stop that waits on a person, every
- * browser that takes alerts is told, once. Never throws: an alert that does not go out is noted.
+ * browser that takes alerts is told, once (alertOnce). Never throws: an alert that does not go out is noted.
  */
 export async function alertStop(
   deps: Deps,
   ending: { ticketKey: string | (() => Promise<string | null>); comment: string; byPerson?: boolean; goesOn?: boolean },
   contact: string | null,
 ): Promise<void> {
-  const objects = deps.ui.alerts.objects;
-  if (!objects || contact === null || ending.byPerson) return;
+  if (!deps.ui.alerts.objects || contact === null || ending.byPerson) return;
+  let alert: Omit<PushAlert, "v"> | null;
   try {
     const key = typeof ending.ticketKey === "string" ? ending.ticketKey : await ending.ticketKey();
-    const alert = key === null ? null : stopAlert(key, ending.comment, { goesOn: ending.goesOn });
-    // A list that cannot be read now does not end the alert: it is claimed, and the delivery
-    // keeps it to try again (retryAlerts). Only a list that names no browser ends it here.
-    if (alert === null || !(await anyBrowser(objects).catch(() => true))) return;
-    if (!(await claimAlert(objects, alert, contact, deps.now()))) return;
-    await sendClaimed(deps, objects, alert, contact);
+    alert = key === null ? null : stopAlert(key, ending.comment, { goesOn: ending.goesOn });
   } catch (error) {
     deps.recent.note("push", `a stop was not alerted: ${safeReason(error)}`);
+    return;
   }
+  if (alert !== null) await alertOnce(deps, alert, contact);
 }
 
 /** How long the tick may go without looking before what waits is taken as already waiting: a fresh start. */
@@ -369,12 +392,21 @@ export interface ReadyLook {
   offer: (deps: Deps, key: string) => Promise<FeatureDetail["can"]["merge"] | null>;
 }
 
-/** The ticket's page, as it is read to show it: so that the alert and the page's Merge feature agree. */
+/**
+ * The ticket's page, as it is read to show it: so that the alert and the page's Merge feature
+ * agree. A ticket Autopilot is about to merge by itself (Settings, Runs' "Merge automatically",
+ * with nothing holding it) is offered to nobody: its alert would be about a merge nobody needs to
+ * make. One the switch holds back is offered as before.
+ */
+export function offerOf(detail: Pick<FeatureDetail, "can" | "autoMerge">): FeatureDetail["can"]["merge"] {
+  return detail.autoMerge && detail.autoMerge.waits === null ? [] : detail.can.merge;
+}
+
 async function pageOffer(deps: Deps, key: string): Promise<FeatureDetail["can"]["merge"] | null> {
   const { featureDetail } = await import("../development/features");
   const response = await featureDetail(key, deps);
   if (response.statusCode !== 200) return null;
-  return (JSON.parse(response.body) as FeatureDetail).can.merge;
+  return offerOf(JSON.parse(response.body) as FeatureDetail);
 }
 
 /** A card's open pull requests as the repositories' lists have them (kept half a minute, and read by Home too). */

@@ -11,6 +11,7 @@ import { Notice } from "../../components/Notice";
 import { PageHeader } from "../../components/PageHeader";
 import { PillSelect } from "../../components/PillSelect";
 import { useNow } from "../../lib/hooks";
+import { useModelName } from "../../lib/models";
 import type { Params } from "../../lib/router";
 import { inAddress, putInAddress } from "../security/parts";
 import { Ball } from "./Ball";
@@ -49,6 +50,7 @@ function filterInAddress(): Filter {
  */
 export function InsightsPage(_props: { params: Params }) {
   const now = useNow();
+  const modelName = useModelName();
   const session = useSignedIn();
   const self = session?.login ?? "";
   const [filter, setFilter] = useState<Filter>(filterInAddress);
@@ -72,7 +74,9 @@ export function InsightsPage(_props: { params: Params }) {
     });
   };
 
-  const team = (data?.senders ?? 0) > 1;
+  // Whether the page reads as a team's. Everyone: more than one person has tickets. A person's page
+  // says nothing of anyone else's tickets: a team's, unless they are the team's only person.
+  const team = data?.shown !== undefined && data.shown.view !== "everyone" ? data.shown.alone !== true : (data?.senders ?? 0) > 1;
   return (
     <>
       <PageHeader
@@ -114,7 +118,7 @@ export function InsightsPage(_props: { params: Params }) {
           <PillSelect
             label="Model"
             value={filter.model}
-            options={[{ value: ANY, label: "All models" }, ...(data?.modelNames ?? []).map((model) => ({ value: model, label: model }))]}
+            options={[{ value: ANY, label: "All models" }, ...(data?.modelNames ?? []).map((model) => ({ value: model, label: modelName(model) }))]}
             onChange={(value) => set({ model: value })}
           />
         </div>
@@ -168,7 +172,7 @@ export function InsightsPage(_props: { params: Params }) {
             )}
             <Headline data={data} />
             <Ball tickets={data.tickets} totals={data.totals} team={team} now={now} />
-            <Flow flow={data.flow} stuck={data.stuck} />
+            <Flow flow={data.flow} stuck={data.stuck} today={data.to} team={team} />
             <div className="ins-pair">
               <QualityCard quality={data.quality} />
               <div className="ins-stack">
@@ -177,7 +181,16 @@ export function InsightsPage(_props: { params: Params }) {
               </div>
             </div>
             {data.people !== undefined && <TeamCard people={data.people} pick={whose.set} />}
-            <PeopleCard you={data.you} team={team} senders={data.senders} self={self} mergedByOther={data.mergedByOther} shipped={data.headline.shipped} />
+            <PeopleCard
+              you={data.you}
+              team={team}
+              senders={data.senders}
+              self={self}
+              mergedByOther={data.mergedByOther}
+              shipped={data.headline.shipped}
+              autoApproved={data.autoApproved ?? 0}
+              autoMerged={data.autoMerged ?? 0}
+            />
           </>
         )}
       </div>

@@ -7,6 +7,7 @@ import { pullOverComment, saysEnded } from "./messages";
 import type { Deps } from "./ports";
 import { claimEnding } from "./restart";
 import { appLoginOf } from "./web/development/facts";
+import { pullMergeKey, readPullMerge } from "@autopilot/core";
 import { runRecords } from "./web/runs/notes";
 import { startedFor } from "./web/runs/provide";
 
@@ -21,6 +22,18 @@ export interface PullWatch {
   key: string;
   /** For a run whose start note was not found: when to look again, in ms. */
   lookAgainAt?: number;
+}
+
+/**
+ * Whether Autopilot kept a press of Merge for this pull request (insights-days.ts, keepMerge): it
+ * was merged from Autopilot, in the name of the person who pressed. False when it cannot tell.
+ */
+async function mergedFromAutopilot(deps: Deps, pull: PullAsk): Promise<boolean> {
+  const objects = deps.ui.development.writes;
+  const key = pullMergeKey(pull.owner, pull.name, pull.number);
+  if (!objects || key === null) return false;
+  const kept = readPullMerge((await objects.getJsonTagged(key).catch(() => null))?.value);
+  return kept !== null && kept.how !== "github";
 }
 
 /** How long a run whose start note was not on the board waits before the board is read again for it. */
@@ -99,8 +112,10 @@ export async function stopRunsOnEndedPulls(deps: Deps, tasks: readonly TaskSumma
     for (const { task, known } of watched) {
       const pull = pulls.get(pullKey(known.pull));
       if (!pull || pull.state === "open") continue;
-      // Autopilot merged it itself: not from outside.
+      // Autopilot merged it itself: not from outside. In the App's name, or in the name of the
+      // person who pressed Merge, as it kept (insights-days.ts).
       if (pull.state === "merged" && own !== null && pull.mergedBy?.toLowerCase() === own) continue;
+      if (pull.state === "merged" && (await mergedFromAutopilot(deps, known.pull))) continue;
       const runId = task.runId!;
       try {
         const linear = await deps.linear();

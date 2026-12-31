@@ -410,6 +410,11 @@ export interface ReleasePull {
   author: string | null;
   /** Who merged it. Null when it was not read. */
   mergedBy: string | null;
+  /**
+   * Autopilot merged it by itself (Settings, Runs' "Merge automatically"), in `mergedBy`'s name.
+   * Left out when a person did, and by an older API.
+   */
+  autoMerged?: true;
   /** ISO 8601 */
   mergedAt: string;
   /** The tickets its title or branch names, such as ENG-611. */

@@ -137,7 +137,7 @@ describe("whose a screen shows: Me, Everyone, or one person", () => {
         query: new URLSearchParams(asked === null ? "" : `view=${asked}`),
         deps: scene.deps,
       });
-      expect(view).toEqual({ everyone: false, linear: DEV_LINEAR.id, login: DEV.login, role: "member", person: null });
+      expect(view).toEqual({ everyone: false, linear: DEV_LINEAR.id, login: DEV.login, role: "member", person: null, account: DEV.id });
       expect(viewWord(view)).toEqual({ view: "mine", canSwitch: false, linked: true });
     }
   });
@@ -147,13 +147,13 @@ describe("whose a screen shows: Me, Everyone, or one person", () => {
     const admin = (asked: string | null) =>
       viewOf({ who: { v: 1, id: OWNER.id, login: OWNER.login, name: null, avatarUrl: null, exp: 0, role: "admin" }, query: new URLSearchParams(asked === null ? "" : `view=${asked}`), deps: scene.deps });
     const theirs = await admin(String(DEV.id));
-    expect(theirs).toEqual({ everyone: false, linear: DEV_LINEAR.id, login: DEV.login, role: "admin", person: DEV.id });
+    expect(theirs).toEqual({ everyone: false, linear: DEV_LINEAR.id, login: DEV.login, role: "admin", person: DEV.id, account: DEV.id });
     expect(viewWord(theirs)).toEqual({ view: "person", canSwitch: true, linked: true, person: DEV.id });
     // One with no Linear account linked: as they see it, only the unassigned tickets.
     expect(await admin(String(QA.id))).toMatchObject({ everyone: false, linear: null, person: QA.id });
     expect(await admin("everyone")).toMatchObject({ everyone: true, person: null });
     // Their own id, or nothing: Me.
-    for (const asked of [String(OWNER.id), null, "1e3"]) expect(await admin(asked)).toEqual({ everyone: false, linear: OWNER_LINEAR.id, login: OWNER.login, role: "admin", person: null });
+    for (const asked of [String(OWNER.id), null, "1e3"]) expect(await admin(asked)).toEqual({ everyone: false, linear: OWNER_LINEAR.id, login: OWNER.login, role: "admin", person: null, account: OWNER.id });
   });
 
   it("lists the team for an admin's dropdown, and for nobody else", async () => {
@@ -225,6 +225,22 @@ describe("Usage, plan by plan", () => {
     // QA has no token of their own, and the shared one is the owner's: no plan to show.
     expect((await usageOf(scene.deps, QA)).shown?.plan).toEqual({ whose: "none", person: QA.id });
     expect((await usageOf(scene.deps, OWNER, String(QA.id))).shown?.plan).toEqual({ whose: "none", person: QA.id });
+  });
+
+  it("says a plan's sums that do not read could not be read: on its own page, and on Everyone's, never dropped from the totals", async () => {
+    const scene = await team();
+    await call(scene.deps, "POST", "/api/settings/account/claude-token", DEV, { value: DEV_TOKEN });
+    await keepUsage(scene.deps, "aaaaaaaaaaaa", [work(2)], { ticket: "ENG-1", repo: "example-org/backend", waits: [], plan: DEV_PLAN });
+    await keepUsage(scene.deps, "bbbbbbbbbbbb", [work(3)], { ticket: "ENG-2", repo: "example-org/web", waits: [] });
+    scene.bucket.saved.set(planRollupKey(DEV.id), { v: 2, held: "by a later version" });
+    expect((await usageOf(scene.deps, DEV)).page).toBeNull();
+    expect((await usageOf(scene.deps, OWNER, String(DEV.id))).page).toBeNull();
+    expect((await usageOf(scene.deps, OWNER, "everyone")).page).toBeNull();
+    // The admin's own page on the shared token shows Codex's team-wide use, which needs every plan's.
+    expect((await usageOf(scene.deps, OWNER)).page).toBeNull();
+    // Settings, Team: each person's numbers are not read, rather than a month of nothing.
+    const answer = bodyOf<TeamData>(await call(scene.deps, "GET", "/api/settings/team", OWNER));
+    expect(answer.numbers ?? null).toBeNull();
   });
 });
 
@@ -301,6 +317,16 @@ describe("each person's use and runs, by the one rule", () => {
     expect((await usageOf(made.deps, QA)).people!.people.map((one) => [one.login, one.runs])).toEqual([[QA.login, 1]]);
     // An admin on QA's: what QA sees.
     expect((await usageOf(made.deps, OWNER, String(QA.id))).people).toEqual((await usageOf(made.deps, QA)).people);
+  });
+
+  it("shows no one's use when a plan's kept readings do not read, rather than that plan's week as empty", async () => {
+    const made = await scene();
+    made.bucket.saved.set(planLimitKey(DEV.id), { v: 2, held: "by a later version" });
+    const everyone = await usageOf(made.deps, OWNER, "everyone");
+    expect(everyone.people).toBeUndefined();
+    // The rest of the page shows.
+    expect(everyone.page).not.toBeNull();
+    expect(made.deps.recent.list().some((one) => one.outcome.includes("each person's use could not be read"))).toBe(true);
   });
 
   it("says when an admin picks someone not in the team, in place of their own page", async () => {

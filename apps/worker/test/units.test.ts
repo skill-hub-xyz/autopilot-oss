@@ -10,6 +10,7 @@ import {
   MAX_REQUESTED,
   MAX_REQUESTED_CHARS,
   parseRunEventLine,
+  repositories,
   type PartOfPlan,
   type PlanInput,
   type RunInput,
@@ -34,6 +35,7 @@ import {
   checkWorkerInput,
   controlClient,
   isControlUrl,
+  REQUESTED_TAKES,
   taskControlClient,
 } from "../src/control";
 import { NO_EVENTS, RunEvents } from "../src/emit";
@@ -46,6 +48,7 @@ import {
   CHECKLIST_RULE,
   agentPrompt,
   commitMessage,
+  historySection,
   parsePlanReport,
   planPrompt,
   planSchema,
@@ -165,28 +168,49 @@ describe("Claude Code invocation", () => {
     ]);
   });
 
-  it("works with the model and effort the ticket was sent with, and Opus 5.5 at max otherwise", () => {
-    expect(claudeChoiceOf({})).toEqual({ model: "claude-opus-5-5", effort: "max" });
-    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-5", AUTOPILOT_CLAUDE_EFFORT: "high" })).toEqual({
+  it("works with the model and effort the ticket was sent with, and Opus 5.6 at max otherwise", () => {
+    expect(claudeChoiceOf({})).toEqual({ model: "claude-opus-5-6", effort: "max" });
+    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-6", AUTOPILOT_CLAUDE_EFFORT: "high" })).toEqual({
+      model: "claude-sonnet-5-6",
+      effort: "high",
+    });
+    // A model no longer offered, given by a control function from before or for a run started on
+    // it: run as it is, never put to another model.
+    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_MODEL: "claude-opus-5-5", AUTOPILOT_CLAUDE_EFFORT: "high" })).toEqual({
+      model: "claude-opus-5-5",
+      effort: "high",
+    });
+    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-5", AUTOPILOT_CLAUDE_EFFORT: "xhigh" })).toEqual({
       model: "claude-sonnet-5-5",
+      effort: "xhigh",
+    });
+    // One this build never knew, such as one an admin added in Settings, Models since, runs by its own id.
+    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_MODEL: "claude-opus-9-1", AUTOPILOT_CLAUDE_EFFORT: "high" })).toEqual({
+      model: "claude-opus-9-1",
+      effort: "high",
+    });
+    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_MODEL: "us.anthropic.claude-opus-9-1-v1:0", AUTOPILOT_CLAUDE_EFFORT: "low" }).model).toBe("us.anthropic.claude-opus-9-1-v1:0");
+    // An id of another shape is not passed on: the default is.
+    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_MODEL: "claude opus", AUTOPILOT_CLAUDE_EFFORT: "high" })).toEqual({
+      model: "claude-opus-5-6",
       effort: "high",
     });
     // Anything a person cannot pick is not passed on to Claude Code: the default is.
     expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_MODEL: "--dangerously-skip-permissions", AUTOPILOT_CLAUDE_EFFORT: "ultra" })).toEqual({
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       effort: "max",
     });
     expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_MODEL: "", AUTOPILOT_CLAUDE_EFFORT: "low" })).toEqual({
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       effort: "low",
     });
   });
 
   it("loads first the skill the ticket was sent with, and takes only a skill's name", () => {
-    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_SKILL: "team-task" })).toEqual({ model: "claude-opus-5-5", effort: "max", skill: "team-task" });
+    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_SKILL: "team-task" })).toEqual({ model: "claude-opus-5-6", effort: "max", skill: "team-task" });
     // Not a skill's name: no skill is picked, and Claude decides.
     for (const skill of ["", "../etc", "Team Task", "ski_task", "-ski", `s${"k".repeat(64)}`]) {
-      expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_SKILL: skill })).toEqual({ model: "claude-opus-5-5", effort: "max" });
+      expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_SKILL: skill })).toEqual({ model: "claude-opus-5-6", effort: "max" });
     }
   });
 
@@ -529,6 +553,9 @@ describe("texts", () => {
     expect(prompt).toContain("`ask` tool of the `autopilot` MCP server (load it with ToolSearch");
     expect(prompt).toContain("send your plan with the `plan` tool of the same server, and wait");
     expect(prompt).toContain("A small, obvious change may skip the plan.");
+    // When to mark a recommended answer, which Autopilot may take without a person reading it.
+    expect(prompt).toContain("mark the option you recommend with recommended: true when the code, the ticket or good practice gives you a clear answer");
+    expect(prompt).toContain("Leave every option unmarked when only the person can know");
     expect(prompt).toContain("The repository's skills you may use: `team-task`, `web-review`.");
     expect(prompt).not.toContain("Not A Name");
     expect(prompt).toContain("do not fetch it from Linear");
@@ -542,6 +569,31 @@ describe("texts", () => {
     expect(agentPrompt(INPUT, "m4rk", [], { session: true })).not.toContain("The repository's skills you may use");
     expect(agentPrompt(INPUT, "m4rk", [], {})).toBe(agentPrompt(INPUT, "m4rk"));
     expect(agentPrompt(INPUT, "m4rk")).not.toContain("Working inside Autopilot");
+  });
+
+  it("tells a later run which answers and which plan Autopilot gave by itself, never as a person's", () => {
+    const section = historySection(
+      {
+        answered: [
+          {
+            runId: "0123456789ab",
+            at: "2026-12-29T10:12:00.000Z",
+            by: "Autopilot",
+            auto: true,
+            ask: { askId: "a0123456789ab", kind: "questions", questions: [{ question: "Which name?", options: [{ label: "Acme", recommended: true }, { label: "Acme Co" }] }] },
+            answer: { kind: "questions", answers: [{ picked: ["Acme"] }] },
+          },
+        ],
+        plan: { runId: "0123456789ab", at: "2026-12-29T10:20:00.000Z", by: "Autopilot", auto: true, plan: { summary: "Rename the app.", steps: ["Change the manifest."] } },
+        notes: [],
+        ends: [],
+        left: 0,
+      },
+      "m4rk",
+    );
+    expect(section).toContain("Nobody was asked: this Autopilot is set to take your recommended answers");
+    expect(section).toContain("The plan Autopilot approved by itself once Codex had reviewed it (no person read it), on 2026-12-29, in run 0123456789ab:");
+    expect(section).not.toContain("Autopilot answered");
   });
 
   it("has a session load the skill the person picked before anything else, and only one the repository gave", () => {
@@ -1119,6 +1171,49 @@ describe("control function client", () => {
     expect(calls).toHaveLength(3);
   });
 
+  it("says what it takes of the changes people asked for as it asks for its input, and takes what an older function sends", async () => {
+    const bodies: unknown[] = [];
+    const before = Array.from({ length: MAX_REQUESTED }, () => "x".repeat(MAX_REQUESTED_CHARS));
+    const client = controlClient("https://abc.lambda-url.us-east-1.on.aws", "run-token", {
+      sleep: async () => undefined,
+      fetchImpl: async (url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        // An older control function reads no body here, and sends what every worker takes.
+        return new Response(JSON.stringify({ ...INPUT, continues: 7, requested: before, repositories: repositories() }), { status: 200 });
+      },
+    });
+    const input = await client.input();
+    expect(bodies).toEqual([{ requested: { texts: REQUESTED_TAKES.texts, chars: REQUESTED_TAKES.chars } }]);
+    expect(input).toMatchObject({ continues: 7, requested: before });
+  });
+
+  it("has the control function open the pull request, and says so when an older one has no such call", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    const answers = [
+      new Response(JSON.stringify({ number: 7, url: "https://github.com/acme/site/pull/7", as: "person" }), { status: 200 }),
+      new Response(JSON.stringify({ error: "not found" }), { status: 404 }),
+      new Response(JSON.stringify({ error: "too large" }), { status: 413 }),
+      new Response(JSON.stringify({ error: "a run opens a pull request only from its own branch" }), { status: 400 }),
+      new Response(JSON.stringify({ number: 7, url: "https://example.com/7" }), { status: 200 }),
+    ];
+    const client = controlClient("https://abc.lambda-url.us-east-1.on.aws", "run-token", {
+      sleep: async () => undefined,
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return answers.shift() ?? new Response("{}", { status: 500 });
+      },
+    });
+    const pull = { title: "ENG-42: Replace", head: "autopilot/eng-42-replace", base: "main", body: "Done." };
+    const openPull = (asked: typeof pull) => client.openPull!(asked);
+    expect(await openPull(pull)).toEqual({ number: 7, url: "https://github.com/acme/site/pull/7", as: "person" });
+    expect(calls[0]).toEqual({ url: "https://abc.lambda-url.us-east-1.on.aws/runs/pull", body: pull });
+    // An older control function: the worker opens it itself.
+    expect(await openPull(pull)).toBeNull();
+    expect(await openPull(pull)).toBeNull();
+    await expect(openPull(pull)).rejects.toBeInstanceOf(HttpError);
+    await expect(openPull(pull)).rejects.toThrow("did not say which pull request it opened");
+  });
+
   it("opens and withdraws a session's asks, and looks for answers and messages once a call", async () => {
     const calls: { url: string; method: string; headers: Record<string, string>; body?: string }[] = [];
     const answers: Response[] = [
@@ -1387,16 +1482,22 @@ describe("control function client", () => {
     }
   });
 
-  it("keeps what people asked of that pull request: at most ten texts, each within 4,000 characters", () => {
-    const requested = ["Keep the old name in the footer.", "x".repeat(MAX_REQUESTED_CHARS)];
+  it("keeps what people asked of that pull request: at most what it says it takes, nineteen texts each within 4,100 characters", () => {
+    expect(REQUESTED_TAKES).toEqual({ texts: 19, chars: 4_100 });
+    const requested = ["Keep the old name in the footer.", "x".repeat(REQUESTED_TAKES.chars)];
     expect(checkRunInput(structuredClone({ ...INPUT, continues: 7, requested }))).toEqual({ ...INPUT, continues: 7, requested });
     expect(checkRunInput(structuredClone({ ...INPUT, continues: 7, requested: [] }))).toEqual({
       ...INPUT,
       continues: 7,
       requested: [],
     });
-    const many = Array.from({ length: MAX_REQUESTED + 1 }, (_, i) => `Request ${i + 1}`);
-    for (const requested of ["Keep it.", [7], [null], ["x".repeat(MAX_REQUESTED_CHARS + 1)], many, { 0: "a" }, null]) {
+    // What every control function sends, an older one's too.
+    const before = Array.from({ length: MAX_REQUESTED }, () => "x".repeat(MAX_REQUESTED_CHARS));
+    expect(checkRunInput(structuredClone({ ...INPUT, continues: 7, requested: before })).requested).toEqual(before);
+    const most = Array.from({ length: REQUESTED_TAKES.texts }, (_, i) => `Request ${i + 1}`);
+    expect(checkRunInput(structuredClone({ ...INPUT, continues: 7, requested: most })).requested).toEqual(most);
+    const many = [...most, "One more"];
+    for (const requested of ["Keep it.", [7], [null], ["x".repeat(REQUESTED_TAKES.chars + 1)], many, { 0: "a" }, null]) {
       expect(() => checkRunInput({ ...INPUT, continues: 7, requested }), JSON.stringify(requested).slice(0, 40)).toThrow(
         /unusable run/,
       );

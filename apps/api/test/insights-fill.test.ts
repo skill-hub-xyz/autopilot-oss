@@ -11,12 +11,13 @@ import {
 import type { BoardIssue, BoardNote } from "@autopilot/connectors/linear";
 import type { PullState } from "@autopilot/connectors/github";
 import { FILL_BACKOFF_MS, FILL_KEY, FILL_TRIES, WATCH_EVERY_MS, fillTick, readFill } from "../src/insights-fill";
-import { changeRows } from "../src/insights-rows";
+import { assigneeAtStart, changeRows } from "../src/insights-rows";
 import { keepMerge } from "../src/insights-days";
 import { keepRunAnswer, keepRunEnd, keepRunStart } from "../src/run-record";
 import * as say from "../src/messages";
-import type { Deps } from "../src/ports";
-import { BRANCH, NOW, REPO, setup, taggedObjects } from "./world";
+import type { Deps, LinearPort } from "../src/ports";
+import { keepingNotes, ownNotesKey } from "../src/own-notes";
+import { BRANCH, NOW, REPO, setup, taggedObjects, type World } from "./world";
 
 /**
  * Insights' fill of the past (part 2): runs from before records began get records from their
@@ -36,8 +37,8 @@ function ticketWithRun(n: number, runId: string, taskId: string, endedAgo: numbe
   return { id: `issue-${n}`, identifier: `ENG-${n}`, title: `Ticket ${n}`, url: `https://linear.app/example/issue/ENG-${n}`, updatedAt: new Date(NOW - (endedAgo ?? startedAgo)).toISOString(), stateType: "completed", notes };
 }
 
-function world(pages: BoardIssue[][], pulls: Record<number, PullState> = {}) {
-  const made = setup({ pulls });
+function world(pages: BoardIssue[][], pulls: Record<number, PullState> = {}, change: Partial<World> = {}) {
+  const made = setup({ pulls, ...change });
   const bucket = taggedObjects();
   const puts: string[] = [];
   const gets: string[] = [];
@@ -55,15 +56,16 @@ function world(pages: BoardIssue[][], pulls: Record<number, PullState> = {}) {
   const asked: (string | null)[] = [];
   let refuse = false;
   const linear = made.deps.linear;
-  made.deps.linear = async () => ({
-    ...(await linear()),
-    pastTickets: async (input) => {
-      asked.push(input.after);
-      if (refuse) throw new Error("Linear said 429");
-      const at = input.after === null ? 0 : Number(input.after);
-      return { issues: structuredClone(pages[at] ?? []), next: at + 1 < pages.length ? String(at + 1) : null };
-    },
-  });
+  const pastTickets: NonNullable<LinearPort["pastTickets"]> = async (input) => {
+    asked.push(input.after);
+    if (refuse) throw new Error("Linear said 429");
+    const at = input.after === null ? 0 : Number(input.after);
+    return { issues: structuredClone(pages[at] ?? []), next: at + 1 < pages.length ? String(at + 1) : null };
+  };
+  // Through Autopilot's own record of its notes, as the API has it, or Linear's alone.
+  made.deps.linear = change.notesSince !== undefined
+    ? async () => keepingNotes({ ...made.linearFake, pastTickets }, made.notes)
+    : async () => ({ ...(await linear()), pastTickets });
   let now = NOW;
   made.deps.now = () => now;
   return {
@@ -72,6 +74,7 @@ function world(pages: BoardIssue[][], pulls: Record<number, PullState> = {}) {
     puts,
     gets,
     asked,
+    own: made.own,
     refuse: (on: boolean) => (refuse = on),
     later: (ms: number) => (now += ms),
   };
@@ -116,6 +119,18 @@ describe("the fill of the past", () => {
     await fillTick(w.deps);
     expect(w.asked).toHaveLength(8);
     expect(JSON.stringify(w.bucket.saved.get(INSIGHTS_TICKETS_KEY))).toBe(before);
+  });
+
+  it("never takes in another install's notes on a ticket whose record is not made yet, and makes no record for it", async () => {
+    const ours = ticketWithRun(1, "aaaaaaaaaaa1", TASK(1), 40 * DAY, null);
+    // Another install, with the same key, ran on the ticket after Autopilot's record began.
+    const theirs = ticketWithRun(1, "ffffffffffff", TASK(9), 20 * DAY, 12);
+    const page = [{ ...ours, notes: [...ours.notes, ...theirs.notes.map((note) => ({ ...note, id: `their-${note.id}` }))] }];
+    const w = world([page], {}, { notesSince: new Date(NOW - 30 * DAY).toISOString() });
+    await fillTick(w.deps);
+    expect(readRunRecord(w.bucket.saved.get(runRecordKey("aaaaaaaaaaa1")), "aaaaaaaaaaa1")).toMatchObject({ ticket: "ENG-1", ending: { note: "no_changes" } });
+    expect(w.bucket.saved.has(runRecordKey("ffffffffffff"))).toBe(false);
+    expect(w.own.saved.has(ownNotesKey("issue-1")!)).toBe(false);
   });
 
   it("stops on a refusal, waits out the back-off, and carries on where it was", async () => {
@@ -342,6 +357,51 @@ describe("the fill and the live path", () => {
     await keepRowRun(live.deps, answered);
     const row = readInsightsRows(live.bucket.saved.get(INSIGHTS_TICKETS_KEY))!.rows[0]!.runs[0]!;
     expect(row).toMatchObject({ rev: 3, endedAt: NOW });
+  });
+});
+
+describe("whose the ticket was as a run started", () => {
+  const shared = { whose: "shared" } as const;
+
+  it("is said of nobody only by a start recorded as it happened", () => {
+    const record = { owner: null, plan: shared, startedAt: NOW, filledAt: null };
+    expect(assigneeAtStart(record)).toBeNull();
+    expect(assigneeAtStart({ ...record, owner: { linear: "lin-two", person: 2, login: "dev-two" } })).toBe("lin-two");
+    // Begun at its end, its start's write having failed: the plan is the worker's.
+    expect(assigneeAtStart({ ...record, startedAt: null })).toBeUndefined();
+    // Its start taken from the notes by the fill of the past.
+    expect(assigneeAtStart({ ...record, filledAt: NOW })).toBeUndefined();
+    // From before owners were recorded.
+    expect(assigneeAtStart({ ...record, plan: null })).toBeUndefined();
+  });
+
+  it("never takes a run whose start was not recorded as the ticket having had nobody", async () => {
+    // ENG-1's notes name a second run, whose start was never written; its first run was dev-two's.
+    const w = world([[ticketWithRun(1, "aaaaaaaaaaa2", TASK(2), 3 * DAY, null)]]);
+    const facts = { ticket: "ENG-1", title: "Ticket 1", kind: "code" as const, repos: [REPO], model: "opus", effort: "max", sentBy: null, sentAt: null, plan: shared };
+    await keepRunStart(w.deps, "aaaaaaaaaaa1", { ...facts, owner: { linear: "lin-two", person: 2, login: "dev-two" } });
+    const assignee = () => readInsightsRows(w.bucket.saved.get(INSIGHTS_TICKETS_KEY))!.rows.find((row) => row.key === "ENG-1")!.assignee;
+    expect(assignee()).toBe("lin-two");
+    // Its result lands: a record begun at the end, of no ticket yet, with the worker's plan.
+    await keepRunEnd(w.deps, "aaaaaaaaaaa2", [], [], { plan: shared });
+    expect(readRunRecord(w.bucket.saved.get(runRecordKey("aaaaaaaaaaa2")), "aaaaaaaaaaa2")).toMatchObject({ ticket: null, startedAt: null, owner: null, plan: shared });
+    // The fill gives it its ticket and its start from the notes, and a person's answer lands
+    // before the fill's one write of the rows.
+    let once = true;
+    const get = w.bucket.getJsonTagged;
+    w.bucket.getJsonTagged = async (key) => {
+      if (key === INSIGHTS_TICKETS_KEY && once && w.bucket.saved.has(runRecordKey("aaaaaaaaaaa2")) && readRunRecord(w.bucket.saved.get(runRecordKey("aaaaaaaaaaa2")), "aaaaaaaaaaa2")!.ticket !== null) {
+        once = false;
+        await keepRunAnswer(w.deps, "aaaaaaaaaaa2", { askId: "q1", turn: "questions", at: NOW, by: "dev-two" });
+      }
+      return get(key);
+    };
+    await fillTick(w.deps);
+    expect(once).toBe(false);
+    const row = readInsightsRows(w.bucket.saved.get(INSIGHTS_TICKETS_KEY))!.rows.find((one) => one.key === "ENG-1")!;
+    expect(row.runs.map((run) => run.runId).sort()).toEqual(["aaaaaaaaaaa1", "aaaaaaaaaaa2"]);
+    // What the row knew stays.
+    expect(assignee()).toBe("lin-two");
   });
 });
 

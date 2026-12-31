@@ -29,6 +29,8 @@ export interface OpenFindings {
   findings: ShownFinding[];
   /** Each finding's size in the text sent, by id. Null from an older API: nothing is said of fitting. */
   sizes: Record<string, number> | null;
+  /** The run whose review the findings are from, sent with the ticks. Null from an older API, which does not ask for it. */
+  review: string | null;
 }
 
 /**
@@ -49,6 +51,7 @@ export function openFindingsOn(detail: Pick<FeatureDetail, "repos">): OpenFindin
         movedOn: row.pull.headSha !== review.sha,
         findings: open,
         sizes: review.sizes ?? null,
+        review: review.review ?? null,
       },
     ];
   });
@@ -61,11 +64,14 @@ export type Ticks = Readonly<Record<string, boolean>>;
 
 const isTicked = (ticks: Ticks, group: OpenFindings, finding: ShownFinding) => ticks[tickKey(group, finding.id)] ?? tickedAtFirst(finding);
 
-/** The findings ticked, by pull request and id, in the list's order: what the browser sends. */
+/**
+ * The findings ticked, by pull request and id, in the list's order, each pull request's with the
+ * review they were read from: what the browser sends.
+ */
 export function tickedFindings(groups: readonly OpenFindings[], ticks: Ticks): RequestedFindings[] {
   return groups.flatMap((group) => {
     const ids = group.findings.filter((finding) => isTicked(ticks, group, finding)).map((finding) => finding.id);
-    return ids.length > 0 ? [{ repo: group.repo, pull: group.pull, ids }] : [];
+    return ids.length > 0 ? [{ repo: group.repo, pull: group.pull, ...(group.review === null ? {} : { review: group.review }), ids }] : [];
   });
 }
 

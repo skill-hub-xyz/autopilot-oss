@@ -8,6 +8,7 @@ import { SkillLine } from "../src/screens/run/SkillLine";
 import { AddSkillPage, KeptSkillPage, ReadSkillPage } from "../src/screens/skill-import/pages";
 import { ImportedRows, ImportedSwitches } from "../src/screens/skill-import/Imported";
 import { SKILL_IMPORT_SAMPLES } from "../src/sample/skill-import";
+import { SKILL_LINE_SAMPLES } from "../src/sample/skill-line";
 import { NOW, resetBrowser, serve, signedIn } from "./support";
 
 /** Add a skill from outside, step 1: Add a skill, Read it, the skill's own page, and the run page's words. */
@@ -215,6 +216,16 @@ describe("the run page's words on an imported skill", () => {
     expect(container.querySelector(".run-skill-line__missed")?.textContent).toBe(
       "The imported skill safe-migrations was left out: in this run Claude's sign-in is within the agent's reach.",
     );
+  });
+
+  it("says a default import removed before the run started as left out, as the sample's run has it", async () => {
+    const events = SKILL_LINE_SAMPLES.find((one) => one.method === "GET" && one.path === "/api/runs/:id/events")!;
+    const page = (await events.answer({ params: { id: "a1b2c3d4e948" }, body: null, scenario: null } as never)).body as { events: RunEvent[] };
+    const { container } = render(<SkillLine events={page.events} />);
+    expect(container.querySelector(".run-skill-line__missed")?.textContent).toBe(
+      "The imported skill safe-migrations was left out: it was removed from the library before the run started.",
+    );
+    expect(container.textContent).toContain("Claude uses the repository's skill that fits, or else Autopilot's");
   });
 });
 

@@ -33,7 +33,8 @@ import { accountRun, loseRun, readLost, readRenewals, readWeekly, type LedgerSta
  * A run that never hands in its result (stopped hard, or its worker lost) adds nothing: what it
  * used was never handed in, so it is not known. It is closed as lost when its task is found
  * stopped (or after OPEN_KEPT_MS): counted among the day's runs lost, and the stretches of the
- * weekly window it may have gone in stay unclear.
+ * weekly window it may have gone in stay unclear. One that hands in after all is ended, and its
+ * loss is taken back (while it is among the ledger's LOST_RUNS newest lost runs).
  *
  * Bounded: the last ROLLUP_DAYS days, a cut of at most ROLLUP_TICKETS tickets a day, the ids of
  * the last ROLLUP_RUNS runs and at most ROLLUP_OPEN open runs; and never over ROLLUP_MAX_BYTES,
@@ -606,7 +607,9 @@ export function addToRollup(
 ): UsageRollup | null {
   if (!RUN_ID.test(runId) || doc?.ids.includes(runId)) return null;
   const wasOpen = doc?.open?.some((one) => one.runId === runId) === true;
-  const wasLost = doc?.lost?.some((one) => one.runId === runId) === true;
+  // Given up as lost before it handed in (found stopped, or open past OPEN_KEPT_MS): it was not.
+  const lostAs = doc?.lost?.find((one) => one.runId === runId);
+  const wasLost = lostAs !== undefined;
   if (sessions.length === 0 && !wasOpen && !wasLost && (facts?.waits ?? []).length === 0) return null;
   const day = dayOf(atMs);
   const days = (doc?.days ?? []).map(copyDay);
@@ -642,8 +645,15 @@ export function addToRollup(
     }
   }
   if (facts?.waits && facts.waits.length > 0) addWaits(days, facts.waits, atMs, facts.ticket);
-  // Only a run that was open (started as a ticket's run) is counted as ended: started and ended count the same runs.
-  if (wasOpen) today.ended = (today.ended ?? 0) + 1;
+  // Only a run that was open (started as a ticket's run) is counted as ended: started and ended
+  // count the same runs. One lost before it handed in was open too: ended, and its loss taken back
+  // on the day it was counted, the day it was found lost (its `to`), when that day is still kept.
+  if (wasOpen || wasLost) today.ended = (today.ended ?? 0) + 1;
+  if (lostAs) {
+    const counted = days.find((one) => one.day === dayOf(lostAs.to));
+    if (counted?.lost) counted.lost -= 1;
+    if (counted?.lost === 0) delete counted.lost;
+  }
   const state = ledgerOf(doc, days, nowMs);
   ageOut(state, days, nowMs, runId);
   const why = accountRun(state, runId, facts?.readings ?? []);

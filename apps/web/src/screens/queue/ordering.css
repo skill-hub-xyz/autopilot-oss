@@ -1,0 +1,165 @@
+/*
+ * Let Autopilot decide (design only): the line over the Queue's drawing while Autopilot works out
+ * the order of tickets sent together, and once it has; the group they stand in until then; the few
+ * words a wait Autopilot set carries; and the third way on the sheet for several tickets.
+ */
+
+/* The line: the shape of a notice and of news, on the violet tint, with the agent's spark. */
+.queue-order__wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.queue-order {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md);
+  border: 1px solid var(--tint-strong);
+  border-radius: var(--radius-card-inner);
+  background: var(--tint);
+  text-align: start;
+}
+
+.queue-order > .spark {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+.queue-order__text {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-xs) 0;
+}
+
+.queue-order__soft {
+  color: var(--text-secondary);
+}
+
+.queue-order > .button,
+.queue-order__actions {
+  flex: none;
+}
+
+.queue-order__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+/* Tickets whose order is not known yet: together, over the drawing, with no line to anything. */
+.queue-batch {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-lg);
+  padding: var(--space-12) var(--space-md) var(--space-md);
+  border: 1px solid var(--tint-strong);
+  border-radius: var(--radius-card-inner);
+  background: var(--tint);
+}
+
+.queue-batch[data-state="failed"] {
+  border-color: var(--border);
+  background: var(--surface-subtle);
+}
+
+.queue-batch__name {
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+/* Side by side, as many to a row as fit: no column here is a step along a chain. */
+.queue-batch__tickets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: var(--space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.queue-batch__slot {
+  display: flex;
+}
+
+.queue-batch__slot > .queue-box {
+  flex: 1 1 auto;
+}
+
+/* Why a wait Autopilot set holds a ticket: the spark by the first line when the words wrap. */
+.queue-why {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  overflow-wrap: anywhere;
+}
+
+.queue-why .spark {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+  margin-top: calc((1lh - var(--icon-size-small)) / 2);
+}
+
+/* On a box: under the title, in the secondary colour, the spark saying who set it. */
+.queue-box > .queue-why {
+  color: var(--text-secondary);
+}
+
+/* The sheet for several tickets: three ways side by side, the one Autopilot takes with its spark. */
+.several__how[data-ways="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.several__choice-name--agent {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.several__choice-name--agent .spark {
+  width: var(--icon-size-small);
+  height: var(--icon-size-small);
+}
+
+@container (width < 52rem) {
+  .several__how[data-ways="3"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A narrow card (a phone): the group is a part of the list, named as the columns are. */
+@container (width < 42rem) {
+  .queue-batch {
+    padding: var(--space-12);
+  }
+
+  .queue-batch__name {
+    color: var(--text-primary);
+    font: var(--type-control-medium);
+  }
+
+  .queue-batch__tickets {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-sm);
+  }
+
+  /* The words take the line; the button goes under them, in line with the words. */
+  .queue-order {
+    flex-wrap: wrap;
+  }
+
+  .queue-order__text {
+    flex-basis: calc(100% - var(--icon-size-small) - var(--space-sm));
+  }
+
+  .queue-order > .spark {
+    align-self: flex-start;
+    margin-top: calc(var(--space-xs) + (1lh - var(--icon-size-small)) / 2);
+  }
+
+  .queue-order > .button {
+    margin-inline-start: calc(var(--icon-size-small) + var(--space-sm));
+  }
+}

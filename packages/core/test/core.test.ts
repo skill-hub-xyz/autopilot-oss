@@ -239,6 +239,19 @@ describe("run token", () => {
     expect(verifyRunToken(signRunToken(part, KEY), KEY, 1_000)).toEqual(part);
   });
 
+  it("carries how many times the ticket was started over as the run's launch read it, and reads a token from before without it", () => {
+    for (const startOvers of [0, 1, 7]) {
+      expect(verifyRunToken(signRunToken({ ...claims, startOvers }, KEY), KEY, 1_000)).toEqual({ ...claims, startOvers });
+      expect(verifyRunToken(signRunToken({ ...planning, startOvers }, KEY), KEY, 1_000)).toEqual({ ...planning, startOvers });
+    }
+    // From before it was carried: as it was.
+    expect(verifyRunToken(signRunToken(claims, KEY), KEY, 1_000)).not.toHaveProperty("startOvers");
+    for (const startOvers of [-1, 0.5, "1", null, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(verifyRunToken(signRunToken({ ...claims, startOvers } as unknown as RunClaims, KEY), KEY, 1_000)).toBeNull();
+      expect(verifyRunToken(signRunToken({ ...planning, startOvers } as unknown as RunClaims, KEY), KEY, 1_000)).toBeNull();
+    }
+  });
+
   it("is one kind or the other, never a mix that could be read both ways", () => {
     const signed = (value: object) => signRunToken(value as RunClaims, KEY);
     const mixes: object[] = [

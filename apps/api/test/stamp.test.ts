@@ -169,13 +169,16 @@ describe("the change stamp, for an open page", () => {
     expect(store.kept.get(STAMP_KEY)).toEqual({ stamp: two });
   });
 
-  it("is told to a signed-in person on the list only, and the bucket is not read for another", async () => {
+  it("is told to a signed-in person on the list only, and the bucket is not read for a call that is not signed in", async () => {
     const store = bucket();
     const { deps } = copy(store);
     expect((await http(asApp("GET", "/api/stamp", "", null), deps)).statusCode).toBe(401);
-    expect((await http(asApp("GET", "/api/stamp", "", sessionFor({ id: 7 })), deps)).statusCode).toBe(403);
     expect((await http(asApp("POST", "/api/stamp", "{}"), deps)).statusCode).toBe(405);
     expect(store.asked).toEqual([]);
+    // Who may come in is decided after the stamp was looked at: one look, and no answer.
+    const refused = await http(asApp("GET", "/api/stamp", "", sessionFor({ id: 7 })), deps);
+    expect([refused.statusCode, bodyOf(refused)]).toMatchObject([403, { error: "no access" }]);
+    expect(store.asked).toEqual([`read ${STAMP_KEY}`]);
   });
 
   it("is not told without a bucket or while the bucket cannot be read: the page goes on by its timers", async () => {
@@ -345,10 +348,11 @@ describe("moving the change stamp", () => {
     const store = bucket();
     const { deps, config } = copy(store);
     store.state.hung = true;
-    for (const call of [() => pause(deps, true), () => http(asApp("GET", "/api/shell"), deps)]) {
+    // A read waits for its look at the stamp; a write for its look, and its move once it is done.
+    for (const [call, looks] of [[() => pause(deps, true), 2], [() => http(asApp("GET", "/api/shell"), deps), 1]] as const) {
       let answered: { statusCode: number } | undefined;
       void call().then((response) => (answered = response));
-      await vi.advanceTimersByTimeAsync(STAMP_WAIT_MS - 1);
+      await vi.advanceTimersByTimeAsync(looks * STAMP_WAIT_MS - 1);
       expect(answered).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
       expect(answered?.statusCode).toBe(200);
@@ -432,6 +436,21 @@ describe("a copy of the function, when the stamp has moved", () => {
     clock.at += 1_000;
     await home();
     expect(count(here.asked, "linear board")).toBe(2);
+  });
+
+  it("looks at it before a write as before a read, so that a write is not let in on what it kept from before", async () => {
+    const { store, clock, here, there } = copies();
+    clock.at += 1_000;
+    expect((await pause(there.deps, true)).statusCode).toBe(200);
+    store.asked.length = 0;
+    clock.at += 1_000;
+    expect((await pause(here.deps, false)).statusCode).toBe(200);
+    expect(store.asked[0]).toBe(`read ${STAMP_KEY}`);
+    expect(store.asked.at(-1)).toBe(`write ${STAMP_KEY}`);
+    // The stamp's own route looks for itself, once.
+    store.asked.length = 0;
+    await stampOf(here.deps);
+    expect(store.asked).toEqual([`read ${STAMP_KEY}`]);
   });
 
   it("reads Home once for the frame, whose cards and count ask for it in the same moment", async () => {

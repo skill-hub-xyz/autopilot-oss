@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   ADDRESS_SAID,
+  COPY_JSON_BYTES,
   IMPORT_LIMITS,
+  jsonBytes,
   MAX_IMPORTED,
   MAX_IMPORTED_ON,
   NO_SKILL_MD,
@@ -168,6 +170,33 @@ describe("the kept copy", () => {
     expect("why" in readSkillCopy({ v: 1, files: many })).toBe(true);
   });
 
+  it("never keeps a copy larger than its readers read, for any folder inside the limits", () => {
+    // The worst a folder inside the limits can be: 200 files at the longest paths, 1 MB of bytes
+    // that are not text, and the same as text of control characters and quotes.
+    const deep = (i: number) => [...Array.from({ length: IMPORT_LIMITS.depth }, (_, d) => `${"d".repeat(99)}${d}`), `f${i}`.padEnd(100, "x")].join("/");
+    const each = Math.floor(IMPORT_LIMITS.bytes / IMPORT_LIMITS.files);
+    const worst = (fill: (i: number) => Uint8Array) => [
+      { path: "SKILL.md", program: false, data: enc(SKILL) },
+      ...Array.from({ length: IMPORT_LIMITS.files - 1 }, (_, i) => ({ path: deep(i), program: true, data: fill(i) })),
+    ];
+    const binary = (i: number) => Uint8Array.from({ length: each - 10 }, (_, at) => (at * 7 + i) % 256);
+    const control = () => enc("\u0001\"".repeat(Math.floor((each - 10) / 2)));
+    for (const files of [worst(binary), worst(control)]) {
+      const copy = makeSkillCopy(files);
+      expect(jsonBytes(copy)).toBeLessThanOrEqual(COPY_JSON_BYTES);
+      const read = readSkillCopy(JSON.parse(JSON.stringify(copy)));
+      expect("files" in read && hash(read.files)).toBe(hash(files));
+    }
+    // Text that would take more room as JSON than in base64 is kept in base64, and reads back as text.
+    const copy = makeSkillCopy([{ path: "SKILL.md", program: false, data: enc(SKILL) }, { path: "noise.txt", program: false, data: enc("\u0001".repeat(300)) }]);
+    expect(copy.files.find((f) => f.path === "noise.txt")).toMatchObject({ base64: expect.any(String) });
+    const back = readSkillCopy(JSON.parse(JSON.stringify(copy)));
+    expect("files" in back && back.files.find((f) => f.path === "noise.txt")?.text).toBe("\u0001".repeat(300));
+    // A copy kept before, its control characters as text, reads as it did.
+    const before = { v: 1, files: [{ path: "SKILL.md", program: false, bytes: enc(SKILL).length, text: SKILL }, { path: "noise.txt", program: false, bytes: 300, text: "\u0001".repeat(300) }] };
+    expect("files" in readSkillCopy(before)).toBe(true);
+  });
+
   it("keeps its copies and looks at keys the bucket takes", () => {
     expect(isBucketKey(copyKey("a".repeat(64)))).toBe(true);
     expect(isBucketKey(lookKey("b".repeat(64)))).toBe(true);
@@ -301,5 +330,24 @@ describe("the run page's words (rules 15, 16, 17)", () => {
     };
     expect(readSkillLine({ ...line, imported: [{ name: "<b>", source: "x", commit: "y" }] })).toEqual(line);
     expect(readSkillLine({ ...line, importsLeftOut: [{ name: "a", why: "relay" }] })?.importsLeftOut).toEqual([{ name: "a", why: "relay" }]);
+    // Said as the run started: the default import removed, or the library not read.
+    expect(readSkillLine({ ...line, importsLeftOut: [{ name: "a", why: "removed" }, { name: "b", why: "unread" }] })?.importsLeftOut).toEqual([
+      { name: "a", why: "removed" },
+      { name: "b", why: "unread" },
+    ]);
+  });
+});
+
+describe("imports a run could not be given as it started", () => {
+  it("reads them with the run's skills, refuses a bad one, and reads a run from before without them", () => {
+    const base = runSkillsOf(defaultRepoSkillSettings(), null);
+    expect(base).not.toHaveProperty("importsMissing");
+    const kept = runSkillsOf({ ...defaultRepoSkillSettings(), imported: ["safe-migrations"], defaultImport: "safe-migrations" }, null, [], [{ name: "safe-migrations", why: "removed" }]);
+    expect(readRunSkills(JSON.parse(JSON.stringify(kept)))?.importsMissing).toEqual([{ name: "safe-migrations", why: "removed" }]);
+    expect(readRunSkills({ ...kept, importsMissing: [{ name: "safe-migrations", why: "lost" }] })).toBeUndefined();
+    expect(readRunSkills({ ...kept, importsMissing: [{ name: "../x", why: "unread" }] })).toBeUndefined();
+    const { importsMissing: _gone, ...before } = kept;
+    expect(readRunSkills(before)).not.toHaveProperty("importsMissing");
+    expect(importLeftOutText(["a", "b"], "removed")).toBe("The imported skills a, b were left out: they were removed from the library before the run started.");
   });
 });

@@ -42,6 +42,7 @@ import {
   type SavedTicket,
 } from "./record";
 import { linkedLinear } from "../team/mine";
+import { refuseDraft } from "../team/run-door";
 
 /**
  * Saving a draft to Linear. New tickets: one for one repository, or a feature with one child
@@ -115,7 +116,7 @@ const isAnswer = (value: object): value is HttpResponse => "statusCode" in value
 export async function createTickets({ body, who, deps }: WebCall): Promise<HttpResponse> {
   const objects = deps.ui.tickets.drafts;
   if (!objects) return json(409, { error: NO_BUCKET });
-  const saving = await readSaving(body, objects, deps, CREATING);
+  const saving = await readSaving(body, objects, { who, deps }, CREATING);
   if (isAnswer(saving)) return saving;
   const { record, start } = saving;
   if (record.request.ticket) return json(409, { error: "the draft is for a ticket that exists" });
@@ -356,7 +357,7 @@ export async function updateTicket({ params, body, who, deps }: WebCall): Promis
   if (!isTeamTicketKey(key, team)) return json(404, { error: "no such ticket" });
   const objects = deps.ui.tickets.drafts;
   if (!objects) return json(409, { error: NO_BUCKET });
-  const saving = await readSaving(body, objects, deps, CHANGING);
+  const saving = await readSaving(body, objects, { who, deps }, CHANGING);
   if (isAnswer(saving)) return saving;
   const { record, start } = saving;
   if (record.request.ticket?.key !== key) return json(409, { error: "the draft is for another ticket" });
@@ -474,13 +475,17 @@ export async function updateTicket({ params, body, who, deps }: WebCall): Promis
   return json(200, createdOf(saved));
 }
 
-/** The request and the draft it names, or the answer when either will not do. */
+/**
+ * The request and the draft it names, or the answer when either will not do. Another person's
+ * draft is refused as its run is, naming nobody: only its person and the admins save it (team/run-door.ts).
+ */
 async function readSaving(
   body: unknown,
   objects: DraftObjects,
-  deps: Deps,
+  call: Pick<WebCall, "who" | "deps">,
   what: string,
 ): Promise<Saving | HttpResponse> {
+  const { deps } = call;
   if (!isRecord(body) || typeof body.draftId !== "string" || !RUN_ID.test(body.draftId)) {
     return json(400, { error: "name the draft" });
   }
@@ -493,6 +498,8 @@ async function readSaving(
     return upstream("AWS");
   }
   if (!record) return json(404, { error: "no such draft" });
+  const refused = await refuseDraft(call, record);
+  if (refused) return refused;
   if (record.state !== "ready") return json(409, { error: "the draft is not ready" });
   if (body.draft === undefined) return { record, fields: null, start: body.start };
   const fields = readDraftFields(body.draft, record.request.repos);

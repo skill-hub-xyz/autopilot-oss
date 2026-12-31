@@ -406,3 +406,8 @@
   min-width: 0;
   font: var(--type-control);
 }
+
+/* Your account, "Autopilot acts as you on GitHub": "connected 3 d ago" stays on one line. */
+.acts-as__since {
+  white-space: nowrap;
+}

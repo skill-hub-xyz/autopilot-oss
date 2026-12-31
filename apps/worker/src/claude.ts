@@ -3,7 +3,7 @@ import {
   HISTORY_LIMITS,
   head,
   isClaudeEffort,
-  isClaudeModel,
+  isModelId,
   isRecord,
   isSkillName,
   keepReading,
@@ -56,16 +56,21 @@ import type { UsageStep, UsageTokens } from "@autopilot/core";
  */
 /**
  * The model and effort a run's Claude Code uses: what the control function passed for the
- * ticket (AUTOPILOT_CLAUDE_MODEL and AUTOPILOT_CLAUDE_EFFORT), each checked against the list a
- * person may pick from. Anything else, or nothing, is the default: Opus 5.5 at max. And the
- * repository's skill the runs load first (AUTOPILOT_CLAUDE_SKILL), when one was picked.
+ * ticket (AUTOPILOT_CLAUDE_MODEL and AUTOPILOT_CLAUDE_EFFORT): the model by its shape (any id a
+ * lab gives one, core's isModelId), the effort against Claude Code's levels. The task was started
+ * with it, so an earlier model (Opus 5.5), or one added in Settings, Models, runs as it is:
+ * the control function has settled it, and the task, its input and its start note agree on it.
+ * Anything else, or nothing, is the default: Opus 5.6 at max. And the repository's skill the
+ * runs load first (AUTOPILOT_CLAUDE_SKILL), when one was picked.
  */
 export function claudeChoiceOf(env: Readonly<Record<string, string | undefined>>): ClaudeChoice {
   const model = env.AUTOPILOT_CLAUDE_MODEL;
   const effort = env.AUTOPILOT_CLAUDE_EFFORT;
   const skill = env.AUTOPILOT_CLAUDE_SKILL;
   return {
-    model: isClaudeModel(model) ? model : DEFAULT_CLAUDE.model,
+    // Any model's id, whether or not this build knows it: one added in Settings, Models after this
+    // image was built runs by its own id. Only an id of another shape is the default.
+    model: isModelId(model) ? model : DEFAULT_CLAUDE.model,
     effort: isClaudeEffort(effort) ? effort : DEFAULT_CLAUDE.effort,
     ...(isSkillName(skill) ? { skill } : {}),
   };

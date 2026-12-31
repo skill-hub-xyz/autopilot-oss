@@ -1,4 +1,5 @@
-import { isClaudeEffort, isClaudeModel, isLibraryName, type ClaudeChoice, type ImportedSkillOption } from "@autopilot/core/screens";
+import { isClaudeEffort, isLibraryName, type ImportedSkillOption } from "@autopilot/core/screens";
+import type { ModelPick } from "../../lib/models";
 import { apiGet } from "../../api/client";
 import type { LibrarySkillOption, RepoSkill, RepoSkills, TicketView } from "../../api/types";
 
@@ -63,7 +64,8 @@ export interface SkillGroups {
   defaultSkill: string | null;
   /** The imported skill Autopilot decides on before defaultSkill: one of `imported`. */
   defaultImport: string | null;
-  author: Pick<ClaudeChoice, "model" | "effort"> | null;
+  /** A model by its id, as kept: the sheet shows one no longer offered as the frame says (pickIn). */
+  author: ModelPick | null;
 }
 
 const isLibraryOption = (value: unknown): value is LibrarySkillOption =>
@@ -92,8 +94,11 @@ export function skillGroups(body: RepoSkills): SkillGroups {
   const imported = Array.isArray(body.imported)
     ? body.imported.filter((one) => isImportedOption(one) && !body.skills.some((skill) => skill.name === one.name))
     : [];
-  const author = isRecord(body.author) && isClaudeModel(body.author.model) && isClaudeEffort(body.author.effort)
-    ? { model: body.author.model, effort: body.author.effort }
+  // A starting value, as kept: the sheet shows an earlier model as the one that took its place,
+  // and one no longer offered as the default, at the effort kept (lib/models.ts, pickIn).
+  const authorModel = isRecord(body.author) && typeof body.author.model === "string" && body.author.model !== "" ? body.author.model : null;
+  const author = isRecord(body.author) && authorModel !== null && isClaudeEffort(body.author.effort)
+    ? { model: authorModel, effort: body.author.effort }
     : null;
   return {
     library,

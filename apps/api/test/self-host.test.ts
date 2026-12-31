@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { createServer, request as httpRequest, type Server } from "node:http";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { verifyTaskToken, type RunnerCheckClaims } from "@autopilot/core";
-import type { EngineLike } from "@autopilot/connectors/docker";
+import { INSTALL_STOP_CODE, type EngineLike } from "@autopilot/connectors/docker";
 import { FileStore } from "@autopilot/connectors/file-store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { announceSetup, SETUP_KEY } from "../src/first-run";
@@ -13,7 +14,7 @@ import { POLL_KEY, POLL_TICKETS, pollLinear } from "../src/linear-poll";
 import type { Deps } from "../src/ports";
 import type { OpsPort } from "../src/web/ops/port";
 import { awsCredentialsPresent, dockerEnvConfig, dockerParts, dockerSettings, kubernetesSettings, runtimeOf, selfHostParts, stopDockerWorkers } from "../src/runtime";
-import { inProcessJobs, lambdaEvent, serveFile, writeAnswer } from "../src/server";
+import { keptJobs, lambdaEvent, serveFile, writeAnswer } from "../src/server";
 import { handleRunnerCheckTask } from "../src/tasks/runner-check";
 import { CHECK_FILE_KEY, CHECK_KEY, CHECK_LOST_MS, checkView, startRunnerCheck, type RunnerCheckDoc } from "../src/web/ops/runner-check";
 import type { WebCall } from "../src/web/route";
@@ -115,7 +116,7 @@ describe("the runtime switch", () => {
     expect(await start()).toEqual(first);
   });
 
-  it("stops the install's own runs before docker compose stops the API, reading no key", async () => {
+  it("stops the install's own runs before docker compose stops the API, as the install's stop, reading no key", async () => {
     // What `server.js stop-workers` does in the API's container (docker-compose.yml, pre_stop).
     const calls: string[] = [];
     const ended = new Set<string>();
@@ -146,8 +147,8 @@ describe("the runtime switch", () => {
     expect(decodeURIComponent(calls[0]!)).toContain('"label":["autopilot.install=autopilot-test"]');
     expect(calls).toContain(`POST /containers/autopilot-worker-${TASK}/stop?t=30`);
     expect(calls).toContain(`DELETE /containers/autopilot-worker-${TASK}?force=1`);
-    // Kept as Stop keeps a run: its record says a person stopped it. Nothing else was written.
-    expect(JSON.parse(await readFile(path.join(dir, "workers", `${TASK}.json`), "utf8"))).toMatchObject({ stopCode: "UserInitiated", exitCode: 143 });
+    // Kept as the install's stop, not a person's: its run goes on once the API is back. Nothing else was written.
+    expect(JSON.parse(await readFile(path.join(dir, "workers", `${TASK}.json`), "utf8"))).toMatchObject({ stopCode: INSTALL_STOP_CODE, exitCode: 143 });
     expect(await readdir(dir)).toEqual(["workers"]);
   });
 });
@@ -264,22 +265,133 @@ describe("the API as a server", () => {
     });
   });
 
-  it("runs a job a moment later, and a job that fails twice more", async () => {
+  const until = async (done: () => boolean | Promise<boolean>) => {
+    for (let i = 0; i < 200 && !(await done()); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+  const keptIn = async (jobsDir: string) => (await readdir(jobsDir).catch(() => [] as string[])).filter((name) => name.endsWith(".json"));
+  const startJob = (receivedAt: number) => ({ kind: "start", candidate: { issueId: "id-1", action: "update" }, deliveryId: "d-1", baseUrl: "http://localhost:8080", receivedAt }) as const;
+
+  it("runs a job a moment later, and a job that fails twice more, then lets it go", async () => {
     let tries = 0;
     const notes: string[] = [];
-    const enqueue = inProcessJobs(
-      async () => {
+    const jobs = keptJobs({
+      dir: path.join(dir, "jobs"),
+      run: async () => {
         tries += 1;
         throw new Error("boom");
       },
-      (line) => notes.push(line),
-      [5, 5],
-    );
-    await enqueue({ kind: "watch" } as never);
+      note: (line) => notes.push(line),
+      retryMs: [5, 5],
+    });
+    await jobs.enqueue({ kind: "watch" } as never);
     expect(tries).toBe(0);
-    for (let i = 0; i < 40 && tries < 3; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await until(() => tries >= 3 && notes.some((line) => line.includes("for the last time")));
     expect(tries).toBe(3);
     expect(notes.at(-1)).toContain("for the last time");
+    await until(async () => (await keptIn(path.join(dir, "jobs"))).length === 0);
+    expect(await keptIn(path.join(dir, "jobs"))).toEqual([]);
+  });
+
+  it("keeps a job on the data volume before the hand-over returns, and removes it once it is done", async () => {
+    const jobsDir = path.join(dir, "jobs");
+    let release: () => void = () => undefined;
+    const ran: unknown[] = [];
+    const jobs = keptJobs({
+      dir: jobsDir,
+      run: async (job) => {
+        ran.push(job);
+        await new Promise<void>((resolve) => (release = resolve));
+      },
+      note: () => undefined,
+    });
+    await jobs.enqueue(startJob(NOW));
+    // Kept, before it has even begun: a stop now loses nothing.
+    const [name] = await keptIn(jobsDir);
+    expect(JSON.parse(await readFile(path.join(jobsDir, name!), "utf8"))).toMatchObject({ v: 1, tries: 0, job: { kind: "start", deliveryId: "d-1" } });
+    expect((await stat(path.join(jobsDir, name!))).mode & 0o777).toBe(0o600);
+    await until(() => ran.length === 1);
+    // Running: its try is counted, and the tick does not take it up a second time.
+    expect(JSON.parse(await readFile(path.join(jobsDir, name!), "utf8"))).toMatchObject({ tries: 1 });
+    expect(await jobs.takeUp()).toBe(0);
+    release();
+    await until(async () => (await keptIn(jobsDir)).length === 0);
+    expect(await keptIn(jobsDir)).toEqual([]);
+    expect(ran).toHaveLength(1);
+  });
+
+  it("refuses the hand-over when the job cannot be kept, so that the caller knows nothing was handed over", async () => {
+    const blocked = path.join(dir, "not-a-folder");
+    await writeFile(blocked, "x");
+    const jobs = keptJobs({ dir: blocked, run: async () => undefined, note: () => undefined });
+    await expect(jobs.enqueue(startJob(NOW))).rejects.toThrow();
+  });
+
+  it("takes up after a start what a stop cut short: a job not yet tried counts from then, one tried keeps its time and its tries", async () => {
+    const jobsDir = path.join(dir, "jobs");
+    // The first process: the hand-over returns, then it stops before the job runs, and while another runs.
+    let now = NOW;
+    const first = keptJobs({ dir: jobsDir, run: () => new Promise(() => undefined), note: () => undefined, now: () => now });
+    await first.enqueue(startJob(NOW));
+    await settle();
+    now = NOW + 1;
+    await writeFile(path.join(jobsDir, `${(NOW - 5).toString(36).padStart(9, "0")}-${"0".repeat(12)}.json`), JSON.stringify({ v: 1, tries: 0, job: { ...startJob(NOW - 5), deliveryId: "d-0" } }));
+    // The same job (tried once, as above) is still kept; the hand-made one never was tried.
+    expect(await keptIn(jobsDir)).toHaveLength(2);
+
+    // The next start, an hour later.
+    const later = NOW + 60 * 60_000;
+    const ran: { deliveryId: string; receivedAt: number }[] = [];
+    const second = keptJobs({ dir: jobsDir, run: async (job) => void ran.push(job as never), note: () => undefined, now: () => later });
+    expect(await second.takeUp()).toBe(2);
+    expect(await second.takeUp()).toBe(0);
+    await until(() => ran.length === 2);
+    // Both run, each as its own try, so in either order. The one never tried is not late for the stop; the one tried asks for the very same worker again.
+    expect([...ran].sort((a, b) => a.deliveryId.localeCompare(b.deliveryId))).toEqual([
+      expect.objectContaining({ deliveryId: "d-0", receivedAt: later }),
+      expect.objectContaining({ deliveryId: "d-1", receivedAt: NOW }),
+    ]);
+    await until(async () => (await keptIn(jobsDir)).length === 0);
+    expect(await keptIn(jobsDir)).toEqual([]);
+  });
+
+  it("holds what it is handed while the install stops, for the next start, as handed over then", async () => {
+    // A run its worker's stop starts again must not start a new worker as the install goes down.
+    const jobsDir = path.join(dir, "jobs");
+    let stopping = true;
+    const ran: { receivedAt: number }[] = [];
+    let now = NOW;
+    const jobs = keptJobs({ dir: jobsDir, run: async (job) => void ran.push(job as never), note: () => undefined, now: () => now, held: async () => stopping });
+    await jobs.enqueue(startJob(NOW));
+    await settle();
+    expect(ran).toEqual([]);
+    expect(await keptIn(jobsDir)).toHaveLength(1);
+    // A tick while it still stops takes nothing up.
+    expect(await jobs.takeUp()).toBe(1);
+    await settle();
+    expect(ran).toEqual([]);
+    // Back an hour later: not late for the wait.
+    stopping = false;
+    now = NOW + 60 * 60_000;
+    expect(await jobs.takeUp()).toBe(1);
+    await until(async () => ran.length === 1 && (await keptIn(jobsDir)).length === 0);
+    expect(ran).toEqual([expect.objectContaining({ receivedAt: NOW + 60 * 60_000 })]);
+  });
+
+  it("does not take up a job whose every try a stop cut short, nor one it cannot read", async () => {
+    const jobsDir = path.join(dir, "jobs");
+    await mkdir(jobsDir, { recursive: true });
+    await writeFile(path.join(jobsDir, `a1-${"1".repeat(12)}.json`), JSON.stringify({ v: 1, tries: 3, job: startJob(NOW) }));
+    await writeFile(path.join(jobsDir, `a2-${"2".repeat(12)}.json`), "{not json");
+    await writeFile(path.join(jobsDir, `a3-${"3".repeat(12)}.json`), JSON.stringify({ v: 1, tries: 2, job: startJob(NOW) }));
+    const notes: string[] = [];
+    const ran: unknown[] = [];
+    const jobs = keptJobs({ dir: jobsDir, run: async (job) => void ran.push(job), note: (line) => notes.push(line), retryMs: [5, 5] });
+    expect(await jobs.takeUp()).toBe(1);
+    await until(async () => ran.length === 1 && (await keptIn(jobsDir)).length === 0);
+    expect(notes.join("\n")).toContain("its 3 tries were cut short");
+    expect(notes.join("\n")).toContain("could not be read");
+    expect(await keptIn(jobsDir)).toEqual([]);
   });
 
   it("serves the bucket's signed addresses: an upload of the size signed, and the download", async () => {
@@ -374,6 +486,63 @@ describe("Linear without a webhook", () => {
     world.board = [ticket("id-9", "ENG-9")] as never;
     await Promise.all([pollLinear(deps), pollLinear(deps)]);
     expect(new Set(jobs.map((job) => (job as { deliveryId: string }).deliveryId)).size).toBe(1);
+  });
+
+  it("marks no ticket seen whose start was not handed over: the next look hands it over, as the same delivery", async () => {
+    const { deps, world, jobs, objects } = polled();
+    world.board = [ticket("id-1", "ENG-1")] as never;
+    await pollLinear(deps);
+    // The hand-over fails once, as it does when the API stops between the look and the hand-over.
+    const enqueue = deps.enqueue;
+    let refuse = true;
+    deps.enqueue = async (job) => {
+      if (refuse) throw new Error("not handed over");
+      await enqueue(job);
+    };
+    world.board = [ticket("id-2", "ENG-2"), ticket("id-1", "ENG-1")] as never;
+    expect(await pollLinear(deps)).toBe("");
+    expect(jobs).toEqual([]);
+    expect(objects.saved.get(POLL_KEY)).toMatchObject({ handing: [{ id: "id-2", key: "ENG-2", since: new Date(NOW).toISOString() }] });
+
+    refuse = false;
+    expect(await pollLinear(deps)).toContain("ENG-2 handed to the start job");
+    expect(jobs).toEqual([expect.objectContaining({ kind: "start", candidate: expect.objectContaining({ issueId: "id-2" }), receivedAt: NOW })]);
+    expect(objects.saved.get(POLL_KEY)).not.toHaveProperty("handing");
+    // Handed over once: nothing more.
+    expect(await pollLinear(deps)).toBe("");
+    expect(jobs).toHaveLength(1);
+  });
+
+  it("hands over again what a look that stopped left, unless its label was taken off since", async () => {
+    const { deps, world, jobs, objects } = polled();
+    const since = new Date(NOW - 60_000).toISOString();
+    // As a look left it that stopped after its write and before its hand-overs.
+    objects.saved.set(POLL_KEY, {
+      v: 1,
+      team: "ENG",
+      seen: { "id-1": since, "id-2": since },
+      handing: [
+        { id: "id-1", key: "ENG-1", since },
+        { id: "id-2", key: "ENG-2", since },
+      ],
+    });
+    world.board = [ticket("id-1", "ENG-1")] as never;
+    expect(await pollLinear(deps)).toContain("ENG-1 handed to the start job");
+    expect(jobs).toEqual([expect.objectContaining({ candidate: expect.objectContaining({ issueId: "id-1" }), receivedAt: NOW - 60_000 })]);
+    const delivery = createHash("sha256").update(`linear-poll\nid-1\n${since}`).digest("hex");
+    expect(jobs[0]).toMatchObject({ deliveryId: delivery });
+    expect(objects.saved.get(POLL_KEY)).toEqual({ v: 1, team: "ENG", seen: { "id-1": since } });
+  });
+
+  it("reads a record from before tickets waited to be handed over", async () => {
+    const { deps, world, jobs, objects } = polled();
+    const since = new Date(NOW - 60_000).toISOString();
+    objects.saved.set(POLL_KEY, { v: 1, team: "ENG", seen: { "id-1": since } });
+    world.board = [ticket("id-1", "ENG-1")] as never;
+    expect(await pollLinear(deps)).toBe("");
+    world.board = [ticket("id-2", "ENG-2"), ticket("id-1", "ENG-1")] as never;
+    expect(await pollLinear(deps)).toContain("ENG-2 handed to the start job");
+    expect(jobs).toHaveLength(1);
   });
 
   it("looks at nothing while the webhook brings every change", async () => {

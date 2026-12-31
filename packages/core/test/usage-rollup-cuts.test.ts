@@ -11,6 +11,7 @@ import {
   keptTitle,
   readSessionUsage,
   readUsageRollup,
+  runLost,
   runOpened,
   usageTotal,
   usageWindow,
@@ -27,6 +28,7 @@ import {
 const NOW = Date.UTC(2026, 11, 14, 10, 0, 0);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 const claude = (step: SessionUsage["step"], costUsd: number, effort = "max"): SessionUsage => ({
   company: "anthropic",
@@ -220,6 +222,34 @@ describe("a run that hands in after OPEN_KEPT_MS", () => {
     expect(today.lost).toBe(1);
     expect((doc.lost ?? []).map((one) => one.runId)).toEqual(["run-other"]);
     expect(doc.open).toEqual([]);
+  });
+
+  it("is ended once and lost never when another run's start gave it up as lost before it handed in", () => {
+    let doc = runOpened(null, "run-long", NOW)!;
+    // Another run starts 15 days on: run-long has been open too long, and is lost that day.
+    const lostAt = NOW + 15 * DAY;
+    doc = runOpened(doc, "run-next", lostAt)!;
+    expect(doc.days.find((one) => one.day === dayOf(lostAt))!.lost).toBe(1);
+    expect(doc.lost!.map((one) => one.runId)).toEqual(["run-long"]);
+    // It hands in the day after.
+    const endedAt = lostAt + DAY;
+    doc = addToRollup(doc, "run-long", endedAt, [claude("work", 1)], facts("ENG-1", null))!;
+    const days = doc.days.map((one) => ({ day: one.day, started: one.started ?? 0, ended: one.ended ?? 0, lost: one.lost ?? 0 }));
+    expect(days.reduce((sum, one) => sum + one.ended, 0)).toBe(1);
+    expect(days.reduce((sum, one) => sum + one.lost, 0)).toBe(0);
+    expect(doc.days.find((one) => one.day === dayOf(endedAt))!.ended).toBe(1);
+    expect(doc.lost ?? []).toEqual([]);
+    // Handed in again: nothing changes.
+    expect(addToRollup(doc, "run-long", endedAt + 1, [claude("work", 1)], facts("ENG-1", null))).toBeNull();
+  });
+
+  it("is ended once and lost never when its task was found stopped before it handed in", () => {
+    let doc = runOpened(null, "run-late", NOW)!;
+    doc = runLost(doc, "run-late", NOW + HOUR)!;
+    expect(doc.days.at(-1)!.lost).toBe(1);
+    doc = addToRollup(doc, "run-late", NOW + 2 * HOUR, [], facts("ENG-1", null))!;
+    expect(doc.days.at(-1)).toMatchObject({ started: 1, ended: 1 });
+    expect(doc.days.at(-1)!.lost ?? 0).toBe(0);
   });
 });
 

@@ -6,6 +6,7 @@ import { plural } from "../../lib/format";
 import { Picker } from "./ConflictCard";
 import { behindLine, type Behind } from "./behind";
 import { pullKey, pullName, type Conflicts } from "./conflicts";
+import { shortName } from "../development/labels";
 
 type Merges = FeatureDetail["can"]["merge"];
 
@@ -22,6 +23,12 @@ export function afterStopWords(stop: StoppedOnPull, how: { codexOlder?: boolean 
     return `The last run on ${name} stopped before it finished. It was asked to ${stop.asked}, and pushed to the branch before it stopped: what it pushed is merged too. ${look}`;
   }
   return `The last run on ${name} stopped before it finished. It was asked to ${stop.asked}. ${name} is merged as it stands${stop.pushed === false ? ", without that run's work" : ""}.`;
+}
+
+/** How a pull request is merged where its repository allows no merge commits, in a line. */
+export function methodLine(pull: { repo: string; number: number; method?: "squash" | "rebase" }): string {
+  const how = pull.method === "rebase" ? "rebased onto its base branch" : "squashed into one commit";
+  return `GitHub allows no merge commits in ${shortName(pull.repo)}: ${pullName(pull)} is ${how}.`;
 }
 
 /**
@@ -129,6 +136,8 @@ export function MergeConfirm({
         </p>
       )}
       {unchecked.length > 0 && <p>No checks ran on {unchecked.join(" or ")}.</p>}
+      {/* GitHub allows no merge commits there: merged the way it does allow. */}
+      {merges.flatMap((pull) => (pull.method ? [<p key={`method:${pullKey(pull)}`}>{methodLine(pull)}</p>] : []))}
       {failing.map((pull) => (
         <p key={pullName(pull)} className="feature-confirm__failed">
           {plural(pull.failedChecks!.length, "check")} failed on {pullName(pull)}: {pull.failedChecks!.join(", ")}. The merge goes past{" "}

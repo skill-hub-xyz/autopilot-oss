@@ -1,17 +1,10 @@
-import {
-  CLAUDE_EFFORTS,
-  CLAUDE_EFFORT_NAMES,
-  CLAUDE_MODELS,
-  isClaudeEffort,
-  isClaudeModel,
-  type ClaudeChoice,
-} from "@autopilot/core/screens";
+import { CLAUDE_EFFORTS, CLAUDE_EFFORT_NAMES, isClaudeEffort, isOfferedIn, type ClaudeChoice } from "@autopilot/core/screens";
 import { ChevronDownIcon } from "../../components/icons";
 import { PillSelect } from "../../components/PillSelect";
+import { modelOptions, pickIn, useModels } from "../../lib/models";
 import type { SkillGroups } from "./ticket";
 import "../../components/pill-select.css";
 
-const MODEL_OPTIONS = CLAUDE_MODELS.map((model) => ({ value: model.id, label: model.name }));
 const EFFORT_OPTIONS = CLAUDE_EFFORTS.map((effort) => ({ value: effort, label: CLAUDE_EFFORT_NAMES[effort] }));
 
 /** The skill pill's first choice, and the default: Autopilot decides which skill the run uses. */
@@ -50,15 +43,17 @@ export function skillAbout(skill: string | undefined, groups: SkillGroups): stri
 
 /**
  * The model, the effort and the skill the ticket's runs use, beside Start run on the Send
- * sheet. Model and Effort start from the repository's author binding (Settings → Skills), or the
- * default: Opus 5.5 at max effort. The skill pill offers "Autopilot decides" first, then its
+ * sheet. Model offers the frame's models: those that come with Autopilot and those an admin
+ * added in Settings, Models. Model and Effort start from the repository's author binding
+ * (Settings → Skills), or the frame's default. A value that names an earlier model shows as the
+ * model that took its place, and one no longer offered as the default, at the effort it had. The skill pill offers "Autopilot decides" first, then its
  * groups: Autopilot's library skills switched on for the repository, the imported skills on for
  * it (only when there is one), and the repository's own.
  * It shows whenever either group has a skill. The pick goes with Start run, and every run of the
  * ticket uses it: its plan, each part, and any try again.
  */
 export function ClaudePicker({
-  value,
+  value: given,
   onChange,
   skills,
   disabled = false,
@@ -69,6 +64,9 @@ export function ClaudePicker({
   skills: SkillGroups | null;
   disabled?: boolean;
 }) {
+  const models = useModels();
+  // A starting value given with a model no longer offered (a page open since before) shows as the frame says.
+  const value = pickIn(models, given);
   const library = skills?.library ?? [];
   const own = skills?.repo ?? [];
   const imported = skills?.imported ?? [];
@@ -78,10 +76,10 @@ export function ClaudePicker({
       <PillSelect
         label="Model"
         value={value.model}
-        options={MODEL_OPTIONS}
+        options={modelOptions(models)}
         disabled={disabled}
         onChange={(model) => {
-          if (isClaudeModel(model)) onChange({ ...value, model });
+          if (isOfferedIn(models, model)) onChange({ ...value, model });
         }}
       />
       <PillSelect

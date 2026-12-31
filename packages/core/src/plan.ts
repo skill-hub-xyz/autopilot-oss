@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { hmacSha256, isRecord, safeEqual } from "./hmac";
 import { ASK_LIMITS, REPO_QUESTION, type AnswerRecord, type AskOption, type PendingAsk } from "./ask";
-import type { ClaudeChoice } from "./claude";
 import { MAX_REPOSITORIES, repoByKey, repoFullName, repositories, type RepoTarget } from "./repos";
 import type { RepoKey } from "./web";
 
@@ -186,11 +185,7 @@ export function partRun(
 
 // --- the repository check -----------------------------------------------------------------
 
-/**
- * The model and effort the repository check runs on, whatever the ticket's own pick: the check
- * is a quick look, and the ticket's pick rules its coding runs. No setting for it.
- */
-export const CHECK_CLAUDE: Readonly<Pick<ClaudeChoice, "model" | "effort">> = { model: "claude-sonnet-5-5", effort: "medium" };
+// The model and effort the check runs on is CHECK_CLAUDE, beside the models in claude.ts.
 
 
 /** A repository the check thinks the ticket may need, and why, when it cannot tell which. */
@@ -202,10 +197,37 @@ export interface RepoCandidate {
 /** How long a candidate's line on why may be: an option's description. */
 export const MAX_CANDIDATE_WHY = ASK_LIMITS.description;
 
-/** A repository as an option is labelled: its full name, or its name when that is too long. */
-export function repoLabel(target: Pick<RepoTarget, "owner" | "name">): string {
+/** A repository's label as it was before labels were told apart: its full name, or its name, cut, when that is too long. */
+function plainLabel(target: Pick<RepoTarget, "owner" | "name">): string {
   const full = repoFullName(target);
   return full.length <= ASK_LIMITS.label ? full : target.name.slice(0, ASK_LIMITS.label);
+}
+
+/**
+ * A repository as an option is labelled: its full name, or its name when that is too long. When
+ * another repository Autopilot works on would have the same label, as the question's reader sees
+ * labels (two long names alike over the label's length, or one long name under two owners), its
+ * short name tells them apart: "name (key)", the name cut to fit. Short names are each their own,
+ * and a plain label has no space, so no two repositories ever share a label.
+ */
+export function repoLabel(target: Pick<RepoTarget, "owner" | "name" | "key">, among: readonly RepoTarget[] = repositories()): string {
+  const plain = plainLabel(target);
+  const shared = among.some((other) => other.key !== target.key && plainLabel(other).toLowerCase() === plain.toLowerCase());
+  if (!shared) return plain;
+  const told = ` (${target.key})`;
+  return `${target.name.slice(0, ASK_LIMITS.label - told.length)}${told}`;
+}
+
+/**
+ * The repository an option's label names: by its label now, or else by the label it had before
+ * labels were told apart, when only one repository has that one (a question kept before).
+ */
+function repoOfLabel(label: string): RepoTarget | undefined {
+  const list = repositories();
+  const now = list.find((each) => repoLabel(each, list) === label);
+  if (now) return now;
+  const before = list.filter((each) => plainLabel(each) === label);
+  return before.length === 1 ? before[0] : undefined;
 }
 
 /**
@@ -268,7 +290,7 @@ export function repoChoiceOf(ask: PendingAsk, record: AnswerRecord): RepoChoice 
   if (!one) return null;
   const repos: RepoKey[] = [];
   for (const label of one.picked) {
-    const target = repositories().find((each) => repoLabel(each) === label);
+    const target = repoOfLabel(label);
     if (target && !repos.includes(target.key)) repos.push(target.key);
   }
   if (repos.length === 0 && one.own === undefined) return null;

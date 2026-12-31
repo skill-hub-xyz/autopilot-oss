@@ -22,6 +22,7 @@ import {
   bindingsRefusal,
   defaultRepoSkillSettings,
   isInvariantsPath,
+  currentBindings,
   readBindings,
   type LibrarySkill,
   type RepoSkillSettings,
@@ -79,7 +80,7 @@ const start = (): SampleRepo[] => {
         ...defaultRepoSkillSettings(),
         off: ["ap-feature"],
         defaultSkill: "ap-bug",
-        bindings: { ...defaults.bindings, author: { model: "claude-sonnet-5-5", effort: "high" }, codeReviewer: { model: "default", effort: "xhigh" } },
+        bindings: { ...defaults.bindings, author: { model: "claude-sonnet-5-6", effort: "high" }, codeReviewer: { model: "default", effort: "xhigh" } },
         invariants: "docs/invariants.md",
         // The one repository whose reviewers read the repository's files, not only the change.
         reviewersReadRepository: true,
@@ -136,7 +137,8 @@ function refusalOf(value: unknown): string | null {
   if (defaultImport !== undefined && (typeof defaultImport !== "string" || !Array.isArray(imported) || !imported.includes(defaultImport))) return SKILLS_SAID.defaultImportOff;
   const bindings = readBindings(settings.bindings);
   if (bindings === null) return SKILLS_SAID.bindings;
-  return bindingsRefusal(bindings, settings.sameKindAllowed === true);
+  // An earlier model is the one that took its place, and the rule is checked on that.
+  return bindingsRefusal(currentBindings(bindings), settings.sameKindAllowed === true);
 }
 
 export const SKILLS_SETTINGS_SAMPLES: readonly SampleRoute[] = [

@@ -24,6 +24,22 @@ under way finishes on the old code. Nothing waits for runs to end, because nothi
 
 A run that opened its pull request before it was stopped keeps it, and is not started again.
 
+## A self-hosted install that stops and starts again
+
+On Docker Compose, the API stops the runs going itself whenever Compose stops it: `docker compose
+down`, `stop`, and the recreation of an upgrade alike (the compose file's `pre_stop` hook, so that
+no worker is left on the install's network or mounting the saves). A worker Docker did not stop
+when asked is asked again, up to three times in all; the hook's last line says how many it could
+not stop, if any. That is Autopilot's own stop,
+not a person's: each worker is marked so, with the stop code `InstallStopped` in ECS's place,
+unless a person had pressed Stop on it already. Its run's note says "**Autopilot**'s worker was
+stopped before it finished, when Autopilot was stopped or upgraded.", and the run starts again by
+itself once the API is back, from its saves, however often that happens: such a stop is not the
+run's doing, and does not count as its one restart. While the install stops, the API keeps what it
+is handed (the restart's start, a ticket labelled at that moment) on its data volume rather than
+start a worker, and does it after its next start. On Kubernetes, nothing stops a run's Job when
+the API's pod is replaced.
+
 ## How the stop is found
 
 - **The worker reports it.** ECS sends SIGTERM and gives the task 30 seconds. The worker stops

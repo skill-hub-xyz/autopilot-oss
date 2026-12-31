@@ -770,12 +770,13 @@ describe("the setup checklist", () => {
       const { deps } = ready({ open: [openIssue(1, { description: `${READY_TEXT}\n\nhttps://www.figma.com/design/a` })] });
       figmaBucket(deps, "passed");
       deps.ui.store = { get: () => new Promise(() => {}), put: async () => undefined };
-      // The team key and the repositories were read a moment ago (connector-config.ts,
-      // repositories.ts), so only Figma waits on the bucket.
+      // The team key, the repositories and the models were read a moment ago (connector-config.ts,
+      // repositories.ts, models.ts), so only Figma waits on the bucket.
       deps.webMemory.team = deps.now();
       deps.webMemory.teamRead = true;
       deps.webMemory.repos = deps.now();
       deps.webMemory.reposRead = true;
+      deps.webMemory.models = deps.now();
       const answer = homeOf(deps);
       await vi.advanceTimersByTimeAsync(FIGMA_WAIT_MS);
       const home = await answer;
@@ -864,40 +865,56 @@ describe("sending a ticket from Home", () => {
     const { deps, labelled } = ready({ issue: structuredClone(unlabelled) });
     const kept = new Map<string, unknown>();
     deps.ui.objects = bucket(kept);
-    const response = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-5", effort: "high" }), deps);
+    const response = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "high" }), deps);
     expect(response.statusCode).toBe(200);
+    // Marked as sent once the label went on: who put it on, and when.
     expect(kept.get("config/claude/ENG-42.json")).toEqual({
       v: 1,
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       effort: "high",
       by: "octo-cat",
       at: new Date(NOW).toISOString(),
+      sent: { by: "octo-cat", at: new Date(NOW).toISOString(), run: null },
     });
     expect(labelled).toEqual(["issue-uuid-1"]);
-    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-sonnet-5-5 at high effort");
+    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-sonnet-5-6 at high effort");
 
     // Sent with no pick, the default is kept: an older pick for the ticket does not linger.
     const again = ready({ issue: structuredClone(unlabelled) });
     again.deps.ui.objects = bucket(kept);
     expect((await http(send({ ticket: "ENG-42" }), again.deps)).statusCode).toBe(200);
-    expect(kept.get("config/claude/ENG-42.json")).toMatchObject({ model: "claude-opus-5-5", effort: "max" });
+    expect(kept.get("config/claude/ENG-42.json")).toMatchObject({ model: "claude-opus-5-6", effort: "max" });
+
+    // A page open since before the upgrade sends a model no longer offered: the one that took its
+    // place is kept, at the effort picked. One Autopilot never knew is refused.
+    for (const [asked, meant] of [["claude-opus-5-5", "claude-opus-5-6"], ["claude-sonnet-5-5", "claude-sonnet-5-6"]] as const) {
+      const old = ready({ issue: structuredClone(unlabelled) });
+      old.deps.ui.objects = bucket(kept);
+      expect((await http(send({ ticket: "ENG-42", model: asked, effort: "low" }), old.deps)).statusCode).toBe(200);
+      expect(kept.get("config/claude/ENG-42.json")).toMatchObject({ model: meant, effort: "low" });
+      expect(noted(old.deps).at(-1)).toBe(`POST /api/send | octo-cat sent ENG-42, on ${meant} at low effort`);
+    }
+    const unknown = ready({ issue: structuredClone(unlabelled) });
+    unknown.deps.ui.objects = bucket(kept);
+    expect((await http(send({ ticket: "ENG-42", model: "claude-opus-4-1", effort: "max" }), unknown.deps)).statusCode).toBe(400);
   });
 
   it("keeps the skill picked for the ticket with its model, and forgets it when it is sent without one", async () => {
     const { deps } = ready({ issue: structuredClone(unlabelled) });
     const kept = new Map<string, unknown>();
     deps.ui.objects = bucket(kept);
-    const response = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-5", effort: "high", skill: "team-task" }), deps);
+    const response = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "high", skill: "team-task" }), deps);
     expect(response.statusCode).toBe(200);
     expect(kept.get("config/claude/ENG-42.json")).toEqual({
       v: 1,
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       effort: "high",
       skill: "team-task",
       by: "octo-cat",
       at: new Date(NOW).toISOString(),
+      sent: { by: "octo-cat", at: new Date(NOW).toISOString(), run: null },
     });
-    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-sonnet-5-5 at high effort, with the skill team-task");
+    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-sonnet-5-6 at high effort, with the skill team-task");
 
     // A null skill is Autopilot's call, as a left-out one is; and a later send without one drops the old pick.
     const again = ready({ issue: structuredClone(unlabelled) });
@@ -948,15 +965,15 @@ describe("sending a ticket from Home", () => {
       },
     });
     const [sonnet, opus] = await Promise.all([
-      http(send({ ticket: "ENG-42", model: "claude-sonnet-5-5", effort: "high" }), deps),
-      http(send({ ticket: "ENG-42", model: "claude-opus-5-5", effort: "medium" }), deps),
+      http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "high" }), deps),
+      http(send({ ticket: "ENG-42", model: "claude-opus-5-6", effort: "medium" }), deps),
     ]);
     const answers = [JSON.parse(sonnet.body), JSON.parse(opus.body)];
     expect(answers.filter((answer) => answer.already === true)).toHaveLength(1);
     expect(answers.filter((answer) => answer.ok === true && answer.already === undefined)).toHaveLength(1);
     expect(labelled).toEqual(["issue-uuid-1"]);
-    const won = answers[0].already === true ? { model: "claude-opus-5-5", effort: "medium" } : { model: "claude-sonnet-5-5", effort: "high" };
-    expect(kept.get("config/claude/ENG-42.json")).toEqual({ v: 1, ...won, by: "octo-cat", at: new Date(NOW).toISOString() });
+    const won = answers[0].already === true ? { model: "claude-opus-5-6", effort: "medium" } : { model: "claude-sonnet-5-6", effort: "high" };
+    expect(kept.get("config/claude/ENG-42.json")).toEqual({ v: 1, ...won, by: "octo-cat", at: new Date(NOW).toISOString(), sent: { by: "octo-cat", at: new Date(NOW).toISOString(), run: null } });
   });
 
   it("leaves nothing in the way of the next send when the label could not be put on", async () => {
@@ -970,12 +987,12 @@ describe("sending a ticket from Home", () => {
         throw new Error("Linear answered 503: Unavailable");
       },
     });
-    expect((await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-5", effort: "high" }), deps)).statusCode).toBe(502);
+    expect((await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "high" }), deps)).statusCode).toBe(502);
     deps.linear = async () => linear;
-    const again = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-5", effort: "low" }), deps);
+    const again = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "low" }), deps);
     expect(JSON.parse(again.body)).toEqual({ ok: true });
     expect(labelled).toEqual(["issue-uuid-1"]);
-    expect(kept.get("config/claude/ENG-42.json")).toMatchObject({ model: "claude-sonnet-5-5", effort: "low" });
+    expect(kept.get("config/claude/ENG-42.json")).toMatchObject({ model: "claude-sonnet-5-6", effort: "low" });
   });
 
   /**
@@ -1004,14 +1021,14 @@ describe("sending a ticket from Home", () => {
       addLabel: async (...args: Parameters<typeof linear.addLabel>) => {
         if (labels++ > 0) return await linear.addLabel(...args);
         // The first holds the pick now: the second is pressed, and finds it held.
-        second = http(send({ ticket: "ENG-42", model: "claude-opus-5-5", effort: "medium" }), deps);
+        second = http(send({ ticket: "ENG-42", model: "claude-opus-5-6", effort: "medium" }), deps);
         // Until the second waits (or, not waiting, answers).
         await Promise.race([secondWaits, second]);
         if (label === "fails") throw new Error("Linear answered 503: Unavailable");
         return await linear.addLabel(...args);
       },
     });
-    first = http(send({ ticket: "ENG-42", model: "claude-sonnet-5-5", effort: "high" }), deps);
+    first = http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "high" }), deps);
     const firstAnswer = await first;
     firstDone();
     const secondAnswer = await second!;
@@ -1067,13 +1084,13 @@ describe("sending a ticket from Home", () => {
   it("refuses a pick it has nowhere to keep, before the label goes on, and sends the default as before", async () => {
     const { deps, labelled } = ready({ issue: structuredClone(unlabelled) });
     expect(deps.ui.objects).toBeNull();
-    for (const pick of [{ model: "claude-sonnet-5-5", effort: "high" }, { skill: "team-task" }]) {
+    for (const pick of [{ model: "claude-sonnet-5-6", effort: "high" }, { skill: "team-task" }]) {
       const response = await http(send({ ticket: "ENG-42", ...pick }), deps);
       expect(response.statusCode, JSON.stringify(pick)).toBe(400);
       expect(JSON.parse(response.body).error).toMatch(/^[A-Z].*\.$/);
       expect(labelled).toEqual([]);
     }
-    const plain = await http(send({ ticket: "ENG-42", model: "claude-opus-5-5", effort: "max" }), deps);
+    const plain = await http(send({ ticket: "ENG-42", model: "claude-opus-5-6", effort: "max" }), deps);
     expect(JSON.parse(plain.body)).toEqual({ ok: true });
     expect(labelled).toEqual(["issue-uuid-1"]);
   });
@@ -1150,7 +1167,7 @@ describe("sending a ticket from Home", () => {
     expect(response.headers["access-control-allow-origin"]).toBe(ORIGIN);
     expect(labelled).toEqual(["issue-uuid-1"]);
     expect(asked).toContain("linear label issue-uuid-1 autopilot");
-    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-opus-5-5 at max effort");
+    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-opus-5-6 at max effort");
 
     // Within the few seconds Home is reused, it is read again all the same.
     await homeOf(deps);

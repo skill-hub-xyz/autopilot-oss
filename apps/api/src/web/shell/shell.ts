@@ -1,4 +1,4 @@
-import { isRecord, needsYouCount, repoFullName, repositories, type HomeScreen, type Role, type ShellAsk, type ShellData } from "@autopilot/core";
+import { isRecord, keptModelsFrame, needsYouCount, repoFullName, repositories, type HomeScreen, type Role, type ShellAsk, type ShellData } from "@autopilot/core";
 import { safeReason } from "../../errors";
 import { loadHome } from "../../home";
 import { json, type HttpResponse } from "../../http";
@@ -7,23 +7,27 @@ import { readPause, writePause } from "../../store";
 import { developmentCount } from "../development/provide";
 import { securityCount } from "../security/count";
 import { settingsNeedAttention } from "../settings/provide";
+import { runAutoKeptNow } from "../settings/run-auto";
 import { runLimit } from "../settings/runs-at-once";
 import { ownView } from "../team/mine";
 import { homeFor } from "../team/shown";
+import { withReviewAsks } from "../reviews/lists";
 
 /**
  * What the sidebar shows on every screen. Each part is read on its own and a part that fails
  * is left out, so the frame always draws: a missing count is no badge, not an error page.
  */
-export async function loadShell(deps: Deps, who: { id: number; role: Role }): Promise<HttpResponse> {
+export async function loadShell(deps: Deps, who: { id: number; role: Role; login?: string }): Promise<HttpResponse> {
   const { role } = who;
   // What waits on this person: their own tickets and the unassigned ones, whatever the page shows (web/team/mine.ts).
   const view = await ownView(deps, who);
-  const [pause, home, slots, development, settings, security] = await Promise.all([
+  const [pause, home, slots, development, settings, security, runAuto] = await Promise.all([
     readPause(deps.ui.store).catch(() => null),
     // Home's own answer, which is kept for a minute: the frame asks Linear nothing of its own.
+    // With the reviews asked of them, which count too (reviews/lists.ts).
     loadHome(deps)
       .then((read) => homeFor(deps, read, view))
+      .then((read) => (who.login === undefined ? read : withReviewAsks(deps, read, { id: who.id, login: who.login })))
       .catch(() => null),
     // How many may run at once is Settings' word, and never fails: no limit when it cannot be read.
     Promise.all([deps.launcher.countRunning(), runLimit(deps, "GET /api/shell")])
@@ -33,6 +37,12 @@ export async function loadShell(deps: Deps, who: { id: number; role: Role }): Pr
     settingsNeedAttention(deps).catch(() => false),
     // The critical and high findings that wait on a person. None, or a count that cannot be read: no badge.
     securityCount(deps).catch(() => null),
+    // Settings, Runs' switches, for what the Send sheet and the run page say happens next. Never fails: off when unread.
+    runAutoKeptNow(deps, "GET /api/shell").then((kept) => ({
+      approvePlans: kept.approvePlans.on,
+      takeRecommended: kept.takeRecommended.on,
+      autoMerge: kept.autoMerge.on,
+    })),
   ]);
   const data: ShellData = {
     generatedAt: new Date(deps.now()).toISOString(),
@@ -52,6 +62,9 @@ export async function loadShell(deps: Deps, who: { id: number; role: Role }): Pr
       kind: target.kind,
       prefix: target.prefix,
     })),
+    // The Claude models a person may pick, members too: Settings, Models' list in force (models.ts).
+    models: keptModelsFrame(),
+    runAuto,
   };
   return json(200, data);
 }

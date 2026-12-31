@@ -138,9 +138,13 @@ async function endStopped(
     return { wrote: false, line: `run ${job.runId}: the task stopped, and its ending is being written elsewhere` };
   }
   const cause = causeOf(state);
+  // A run from before the ticket's newest start over is over for it: its ending is the timeline's,
+  // it does not start again, and nobody waits on it.
+  const startedOver = say.startedOverSince(said, [job.runId]);
   // The note is on the ticket: a stop that waits on a person is alerted, once (moments.ts).
-  const alert = (comment: string) =>
-    alertStop(
+  const alert = async (comment: string): Promise<void> => {
+    if (startedOver) return;
+    await alertStop(
       deps,
       {
         ticketKey: job.key ?? (async () => (await linear.getIssue(job.issueId))?.identifier ?? null),
@@ -149,6 +153,7 @@ async function endStopped(
       },
       contactHere(deps, options.baseUrl),
     );
+  };
   if (cause === "never_ran") {
     const comment = say.workerDidNotStartComment(job.runId, state);
     await linear.createComment(job.issueId, comment);
@@ -156,10 +161,10 @@ async function endStopped(
     await alert(comment);
     return { wrote: true, line: `run ${job.runId}: the task did not start, said so on the ticket` };
   }
-  let again = againOf(cause, job.runId, said, job.issueId, options.baseUrl !== undefined);
+  let again: say.Again = startedOver ? "no" : againOf(cause, job.runId, said, job.issueId, options.baseUrl !== undefined);
   // Nothing starts by itself on a ticket that is over in Linear, and the note does not say so.
   if (again === "again" && (await ticketIsOver(deps, job.issueId))) again = "no";
-  const comment = say.workerWentQuietComment(job.runId, state, again, cause === "aws");
+  const comment = say.workerWentQuietComment(job.runId, state, again, cause === "install" ? "install" : cause === "aws");
   await linear.createComment(job.issueId, comment);
   await keepRunLost(deps, job.runId, "worker_quiet");
   await alert(comment);

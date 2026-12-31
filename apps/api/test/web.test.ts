@@ -32,7 +32,9 @@ import {
   readPullLink,
 } from "../src/home";
 import * as say from "../src/messages";
+import { ownNotesKey } from "../src/own-notes";
 import { restartRunId } from "../src/restart";
+import { stopAlert } from "../src/web/alerts/moments";
 import { emptyWebMemory, type Deps } from "../src/ports";
 import type { SelfcheckResult } from "../src/selfcheck";
 import { ATTEMPT_COOKIE } from "../src/signin";
@@ -286,6 +288,8 @@ describe("signing in", () => {
       code_challenge: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
       code_challenge_method: "S256",
       allow_signup: "false",
+      // An expiring permission with a refresh token, whatever the App's own setting.
+      scope: "offline_access",
     });
     expect(first.cookie).toMatch(
       /^__Host-autopilot-signin=[A-Za-z0-9_.-]+; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/,
@@ -1167,6 +1171,19 @@ describe("reading back Autopilot's own notes", () => {
     const cut = say.resultComment(runClaims(), { status: "blocked", summary: "x", stopped: true });
     expect(cut.split("\n")[0]).toBe("**Autopilot** stopped this run before it finished. Its worker was told to stop.");
     expect(say.readNote(cut)).toMatchObject({ kind: "stopped" });
+  });
+
+  it("says Autopilot was stopped or upgraded, not AWS, of a run a self-hosted install stopped", () => {
+    const cut = say.resultComment(runClaims(), { status: "failed", summary: "Told to stop.", stopped: true }, [], undefined, "install");
+    expect(cut.split("\n")[0]).toBe("**Autopilot**'s worker was stopped before it finished, when Autopilot was stopped or upgraded.");
+    expect(say.readNote(cut)).toMatchObject({ kind: "interrupted", state: "ended", by: "install" });
+    // AWS's stop reads as it always has.
+    expect(say.readNote(say.resultComment(runClaims(), { status: "failed", summary: "x", stopped: true }, [], undefined, true))).not.toHaveProperty("by");
+    const { gate, home } = one(ticket(1, "Fix the header", [started(10), note(cut, 5)]));
+    expect(gate?.detail).toBe("Autopilot was stopped or upgraded before the run finished.");
+    expect(home.activity.map((event) => event.text)).toContain("Autopilot was stopped or upgraded before the run on ENG-1 finished");
+    expect(JSON.stringify(home)).not.toContain("AWS");
+    expect(stopAlert("ENG-1", cut)).toMatchObject({ body: "Autopilot was stopped or upgraded before the run finished. Open the ticket to see why and try again." });
   });
 
   it("reads a plan's repositories and a part's place from the first line", () => {
@@ -2145,11 +2162,8 @@ describe("Home as a whole", () => {
     );
 
     const home = JSON.parse((await http(asApp("GET", "/api/home", sessionFor()), deps)).body) as HomeData;
-    expect(asked.filter((what) => what.startsWith("linear"))).toEqual([
-      "linear board ENG autopilot",
-      "linear open ENG",
-      "linear notes issue-1",
-    ]);
+    // Every note comes from Autopilot's own record: Linear is not asked for them again.
+    expect(asked.filter((what) => what.startsWith("linear"))).toEqual(["linear board ENG autopilot", "linear open ENG"]);
     // With all of them, the pull request to merge first is the backend's.
     const row = home.tickets.find((entry) => entry.key === "ENG-1")!;
     expect(row).toMatchObject({ status: "needs_you", repo: "backend" });
@@ -2183,8 +2197,9 @@ describe("Home as a whole", () => {
     expect(comments[0]!.split("\n")).toContain(`It has most likely pushed nothing. ${say.STARTS_AGAIN}`);
     // The new run calls back where Home's request came in.
     expect(jobs).toEqual([expect.objectContaining({ kind: "start", deliveryId: `restart-${quiet}`, baseUrl: BASE })]);
-    // Home reads the ticket's notes again, to show how it stands now.
-    expect(asked).toContain("linear notes issue-1");
+    // Home reads the ticket's notes again, to show how it stands now: from Autopilot's own record, not Linear.
+    expect(asked).not.toContain("linear notes issue-1");
+    expect(deps.ownNotes && (await deps.ownNotes.read("issue-1")).map((note) => say.readNote(note.body)?.kind)).toEqual(["started", "worker_quiet"]);
 
     // Built again: the ticket has its note, and nothing is said or started twice.
     deps.webMemory.home = undefined;
@@ -2617,5 +2632,74 @@ describe("Home as a whole", () => {
     expect(home.pipeline.every((segment) => segment.count === 0)).toBe(true);
     // No pull request is asked about: there is none of Autopilot's yet.
     expect(asked.filter((what) => what.startsWith("github pull"))).toEqual([]);
+  });
+});
+
+describe("Home, from Autopilot's own record of its notes", () => {
+  const working = (runId: string) => [started(30, runId)];
+  const home = async (deps: Deps) => {
+    deps.webMemory.home = undefined;
+    const response = await http(asApp("GET", "/api/home", sessionFor()), deps);
+    return { status: response.statusCode, body: JSON.parse(response.body) as HomeData & { error?: string; connector?: string } };
+  };
+
+  it("leaves out another install's notes on the ticket, after the record began", async () => {
+    const { deps, world } = ready({
+      board: [ticket(1, "[FE-web] Show the total", working(RUN))],
+      recentTasks: [{ taskId: "d1a03248dd314679b794e2cea585524b", startedBy: "autopilot/eng-1", lastStatus: "RUNNING", runId: RUN }],
+      // The record began twenty minutes ago: the run's start is from before it, the other install's notes after.
+      notesSince: at(20),
+    });
+    const before = (await home(deps)).body.tickets.find((row) => row.key === "ENG-1");
+    expect(before).toMatchObject({ status: "agent_working" });
+    // Another install, with the same key, starts and ends its own run on the ticket.
+    world.foreign = { "issue-1": [started(10, "ffffffffffff"), ended({ status: "failed", summary: "Theirs." }, 5, "ffffffffffff")] };
+    const after = (await home(deps)).body.tickets.find((row) => row.key === "ENG-1");
+    expect(after).toEqual(before);
+  });
+
+  it("leaves out another install's notes on a ticket whose record is not made yet, and makes nothing for it", async () => {
+    const { deps, world, ownReads, own } = ready({
+      board: [ticket(1, "[FE-web] Show the total", working(RUN))],
+      recentTasks: [{ taskId: "d1a03248dd314679b794e2cea585524b", startedBy: "autopilot/eng-1", lastStatus: "RUNNING", runId: RUN }],
+      notesSince: at(20),
+      // No time to make records: the page has the notes Linear gave, as the record would be made of them.
+      importMs: 0,
+    });
+    const before = (await home(deps)).body.tickets.find((row) => row.key === "ENG-1");
+    expect(before).toMatchObject({ status: "agent_working" });
+    world.foreign = { "issue-1": [started(10, "ffffffffffff"), ended({ status: "failed", summary: "Theirs." }, 5, "ffffffffffff")] };
+    const after = (await home(deps)).body.tickets.find((row) => row.key === "ENG-1");
+    expect(after).toEqual(before);
+    expect(ownReads).toEqual([]);
+    expect(own.saved.has(ownNotesKey("issue-1")!)).toBe(false);
+  });
+
+  it("says the storage could not be reached when the record cannot be read, and never shows Linear's notes in its place", async () => {
+    const { deps } = ready({ board: [ticket(1, "[FE-web] Show the total", working(RUN))], copyError: new Error("S3 answered 503: Slow Down") });
+    const { status, body } = await home(deps);
+    expect(status).toBe(502);
+    expect(body).toMatchObject({ error: "upstream", connector: "AWS" });
+  });
+
+  it("makes sixty tickets' records a few at a time on its first build, answers with what it has, and finishes on the next", async () => {
+    const board = Array.from({ length: 60 }, (_, i) => ticket(100 + i, `Ticket ${i}`, working((0xb00000000000 + i).toString(16))));
+    const { deps, world, ownReads } = ready({ board, ownCommentsMs: 20, importMs: 60 });
+    const first = await home(deps);
+    expect(first.status).toBe(200);
+    expect(first.body.tickets.filter((row) => row.key.startsWith("ENG-1"))).toHaveLength(60);
+    const made = new Set(ownReads).size;
+    expect(made).toBeGreaterThan(0);
+    expect(made).toBeLessThan(60);
+    world.importMs = 60_000;
+    const second = await home(deps);
+    expect(second.status).toBe(200);
+    expect(new Set(ownReads).size).toBe(60);
+    // The same rows, from the records now as from Linear's notes before.
+    expect(second.body.tickets.map((row) => [row.key, row.status])).toEqual(first.body.tickets.map((row) => [row.key, row.status]));
+    // A third build asks Linear for no ticket's notes.
+    const reads = ownReads.length;
+    await home(deps);
+    expect(ownReads).toHaveLength(reads);
   });
 });

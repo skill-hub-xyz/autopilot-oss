@@ -38,6 +38,9 @@ const isPerson = (plan: PlanId): plan is number => typeof plan === "number" && N
 export const planRollupKey = (plan: PlanId): string => (isPerson(plan) ? `${PLANS_PREFIX}${plan}/rollup.json` : USAGE_ROLLUP_KEY);
 /** The plan's kept readings. The shared plan's are the ones kept before teams. */
 export const planLimitKey = (plan: PlanId): string => (isPerson(plan) ? `${PLANS_PREFIX}${plan}/limit.json` : PLAN_LIMIT_KEY);
+/** Where the plan's kept readings that did not read are copied, beside them, before they are started again. */
+export const planLimitUnreadableKey = (plan: PlanId, atMs: number): string =>
+  planLimitKey(plan).replace(/\.json$/, `-unreadable-${new Date(atMs).toISOString().replace(/[:.]/g, "-")}.json`);
 /** The plan's fresh read. The shared plan's is in the status document kept before teams. */
 export const planStatusKey = (plan: PlanId, sharedKey: string): string => (isPerson(plan) ? `${PLANS_PREFIX}${plan}/status.json` : sharedKey);
 

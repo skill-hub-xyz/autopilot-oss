@@ -11,7 +11,7 @@ import {
 } from "@autopilot/core";
 import { firstOpenPart, readChain, type Chain } from "./chain";
 import { safeReason } from "./errors";
-import { backOnHold, goesOn, holdIfBlocked } from "./held";
+import { backOnHold, goesOn, holdIfBlocked, pressedInAutopilot, waitsForOrder } from "./held";
 import { claimPromise, isRestartDelivery } from "./restart";
 import { askGitHub, pullKey, readPullLink } from "./home";
 import { isFunctionUrl } from "./http";
@@ -204,6 +204,8 @@ export async function runStartJob(event: unknown, deps: Deps): Promise<StartOutc
   if (said.some((body) => say.mentionsRun(body, runId))) {
     return { outcome: "ignored", reason: `run ${runId} was already handled` };
   }
+  // A ticket a person started over: what it is and where it goes next is read from that note on.
+  const fresh = say.sinceStartOver(said);
   const rejected = async (reason: string, body: string): Promise<StartOutcome> => {
     await comment(body);
     return { outcome: "rejected", reason };
@@ -214,10 +216,25 @@ export async function runStartJob(event: unknown, deps: Deps): Promise<StartOutc
     return await rejected("the job arrived late", say.lateComment(runId, Math.round(age / 60_000)));
   }
 
+  // Sent into a batch (batches.ts): its start is the batch's to give, once their order is known,
+  // by letting go of its hold. A record that cannot be read starts nothing: it may hold it. Once
+  // it was let go, work that goes on, a person's press in Autopilot and a start made later are no
+  // longer the batch's (held.ts). A start over's note counts as a press: read from all the notes.
+  if (job.release !== true) {
+    let ordered: boolean;
+    try {
+      ordered = await waitsForOrder(deps, issue.id, { receivedAt: job.receivedAt, goesOn: goesOn(job.deliveryId, fresh), pressed: pressedInAutopilot(said) });
+    } catch (error) {
+      deps.recent.note("start job", `whether ${issue.identifier} waits for its batch could not be read: ${safeReason(error)}`);
+      return await rejected("its hold could not be read", say.holdUnknownComment(runId));
+    }
+    if (ordered) return { outcome: "rejected", reason: "held: it waits for its batch's order" };
+  }
+
   // Linear has the ticket as blocked by one whose change is not in yet: it is held, and starts
   // by itself once that is (held.ts). Not a ticket that was let go, nor work that goes on.
-  if (job.release !== true && !goesOn(job.deliveryId, said)) {
-    const held = await holdIfBlocked(deps, issue, { kind: "start", baseUrl: job.baseUrl }, "start job", () => hasOpenPull(said, deps));
+  if (job.release !== true && !goesOn(job.deliveryId, fresh)) {
+    const held = await holdIfBlocked(deps, issue, { kind: "start", baseUrl: job.baseUrl }, "start job", () => hasOpenPull(fresh, deps));
     if (held !== null) return { outcome: "rejected", reason: held };
   }
 
@@ -239,7 +256,8 @@ export async function runStartJob(event: unknown, deps: Deps): Promise<StartOutc
   const at: Launching = {
     deps,
     issue,
-    said,
+    said: fresh,
+    all: said,
     runId,
     baseUrl: job.baseUrl,
     issuedAt: job.receivedAt,
@@ -260,12 +278,12 @@ export async function runStartJob(event: unknown, deps: Deps): Promise<StartOutc
     const mapped = mapTitleToRepo(issue.title);
     if (mapped) {
       const branch = branchName(issue.identifier, mapped.rest);
-      return await launchCodeRun(at, mapped.target, branch, undefined, pullToContinue(said, mapped.target));
+      return await launchCodeRun(at, mapped.target, branch, undefined, pullToContinue(fresh, mapped.target));
     }
 
     // From here on the notes decide: the plan is among them, and how far it got.
     const { runTokenKey } = await deps.secrets();
-    const chain = readChain(said, runTokenKey, issue.id);
+    const chain = readChain(fresh, runTokenKey, issue.id);
     const left = chain ? await whatIsLeft(chain, deps) : "nothing";
     if (left === "waiting") {
       // A plan of one part has one pull request, so a new request can only be about that

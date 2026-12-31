@@ -119,6 +119,10 @@ describe("the sample's Insights answer", () => {
     expect(mine.headline.cost).toBeNull();
     expect(mine.models.every((m) => m.cost === null)).toBe(true);
     expect(mine.repoCost.every((r) => r.cost === null)).toBe(true);
+    // Its choices and whose tickets there are: theirs alone; the most runs at once is Everyone's.
+    expect(mine.senders).toBe(1);
+    expect(mine.limit.busiest).toBeNull();
+    expect(insights(null, { ...ALL, mine: true, as: "nobody-here" }, NOW)).toMatchObject({ senders: 0, repos: [], modelNames: [] });
   });
 
   it("is a team of five, with the signed-in person's own row and pull requests that waited days", () => {
@@ -147,11 +151,29 @@ describe("the sample's Insights answer", () => {
     expect(empty.firstSendAt).toBeNull();
   });
 
+  it("has the flow's Open and Ready counted today, not counted, from an older line, and on a cut page", () => {
+    const open = (scenario: string | null, query: Partial<SampleQuery> = {}) => insights(scenario, { ...ALL, ...query }, NOW).flow.find((step) => step.stage === "open")!;
+    expect(open(null)).toMatchObject({ now: 41, medianHours: null, board: { count: 41, day: "2026-12-11", cut: false } });
+    expect(open("not-counted")).toMatchObject({ now: 0, board: { count: null, day: null } });
+    expect(open("old-count").board).toEqual({ count: 41, day: "2026-12-08", cut: false });
+    for (const query of [{ mine: true }, { repo: "example-org/web" }, { model: "claude-sonnet-5-5" }]) expect(open(null, query).board?.cut).toBe(true);
+    // The other steps are counted from the tickets, as before.
+    expect(insights(null, ALL, NOW).flow.filter((step) => step.board !== undefined).map((step) => step.stage)).toEqual(["open", "ready"]);
+  });
+
+  it("has Quality's weeks from Monday, a part week at each end saying its real days", () => {
+    // NOW is a Friday: the 30 days start on a Wednesday.
+    const weeks = insights(null, ALL, NOW).quality.weeks;
+    expect(weeks[0]).toMatchObject({ week: "2026-11-09", from: "2026-11-11", to: "2026-11-15" });
+    expect(weeks[1]).toMatchObject({ week: "2026-11-16", from: "2026-11-16", to: "2026-11-22" });
+    expect(weeks.at(-1)).toMatchObject({ week: "2026-12-07", from: "2026-12-07", to: "2026-12-11" });
+  });
+
   it("cuts everything by a repository and a model, and by the period", () => {
     const web = insights(null, { ...ALL, repo: "example-org/web" }, NOW);
     expect(web.tickets.every((t) => t.repo === "example-org/web")).toBe(true);
-    const sonnet = insights(null, { ...ALL, model: "Sonnet 5.5" }, NOW);
-    expect(sonnet.tickets.every((t) => t.model === "Sonnet 5.5")).toBe(true);
+    const sonnet = insights(null, { ...ALL, model: "claude-sonnet-5-5" }, NOW);
+    expect(sonnet.tickets.every((t) => t.model === "claude-sonnet-5-5")).toBe(true);
     expect(insights(null, { ...ALL, period: 90 }, NOW).tickets.length).toBeGreaterThan(insights(null, { ...ALL, period: 7 }, NOW).tickets.length);
   });
 });

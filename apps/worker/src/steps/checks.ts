@@ -3,6 +3,7 @@ import { HttpError } from "@autopilot/connectors/http";
 import { claudeEnv, runClaude, type TestDatabase } from "../claude";
 import { throughLimit } from "./plan-limit";
 import { newMark } from "../prompt";
+import { ticketFilesFor } from "../ticket-files";
 import { pushBranch, type OpenPull } from "./branch";
 import { collectAndCommit, type SetAside } from "./commit";
 import type { CheckRun, CommitStatus, RunGitHub } from "./github";
@@ -374,7 +375,10 @@ async function fixChecks(
   // At the plan's usage limit it waits for the reset, and carries on (plan-limit.ts).
   const doing = "Claude Code is fixing the failed checks";
   const until = at.until - 2 * POLL_MS;
-  const prompt = fixPrompt(at.input, evidence, newMark());
+  // The ticket's pictures and files stay for this step too: the work is checked against them (ticket-files.ts).
+  const mark = newMark();
+  const given = await ticketFilesFor(ctx, mark);
+  const prompt = `${fixPrompt(at.input, evidence, mark)}${given.note}`;
   const claude = await throughLimit(kit, { prompt, resumed: false, until, doing, step: "checks" }, async (asked) => runClaude(ctx.exec, {
     command: ctx.claudeCommand,
     cwd: at.agentRepo,
@@ -388,6 +392,7 @@ async function fixChecks(
       testDatabase: at.testDatabase,
     }),
     prompt: asked,
+    ...(given.readOnlyDirs ? { readOnlyDirs: given.readOnlyDirs } : {}),
     timeoutMs: kit.within(until - ctx.now()),
     ...(ctx.quietMs === undefined ? {} : { quietMs: ctx.quietMs }),
     model: ctx.claudeModel,

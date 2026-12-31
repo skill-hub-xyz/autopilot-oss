@@ -13,6 +13,7 @@ export function cleanQuestions(questions: readonly AskQuestion[], clean: (text: 
     options: one.options.map((option) => ({
       label: clean(option.label),
       ...(option.description === undefined ? {} : { description: clean(option.description) }),
+      ...(option.recommended === true ? { recommended: true as const } : {}),
     })),
     ...(one.multiSelect === true ? { multiSelect: true } : {}),
   }));
@@ -39,3 +40,11 @@ export function cleanAsk(ask: Ask, clean: (text: string) => string): Ask {
     ? { askId: ask.askId, kind: "questions", questions: cleanQuestions(ask.questions, clean) }
     : { askId: ask.askId, kind: "plan", plan: cleanPlan(ask.plan, clean) };
 }
+
+/**
+ * When Claude marks the option it recommends, as the ask tool's description says it. With Settings,
+ * Runs' "Take Claude's recommended answers" on, an ask whose every question has a mark is answered
+ * with the marks, and nobody reads it first: so a mark must be one Claude would stand behind.
+ */
+export const RECOMMEND_RULE =
+  "On each question, mark the option you recommend with recommended: true when the code, the ticket or good practice gives you a clear answer (at most one where one option is picked; each you recommend where several may be). Leave every option unmarked when only the person can know: a decision of the business, a preference, or a fact that is nowhere in the repository. The person may have let Autopilot take your recommended answer without reading it, so mark only an answer you would stand behind. Use the mark, never words: write no \"(Recommended)\" into a label.";

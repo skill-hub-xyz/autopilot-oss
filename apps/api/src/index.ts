@@ -9,10 +9,12 @@ import {
   invokeAsync,
   loadSecretJson,
 } from "@autopilot/connectors";
+import { wholeBucket } from "@autopilot/connectors/file-store";
 import { isRecord } from "@autopilot/core";
 import { keptSecrets, missingEnv, parseSecrets, readEnv } from "./config";
 import { freshOnRefusal } from "./fresh-on-refusal";
 import { handle } from "./handler";
+import { keepingNotes, keepingPosts, ownNotes } from "./own-notes";
 import { emptyWebMemory, type Deps, type PortBase } from "./ports";
 import { recentDecisions } from "./recent";
 import type { SelfcheckResult } from "./selfcheck";
@@ -61,12 +63,18 @@ export function buildDeps(options: BuildOptions = {}): Deps {
   const objects = docker ? docker.objects : env.ui.bucket ? new ObjectStore(env.ui.bucket) : null;
   const base: PortBase = { env, secrets, now: () => Date.now(), objects, ...(docker ? { runtime: docker.port } : {}) };
   const connectors = connectorsPort(base);
+  const recent = recentDecisions(() => Date.now());
+  const linear = freshOnRefusal(secrets, (s) => s.linearApiKey, (s) => new LinearClient(s.linearApiKey));
+  // Autopilot's own record of each note and post it writes on a ticket, which it reads them from (own-notes.ts).
+  const bucket = wholeBucket(objects);
+  const notes = bucket ? ownNotes(bucket, { now: () => Date.now(), recent, linear }) : null;
+  const development = developmentPort(base);
 
   return {
     env,
     secrets,
     // A call refused for its key reads the secret again once: it may have changed in Settings.
-    linear: freshOnRefusal(secrets, (s) => s.linearApiKey, (s) => new LinearClient(s.linearApiKey)),
+    linear: notes ? async () => keepingNotes(await linear(), notes) : linear,
     githubApp: freshOnRefusal(
       secrets,
       (s) => `${s.githubAppId}\n${s.githubAppPrivateKey}`,
@@ -86,7 +94,8 @@ export function buildDeps(options: BuildOptions = {}): Deps {
     enqueue: options.enqueue ?? ((job) => invokeAsync(env.functionName, job)),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    recent: recentDecisions(() => Date.now()),
+    recent,
+    ...(notes ? { ownNotes: notes } : {}),
     identifyPerson: (input) => identifyPerson(input),
     webMemory,
     // On docker the function's own address is the one people open: the launcher gives workers the
@@ -95,7 +104,7 @@ export function buildDeps(options: BuildOptions = {}): Deps {
     ui: {
       objects,
       store: objects ? configStore(objects) : null,
-      development: developmentPort(base),
+      development: notes ? { ...development, linear: async () => keepingPosts(await development.linear(), notes) } : development,
       runs: runsPort(base),
       review: reviewPort(base),
       tickets: ticketsPort(base),

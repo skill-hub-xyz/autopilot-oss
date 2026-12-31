@@ -21,17 +21,17 @@ export const MESSAGE_BODY_BYTES = 6 * ASK_LIMITS.message + 1_000;
 /** The live run screen: the endpoints. */
 export const RUNS_ROUTES: readonly WebRoute[] = [
   { method: "GET", path: "/api/runs/active", handle: (call) => active(call) },
-  { method: "GET", path: "/api/tickets/:key/runs", ticket: "key", handle: ticketRuns },
-  { method: "GET", path: "/api/runs/:id/events", ticket: "run", handle: runEvents },
+  { method: "GET", path: "/api/tickets/:key/runs", ticket: "key", reviewers: true, handle: ticketRuns },
+  { method: "GET", path: "/api/runs/:id/events", ticket: "run", reviewers: true, handle: runEvents },
   { method: "POST", path: "/api/runs/:id/stop", ticket: "run", handle: stopRun },
-  { method: "GET", path: "/api/runs/:id/transcript", ticket: "run", handle: transcriptLink },
-  { method: "GET", path: "/api/runs/:id/screenshots", ticket: "run", handle: screenshotLinks },
+  { method: "GET", path: "/api/runs/:id/transcript", ticket: "run", reviewers: true, handle: transcriptLink },
+  { method: "GET", path: "/api/runs/:id/screenshots", ticket: "run", reviewers: true, handle: screenshotLinks },
   // An answer to four questions, each in the person's own words, is the largest body: what
   // ASK_LIMITS.answerBytes lets through, with room for JSON's escapes. A body this size is far
   // inside what a Lambda takes (6 MB).
   { method: "POST", path: "/api/runs/:id/answer", ticket: "run", handle: (call) => answerRun(call, restartWithAnswer), maxBytes: ANSWER_BODY_BYTES },
   { method: "POST", path: "/api/runs/:id/messages", ticket: "run", handle: messageRun, maxBytes: MESSAGE_BODY_BYTES },
-  { method: "GET", path: "/api/runs/:id/said", ticket: "run", handle: saidRun },
+  { method: "GET", path: "/api/runs/:id/said", ticket: "run", reviewers: true, handle: saidRun },
 ];
 
 async function active(call: WebCall): Promise<HttpResponse> {

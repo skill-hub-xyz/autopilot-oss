@@ -392,6 +392,15 @@ export async function applySetup(deps: Deps, log: (line: string) => void = defau
 /** The same, for a server to call as it starts: the code is in its log before anyone asks. */
 export const announceSetup = (deps: Deps, log: (line: string) => void = defaultLog): Promise<void> => applySetup(deps, log);
 
+/**
+ * The GitHub App setup made, as this copy last read the setup: its id and the account it belongs
+ * to. Null for an install set up without setup (production), and before this copy has read it.
+ */
+export function setupApp(deps: Deps): { id: number; owner: string } | null {
+  const app = memories.get(deps.webMemory)?.doc?.app;
+  return app ? { id: app.id, owner: app.owner } : null;
+}
+
 /** The API's address setup saved, once it has one: GitHub's App calls back to it. Null: none, or no setup. */
 export function setupAddress(deps: Deps): string | null {
   const doc = memories.get(deps.webMemory)?.doc;

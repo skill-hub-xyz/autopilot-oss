@@ -17,7 +17,8 @@ import {
   type KeptPullReview,
   type SettledFinding,
 } from "../src/screens";
-import { MAX_REQUESTED, MAX_REQUESTED_CHARS } from "../src/types";
+import { MAX_REQUESTED, MAX_REQUESTED_CHARS, REQUESTED_WIDE } from "../src/types";
+import { THREAD_POST_MAX } from "../src/screens/development";
 
 const settled = (id: string, severity: SettledFinding["severity"], change: Partial<SettledFinding> = {}): SettledFinding => ({
   id,
@@ -62,6 +63,11 @@ describe("findings a person may send back", () => {
     expect(readRequestedFindings([{ repo: "web", pull: 14, ids: ["F2"] }])).toBeNull();
     expect(readRequestedFindings([{ repo: "example-org/web", pull: 0, ids: ["F2"] }])).toBeNull();
     expect(readRequestedFindings([...one, { repo: "Example-Org/Web", pull: 14, ids: ["F4"] }])).toBeNull();
+    // With the review the page read them from, by its run; a review named in another shape is no request.
+    const named = [{ repo: "example-org/web", pull: 14, review: "0123456789ab", ids: ["F2"] }];
+    expect(readRequestedFindings(named)).toEqual(named);
+    expect(readRequestedFindings([{ ...named[0]!, review: "run 1" }])).toBeNull();
+    expect(readRequestedFindings([{ ...named[0]!, review: 7 }])).toBeNull();
   });
 
   it("carry the size each takes in the text, for the open ones only", () => {
@@ -81,6 +87,8 @@ describe("findings a person may send back", () => {
       findings,
     };
     expect(pullFindingsOf(kept).sizes).toEqual(requestedSizes(findings));
+    // And the run whose review it is, for the page to send back with the ticks.
+    expect(pullFindingsOf(kept).review).toBe("0123456789ab");
   });
 });
 
@@ -89,6 +97,16 @@ describe("the text a request for changes posts", () => {
     expect(REQUESTED_TEXT_MAX + CHANGES_HEAD_ROOM).toBe(MAX_REQUESTED_CHARS);
     expect(REQUESTED_PARTS_MAX).toBe(MAX_REQUESTED);
     expect(`**Changes requested** by ${"a".repeat(39)} from the web app:\n\n`.length).toBeLessThanOrEqual(CHANGES_HEAD_ROOM);
+  });
+
+  it("is read whole by a worker that takes the wider shape: a whole note after the first line, and the newest ten with a request's earlier parts", () => {
+    expect(REQUESTED_WIDE.chars).toBe(THREAD_POST_MAX + CHANGES_HEAD_ROOM);
+    expect(REQUESTED_WIDE.texts).toBe(MAX_REQUESTED + REQUESTED_PARTS_MAX - 1);
+    // The widest note the page sends, with the longest login GitHub allows.
+    expect(`**Changes requested** by ${"a".repeat(39)} from the web app:\n\n${"n".repeat(THREAD_POST_MAX)}`.length).toBeLessThanOrEqual(REQUESTED_WIDE.chars);
+    // Never narrower than what every worker takes.
+    expect(REQUESTED_WIDE.chars).toBeGreaterThanOrEqual(MAX_REQUESTED_CHARS);
+    expect(REQUESTED_WIDE.texts).toBeGreaterThanOrEqual(MAX_REQUESTED);
   });
 
   it("gives a finding whole, in markdown, without anything that breaks its lines", () => {

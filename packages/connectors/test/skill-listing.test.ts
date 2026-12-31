@@ -127,6 +127,40 @@ describe("listing a folder of several skills", () => {
     expect(gh.blobsAsked()).toBe(0);
   });
 
+  it("reads no top block without the sign-in, and still lists, when GitHub refuses the sign-in in the middle of the six", async () => {
+    // The sign-in stops working after the tree: every top block is refused with it, the first at
+    // once and the rest a moment later, and each would be answered without it.
+    const names = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"];
+    const gh = github({ names, extra: (url, auth) => (auth !== null && url.pathname.includes("/git/blobs/") ? new Response("{}", { status: 401 }) : undefined) });
+    let blobs = 0;
+    const fetchImpl = async (input: string, init?: RequestInit) => {
+      const signed = new Headers(init?.headers).get("authorization") !== null;
+      if (signed && input.includes("/git/blobs/") && blobs++ > 0) await new Promise((done) => setTimeout(done, 20));
+      return gh.fetchImpl(input, init);
+    };
+    const found = await new SkillSourceReader("app-token", fetchImpl).look(REPO);
+    if (found.kind !== "listing") throw new Error("not a listing");
+    expect(found.folders.map((folder) => folder.top)).toEqual(names.map(() => null));
+    expect(found.withoutToken).toBe(true);
+    expect(gh.seen.filter((one) => one.path.includes("/git/blobs/") && one.auth === null)).toEqual([]);
+    // The first refusal stops the reading: the second six are not asked.
+    expect(gh.blobsAsked()).toBe(6);
+  });
+
+  it("asks a read refused with the sign-in once without it, while another read at the same time dropped the sign-in", async () => {
+    // Two branches' refs read at once, both refused with the sign-in: each is asked again without it.
+    const gh = github({ extra: (url, auth) => (auth !== null && url.pathname.includes("/git/matching-refs/") ? new Response("{}", { status: 401 }) : undefined) });
+    let refs = 0;
+    const fetchImpl = async (input: string, init?: RequestInit) => {
+      const signed = new Headers(init?.headers).get("authorization") !== null;
+      if (signed && input.includes("/git/matching-refs/") && refs++ > 0) await new Promise((done) => setTimeout(done, 20));
+      return gh.fetchImpl(input, init);
+    };
+    const reader = new SkillSourceReader("app-token", fetchImpl);
+    const kinds = await Promise.all([reader.refKind({ owner: "example-org", repo: "agent-skills", path: "", ref: "main" }), reader.refKind({ owner: "example-org", repo: "agent-skills", path: "", ref: "main" })]);
+    expect(kinds).toEqual(["branch", "branch"]);
+  });
+
   it("reads at most sixty top blocks when more skills are found, six at a time", async () => {
     const names = Array.from({ length: 70 }, (_, i) => `skill-${String(i).padStart(2, "0")}`);
     const gh = github({ names });

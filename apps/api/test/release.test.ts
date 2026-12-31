@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { INSTALL_STOP_CODE } from "@autopilot/connectors/docker";
 
 /**
  * A release (.github/workflows/release.yml, with .github/actions/release-images): what it
@@ -81,6 +82,31 @@ describe("the release workflow", () => {
     for (const image of IMAGES) expect(read(`apps/${image.replace("autopilot-", "")}/Dockerfile`)).toMatch(/^FROM /m);
   });
 
+  it("checks, signed out, that anyone can pull each image and the chart before it makes the GitHub release", () => {
+    // GitHub makes a new package private even when its repository is public: a release whose
+    // packages nobody can pull stops before it announces install commands.
+    const check = workflow.jobs.pullable!;
+    expect(check.needs).toEqual(expect.arrayContaining(["version", "images", "chart"]));
+    expect(workflow.jobs.release!.needs).toContain("pullable");
+    // No token that could read a package, and no credentials: what it pulls, anyone can.
+    expect(check.permissions).toEqual({});
+    const script = (check.steps ?? []).map((step) => step.run ?? "").join("\n");
+    expect(script).not.toMatch(/\blogin\b|TOKEN/);
+    expect(script).toMatch(/export DOCKER_CONFIG=\S+ HELM_REGISTRY_CONFIG=\S+/);
+    expect(script).toContain("echo '{}' > \"$DOCKER_CONFIG/config.json\"");
+    expect(script).toContain("echo '{}' > \"$HELM_REGISTRY_CONFIG\"");
+    // Each versioned image, and the chart at the version.
+    expect(script).toContain("for name in web api worker; do");
+    expect(script).toContain('docker buildx imagetools inspect "ghcr.io/$OWNER/autopilot-$name:$VERSION"');
+    expect(script).toContain('helm show chart "oci://ghcr.io/$OWNER/charts/autopilot" --version "$VERSION"');
+    // It fails naming the one-time step, which the maintainers' notes give in full.
+    expect(script).toMatch(/::error::.*Package settings, Danger Zone, Change visibility, Public/);
+    const releasing = (read("CONTRIBUTING.md").split("## Releasing")[1] ?? "").replace(/\*\*/g, "").replace(/\s+/g, " ");
+    expect(releasing).toContain("private");
+    expect(releasing).toContain("Package settings, Danger Zone, Change visibility, Public");
+    for (const name of [...IMAGES, CHART]) expect(releasing).toContain(`\`${name}\``);
+  });
+
   it("refuses a version the chart and docker-compose.yml do not already name", () => {
     const check = workflow.jobs.version!.steps!.find((step) => step.name === "Check the version")!.run!;
     expect(check).toContain("deploy/helm/autopilot/Chart.yaml");
@@ -140,7 +166,10 @@ describe("what people are told to run is what a release publishes", () => {
 
   it("docker-compose.yml runs on either platform, and stops the runs still going before the API stops", () => {
     for (const [name, service] of Object.entries(compose.services)) expect(service.platform, name).toBeUndefined();
-    expect(compose.services.api!.pre_stop).toEqual([{ command: ["node", "/app/server.js", "stop-workers"] }]);
+    // As the install's stop, by an API that has it: the check looks for its stop code in the API's code.
+    expect(compose.services.api!.pre_stop).toEqual([
+      { command: ["sh", "-c", `grep -qs ${INSTALL_STOP_CODE} /app/server.js || exit 0; exec node /app/server.js stop-workers`] },
+    ]);
   });
 });
 

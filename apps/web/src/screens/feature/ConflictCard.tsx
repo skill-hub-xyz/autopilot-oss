@@ -1,11 +1,4 @@
-import {
-  CLAUDE_EFFORTS,
-  CLAUDE_EFFORT_NAMES,
-  CLAUDE_MODELS,
-  claudeChoiceName,
-  isClaudeEffort,
-  isClaudeModel,
-} from "@autopilot/core/screens";
+import { CLAUDE_EFFORTS, CLAUDE_EFFORT_NAMES, isClaudeEffort, isOfferedIn, type ModelsFrame } from "@autopilot/core/screens";
 import { useId, type ReactNode } from "react";
 import type { ConflictCheck, ConflictFile, ConflictFix, ConflictMerge, ConflictsClaude, PullConflict } from "../../api/types";
 import { Button } from "../../components/Button";
@@ -16,26 +9,32 @@ import { PillSelect } from "../../components/PillSelect";
 import { StatusMark } from "../../components/StatusPill";
 import { formatAgo } from "../../lib/format";
 import { useNow } from "../../lib/hooks";
+import { choiceNameIn, modelOptions, pickIn, useModels } from "../../lib/models";
 import type { Tone } from "../../lib/labels";
 import { Link, pathTo } from "../../lib/router";
 import { PATHS, isReady } from "../../routes";
 import { pullKey, pullName, type ConflictView, type Conflicts } from "./conflicts";
 import "./conflicts.css";
 
-const MODEL_OPTIONS = CLAUDE_MODELS.map((model) => ({ value: model.id, label: model.name }));
 const EFFORT_OPTIONS = CLAUDE_EFFORTS.map((effort) => ({ value: effort, label: CLAUDE_EFFORT_NAMES[effort] }));
 
-/** The model and effort a fix runs on: Sonnet 5.5 at high effort unless the person picks. */
-export function Picker({ value, onChange, disabled }: { value: ConflictsClaude; onChange(next: ConflictsClaude): void; disabled: boolean }) {
+/**
+ * The model and effort a fix runs on: Sonnet 5.6 at high effort unless the person picks. The
+ * models are the frame's (Settings, Models); an earlier model shows as the one that took its
+ * place, and one no longer offered as the default, at the effort kept.
+ */
+export function Picker({ value: given, onChange, disabled }: { value: ConflictsClaude; onChange(next: ConflictsClaude): void; disabled: boolean }) {
+  const models = useModels();
+  const value = pickIn(models, given);
   return (
     <span className="conflicts__picker">
       <PillSelect
         label="Model for the fix"
         value={value.model}
-        options={MODEL_OPTIONS}
+        options={modelOptions(models)}
         disabled={disabled}
         onChange={(model) => {
-          if (isClaudeModel(model)) onChange({ ...value, model });
+          if (isOfferedIn(models, model)) onChange({ ...value, model });
         }}
       />
       <PillSelect
@@ -85,12 +84,18 @@ const CHECK: Record<ConflictCheck["outcome"], { tone: Tone; label: string }> = {
   not_run: { tone: "neutral", label: "Not run" },
 };
 
+/** The model and effort a fix ran on, as people say it ("Sonnet 5.6 · High effort"), or null when it is not known. */
+const fixModelName = (models: ModelsFrame, fix: ConflictFix): string | null =>
+  typeof fix.model === "string" && fix.model.length > 0 && isClaudeEffort(fix.effort) ? choiceNameIn(models, { model: fix.model, effort: fix.effort }) : null;
+
 /** What a fix did: how the two sides were put together, each file, and what was built and tested after. */
 function Report({ fix, base, now }: { fix: ConflictFix; base: string; now: number }) {
+  const models = useModels();
   const { result } = fix;
   if (result === null) return null;
   const age = formatAgo(result.at, now);
-  const who = isClaudeModel(fix.model) && isClaudeEffort(fix.effort) ? ` (${claudeChoiceName({ model: fix.model, effort: fix.effort })})` : "";
+  const named = fixModelName(models, fix);
+  const who = named === null ? "" : ` (${named})`;
   return (
     <div className="conflicts__report">
       {result.summary !== "" && (
@@ -190,9 +195,9 @@ const pressingSteps = (): Step[] => [
 ];
 
 /** The steps of a merge whose fix is at work, done or failed. */
-function mergeSteps(pull: PullConflict, fix: ConflictFix, merge: ConflictMerge, now: number): Step[] {
+function mergeSteps(pull: PullConflict, fix: ConflictFix, merge: ConflictMerge, now: number, models: ModelsFrame): Step[] {
   const base = pull.base ?? "its base branch";
-  const who = isClaudeModel(fix.model) && isClaudeEffort(fix.effort) ? claudeChoiceName({ model: fix.model, effort: fix.effort }) : null;
+  const who = fixModelName(models, fix);
   const log = <LogLink fix={fix} />;
   const fixed = fix.state === "fixed";
   const fixStep: Step =
@@ -268,6 +273,7 @@ function PullSection({
   now: number;
 }) {
   const headingId = useId();
+  const models = useModels();
   const key = pullKey(pull.pull);
   const name = pullName(pull.pull);
   const base = pull.base ?? "its base branch";
@@ -335,7 +341,7 @@ function PullSection({
     const stopped = fix.state === "fixed" && merge.state === "stopped";
     body = (
       <>
-        <Steps steps={pressing && failed ? pressingSteps() : mergeSteps(pull, fix, merge, now)} />
+        <Steps steps={pressing && failed ? pressingSteps() : mergeSteps(pull, fix, merge, now, models)} />
         {failed && !pressing && mayFix && (
           <div className="conflicts__actions">
             {again("Try again") ?? (
@@ -352,7 +358,8 @@ function PullSection({
     );
   } else {
     const { fix } = view;
-    const who = isClaudeModel(fix.model) && isClaudeEffort(fix.effort) ? ` (${claudeChoiceName({ model: fix.model, effort: fix.effort })})` : "";
+    const named = fixModelName(models, fix);
+    const who = named === null ? "" : ` (${named})`;
     body =
       fix.state === "fixing" ? (
         <>

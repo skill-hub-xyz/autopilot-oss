@@ -429,6 +429,12 @@ function ticketOfStartedBy(startedBy: string | undefined): string | null {
   return match ? `${match[1]!.toUpperCase()}-${match[2]}` : null;
 }
 
+/** The kind of task ECS keeps in a worker's startedBy, "autopilot/task-draft". Null: a ticket's run, or a name it is not. */
+const taskKindOf = (startedBy: string | undefined): string | null => /^autopilot\/task-([a-z-]{1,40})$/.exec(startedBy ?? "")?.[1] ?? null;
+
+/** What a draft's worker did, on Runners. */
+const DRAFTING = "Drafting tickets";
+
 /** What a review's events say of the pull request it is about. */
 const REVIEW_TITLE = /^(?:Asked Codex to review|Reviewed|Could not review) pull request #(\d{1,7})$/;
 const EXPLAIN_TITLE = /^(?:Explaining|Explained|Could not explain) pull request #(\d{1,7})$/;
@@ -441,6 +447,9 @@ const SCANNING = /^Scanning ([\w.-]{1,100}\/[\w.-]{1,100})$/;
  * What a task that is not a ticket's run did, in a few words, from the titles its worker
  * gives its first two events and its end (the worker's modes). Null for one it does not say.
  */
+/** The first step a check of tickets' order says (apps/worker's queue-order mode). */
+const ORDERING_TITLE = "Working out the order of tickets";
+
 function whatOf(task: Pick<AgentTask, "firstTitle" | "secondTitle" | "endTitle">): string | null {
   const review = REVIEW_TITLE.exec(task.secondTitle ?? "") ?? REVIEW_TITLE.exec(task.endTitle ?? "");
   if (review) return `Reviewing PR #${review[1]}`;
@@ -458,8 +467,9 @@ function whatOf(task: Pick<AgentTask, "firstTitle" | "secondTitle" | "endTitle">
   if (scan) return `Scanning ${scan[1]}`;
   if (task.firstTitle === SCAN_TITLE) return "Security scan";
   if (task.firstTitle === ADVISORIES_TITLE) return "Vulnerability data";
+  if (task.firstTitle === ORDERING_TITLE) return "Ordering tickets";
   if (task.firstTitle === "Drafting the ticket" || task.endTitle === "The draft is ready" || task.endTitle === "The draft failed") {
-    return "Drafting tickets";
+    return DRAFTING;
   }
   return null;
 }
@@ -555,6 +565,32 @@ export function agentRows(scan: AgentScan | null, ecs: readonly TaskSummary[] | 
     if (row) rows.push(row);
   }
   return rows.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+}
+
+/**
+ * The run of each worker row that may be a draft (New task), by the row's id: one ECS started as a
+ * draft or whose events say it drafts, and one of no ticket whose kind neither tells. A draft is its
+ * person's (team/run-door.ts): Runners cuts these rows by the draft kept under the run's id
+ * (team/shown.ts). A row of a ticket, or of a task of another kind, is not here.
+ */
+export function draftRunsOf(scan: AgentScan | null, ecs: readonly TaskSummary[] | null): Map<string, string> {
+  const listed = byTaskId(ecs);
+  const runs = new Map<string, string>();
+  const seen = new Set<string>();
+  const maybe = (taskId: string, runId: string | null | undefined, what: string | null, startedBy: string | undefined) => {
+    if (!runId || ticketOfStartedBy(startedBy) !== null) return;
+    const kind = taskKindOf(startedBy);
+    if (kind !== null ? kind !== "draft" : what !== null && what !== DRAFTING) return;
+    runs.set(`agent-${taskId}`, runId);
+  };
+  for (const task of scan?.tasks.values() ?? []) {
+    seen.add(task.taskId);
+    if (task.ticketKey) continue;
+    const ecsTask = listed?.get(task.taskId);
+    maybe(task.taskId, task.runId ?? ecsTask?.runId, whatOf(task), ecsTask?.startedBy);
+  }
+  for (const task of ecs ?? []) if (!seen.has(task.taskId)) maybe(task.taskId, task.runId, null, task.startedBy);
+  return runs;
 }
 
 /** Whether a line of a worker's stream is one the list's search finds (START_PATTERN, EVENT_PATTERN). */

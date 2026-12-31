@@ -10,6 +10,7 @@ import { UNREADABLE, type TaskSummary } from "@autopilot/connectors/aws";
 import { TASK_ID } from "@autopilot/connectors/cloudwatch-logs";
 import type { BoardNote, LinearIssue } from "@autopilot/connectors/linear";
 import { heldWords, readHeld } from "../../held";
+import { readWaitsRecordOrUnknown } from "../../waits";
 import { UpstreamError } from "../../home";
 import { json, type HttpResponse } from "../../http";
 import { NOTE_MARKER } from "../../messages";
@@ -69,7 +70,7 @@ export async function ticketRuns(call: WebCall): Promise<HttpResponse> {
   }
   // Null when ECS could not be asked: a run that has not ended is then shown with its state unknown.
   // readHeld never fails: without the record, nothing reads as held.
-  const [tasks, held] = await Promise.all([deps.launcher.recentTasks().catch(() => null), readHeld(deps)]);
+  const [tasks, held, record] = await Promise.all([deps.launcher.recentTasks().catch(() => null), readHeld(deps), readWaitsRecordOrUnknown(deps)]);
   const now = deps.now();
   const ticket: Ticket = { key: issue.identifier || key, title: withoutLeadingTags(issue.title), url: issue.url };
 
@@ -96,12 +97,14 @@ export async function ticketRuns(call: WebCall): Promise<HttpResponse> {
     if (!underWay(current.state)) current = null;
   }
   // A run that goes is never shown as held, as on the ticket's page.
-  const heldWord = current ? undefined : heldWords(held).get(ticket.key);
+  const heldWord = current ? undefined : heldWords(held, record.tickets, record.batches).get(ticket.key);
   const body: TicketRuns = {
     ticket,
     current,
     earlier: current ? runs.slice(1) : runs,
     ...(heldWord ? { held: heldWord } : {}),
+    // A reviewer reads the run as its person does, and steers nothing (docs/how-it-works.md, "Reviewers").
+    ...(call.reviewer ? { viewer: "reviewer" as const } : {}),
     generatedAt: new Date(now).toISOString(),
   };
   return json(200, body);

@@ -2,13 +2,15 @@ import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { USAGE_ROLLUP_KEY, defaultRunSkills, readRunRecord, readUsageRollup, runRecordKey, signRunToken, verifyRunToken, type RunClaims, setRepositories } from "@autopilot/core";
 import { LaunchConflict, type TaskState, type TaskSummary } from "@autopilot/connectors/aws";
+import { HttpError } from "@autopilot/connectors/http";
 import type { LinearIssue } from "@autopilot/connectors/linear";
 import { keptSecrets, missingEnv, parseSecrets, readEnv, type ControlSecrets } from "../src/config";
 import { handle } from "../src/handler";
 import type { HttpResponse } from "../src/http";
 import type { Deps, ObjectStorePort, StartJob, WatchJob } from "../src/ports";
 import { recentDecisions } from "../src/recent";
-import { claimEnding, claimPromise, overInLinear, restartRunId, startAgain } from "../src/restart";
+import { againOf, causeOf, claimEnding, claimPromise, overInLinear, restartRunId, startAgain } from "../src/restart";
+import { INSTALL_STOP_CODE } from "@autopilot/connectors/docker";
 import * as say from "../src/messages";
 import type { SelfcheckResult } from "../src/selfcheck";
 import type { StartOutcome } from "../src/start";
@@ -263,7 +265,7 @@ describe("start job", () => {
       ticket: "ENG-42",
       title: "[FE-web] Replace manifest placeholders",
       kind: "code",
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       billing: "subscription",
       // Labelled in Linear: nobody pressed Send.
       sentBy: null,
@@ -302,7 +304,7 @@ describe("start job", () => {
     expect(launch.environment.AUTOPILOT_CLAUDE_PLAN).toBe("shared");
     expect(verifyRunToken(launch.environment.AUTOPILOT_RUN_TOKEN, RUN_KEY, NOW / 1000)?.person).toBeUndefined();
     // Nobody picked a model for the ticket: the default.
-    expect(launch.environment).toMatchObject({ AUTOPILOT_CLAUDE_MODEL: "claude-opus-5-5", AUTOPILOT_CLAUDE_EFFORT: "max" });
+    expect(launch.environment).toMatchObject({ AUTOPILOT_CLAUDE_MODEL: "claude-opus-5-6", AUTOPILOT_CLAUDE_EFFORT: "max" });
 
     const token = launch.environment.AUTOPILOT_RUN_TOKEN;
     expect(verifyRunToken(token, RUN_KEY, NOW / 1000)).toEqual({
@@ -314,6 +316,8 @@ describe("start job", () => {
       branch: BRANCH,
       // 45 minutes of work, 2 hours of waiting on the person at most, and time to report.
       exp: NOW / 1000 + 14 * 24 * 60 * 60,
+      // The ticket was never started over, as its launch read it.
+      startOvers: 0,
     });
 
     // Checking for an existing branch must not mint a token that can write.
@@ -324,7 +328,7 @@ describe("start job", () => {
     expect(comments[0]).toContain("0123abcd");
     expect(comments[0]).toContain(`Run ${runId} started.`);
     // It says what Claude Code works with: the run page reads it back.
-    expect(comments[0]).toContain("- Model: `claude-opus-5-5` at `max` effort");
+    expect(comments[0]).toContain("- Model: `claude-opus-5-6` at `max` effort");
     // The new task is handed to the watcher.
     expect(jobs).toEqual([watchJob({ runId })]);
   });
@@ -363,19 +367,23 @@ describe("start job", () => {
 
     // A skill picked with it goes to the worker, and the note says so.
     const withSkill = setup();
-    withSkill.deps.ui.objects = bucket(async () => ({ v: 1, model: "claude-sonnet-5-5", effort: "high", skill: "team-task", by: "octo-cat" }));
+    withSkill.deps.ui.objects = bucket(async () => ({ v: 1, model: "claude-sonnet-5-6", effort: "high", skill: "team-task", by: "octo-cat" }));
     await start(startJob(), withSkill.deps);
     expect(withSkill.launches[0]!.environment).toMatchObject({
-      AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-5",
+      AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-6",
       AUTOPILOT_CLAUDE_EFFORT: "high",
       AUTOPILOT_CLAUDE_SKILL: "team-task",
     });
     expect(withSkill.comments[0]).toContain("- Skill: `team-task`, as picked when it was sent");
+    // An imported skill's name is never said: only that one was picked.
+    expect(say.startedComment({ repo: "example-org/web", branch: "b", runId: RUN_ID, taskId: "t", claude: { model: "claude-sonnet-5-6", effort: "high", skill: "safe-migrations" }, skillImported: true })).toContain(
+      "- Skill: an imported skill, as picked when it was sent",
+    );
     // One that is not a skill's name is dropped: Claude decides, and the model still holds.
     const badSkill = setup();
-    badSkill.deps.ui.objects = bucket(async () => ({ v: 1, model: "claude-sonnet-5-5", effort: "high", skill: "../etc/passwd" }));
+    badSkill.deps.ui.objects = bucket(async () => ({ v: 1, model: "claude-sonnet-5-6", effort: "high", skill: "../etc/passwd" }));
     await start(startJob(), badSkill.deps);
-    expect(badSkill.launches[0]!.environment).toMatchObject({ AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-5" });
+    expect(badSkill.launches[0]!.environment).toMatchObject({ AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-6" });
     expect(badSkill.launches[0]!.environment).not.toHaveProperty("AUTOPILOT_CLAUDE_SKILL");
     expect(badSkill.comments[0]).not.toContain("- Skill:");
     // Without a skill, nothing about one.
@@ -393,7 +401,7 @@ describe("start job", () => {
       other.deps.ui.objects = bucket(getJson);
       expect(await start(startJob(), other.deps)).toMatchObject({ outcome: "started" });
       expect(other.launches[0]!.environment).toMatchObject({
-        AUTOPILOT_CLAUDE_MODEL: "claude-opus-5-5",
+        AUTOPILOT_CLAUDE_MODEL: "claude-opus-5-6",
         AUTOPILOT_CLAUDE_EFFORT: "max",
       });
     }
@@ -576,14 +584,15 @@ describe("start job", () => {
   });
 
   it("works through more than one dead run, and stops asking at some point", async () => {
-    const { deps, launches, comments, world } = setup();
+    const { deps, launches, comments, world, rereadNotes } = setup();
     await start(startJob(), deps);
     world.taskStates[TASK_ARN] = { lastStatus: "STOPPED" };
     await start(startJob({ deliveryId: "delivery-2" }), deps);
-    // The second run dies without a word as well, and somebody deletes the note that the
-    // first one ended. The ticket is back where it began, and ECS remembers both tasks.
+    // The second run dies without a word as well, and the note that the first one ended is gone,
+    // from Autopilot's record too. The ticket is back where it began, and ECS remembers both tasks.
     world.taskStates[taskArn(2)] = { lastStatus: "STOPPED" };
     comments.splice(1, 1);
+    rereadNotes();
     expect(firstLines(comments)).toEqual([
       "**Autopilot** started on this ticket.",
       "**Autopilot** started on this ticket.",
@@ -639,13 +648,15 @@ describe("start job", () => {
     // dead run started from.
     const old = "e".repeat(12);
     const oldEnded = say.workerWentQuietComment(old, { lastStatus: "STOPPED" });
-    const { deps, launches, comments, world } = setup();
+    const { deps, launches, comments, world, rereadNotes } = setup();
     comments.push(oldEnded);
     await start(startJob(), deps);
     expect(launches[0]!.clientToken).toBe(tokenFor(`${old} ended`));
     world.taskStates[TASK_ARN] = { lastStatus: "STOPPED" };
     const dead = say.workerWentQuietComment(runOf("delivery-1"), { lastStatus: "STOPPED" });
     comments.splice(0, comments.length, comments[1]!, dead, oldEnded);
+    // Autopilot's own record of the notes says the same.
+    rereadNotes();
 
     const again = await start(startJob({ deliveryId: "delivery-2" }), deps);
     expect(again).toMatchObject({ outcome: "started", runId: runOf("delivery-2") });
@@ -1017,6 +1028,17 @@ describe("watching a new task", () => {
     expect(launches).toHaveLength(1);
   });
 
+  it("starts a run a self-hosted install stopped again by itself, and says the install stopped it, not AWS", async () => {
+    const { deps, comments, jobs } = setup({
+      taskState: { lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE, stoppedReason: "Autopilot was stopped or upgraded", exitCode: 143 },
+    });
+    await watch(watchJob({ pass: 2 }), deps);
+    expect(comments[0]!.split("\n")[0]).toBe("**Autopilot**'s worker stopped without reporting a result: Autopilot was stopped or upgraded, so this run is over.");
+    expect(comments[0]!.split("\n")).toContain(`It has most likely pushed nothing. ${say.STARTS_AGAIN}`);
+    expect(say.readNote(comments[0]!)).toMatchObject({ kind: "worker_quiet", state: "ended" });
+    expect(jobs).toEqual([expect.objectContaining({ kind: "start", deliveryId: `restart-${RUN_ID}` })]);
+  });
+
   it("leaves a promised restart for the next minute when its claim cannot be read or written, and still writes an ending", async () => {
     const { deps, jobs, launches } = setup({
       taskState: { lastStatus: "STOPPED", stopCode: "TerminationNotice", stoppedReason: "Task stopped due to a Fargate maintenance event" },
@@ -1274,6 +1296,11 @@ describe("worker routes", () => {
       },
       // The repository's settings for skills: the defaults, until Settings → Skills keeps any.
       skills: defaultRunSkills(null),
+      // The other repositories in Settings, which it may read and never change (run-context.ts).
+      others: [
+        { name: "backend", kind: "backend", what: "the backend: the API and the services behind both apps" },
+        { name: "mobile", kind: "mobile", what: "the mobile app (React Native)" },
+      ],
     });
     expect(tokens).toEqual([{ repo: "site", access: "write" }]);
   });
@@ -1380,6 +1407,30 @@ describe("worker routes", () => {
       expect(scene.jobs).toHaveLength(0);
     });
 
+    it("says a self-hosted install stopped it as it was stopped or upgraded, and starts it again by itself", async () => {
+      // A Docker worker reports while it is being stopped: the stop code is there from the moment it is asked.
+      const { deps, comments, jobs } = stoppedRun({ lastStatus: "RUNNING", stopCode: INSTALL_STOP_CODE, stoppedReason: "Autopilot was stopped or upgraded" });
+      expect((await http(asWorker("/runs/result", stoppedResult), deps)).statusCode).toBe(200);
+      const lines = comments[1]!.split("\n");
+      expect(lines[0]).toBe("**Autopilot**'s worker was stopped before it finished, when Autopilot was stopped or upgraded.");
+      expect(lines).toContain(say.STARTS_AGAIN);
+      expect(comments[1]).not.toContain("AWS");
+      expect(say.readNote(comments[1]!)).toMatchObject({ kind: "interrupted", state: "ended", runId: "aaaa11112222", by: "install" });
+      expect(jobs).toEqual([expect.objectContaining({ kind: "start", deliveryId: "restart-aaaa11112222", baseUrl: BASE })]);
+    });
+
+    it("starts a run the install stopped again however often that happens, and others once", () => {
+      const before = "bbbb11112222";
+      const again = restartRunId(before, ISSUE.id);
+      const said = [say.startedComment({ repo: REPO, branch: BRANCH, runId: before, taskId: TASK_ID })];
+      expect(causeOf({ lastStatus: "STOPPED", stopCode: INSTALL_STOP_CODE })).toBe("install");
+      expect(againOf("install", again, said, ISSUE.id, true)).toBe("again");
+      expect(againOf("aws", again, said, ISSUE.id, true)).toBe("once_already");
+      expect(againOf("died", again, said, ISSUE.id, true)).toBe("once_already");
+      expect(againOf("install", again, said, ISSUE.id, false)).toBe("no");
+      expect(againOf("person", again, [], ISSUE.id, true)).toBe("no");
+    });
+
     it("keeps a person's stop a stop", async () => {
       const { deps, comments, jobs } = stoppedRun({
         lastStatus: "DEACTIVATING",
@@ -1463,6 +1514,36 @@ describe("worker routes", () => {
     // Another run on the same ticket is not affected.
     const other = signRunToken(claims({ runId: "bbbb33334444" }), RUN_KEY);
     expect((await http(asWorker("/runs/token", undefined, other), deps)).statusCode).toBe(200);
+  });
+
+  it("decides a start as it would without another install's notes on the ticket", async () => {
+    const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+    // Another install, with the same key, had the same delivery from Linear's webhook and wrote its
+    // start first, under the same run id, after Autopilot's record began.
+    const theirs = [{ id: "their-1", body: say.startedComment({ repo: REPO, branch: BRANCH, runId: runOf("delivery-1"), taskId: "e".repeat(32) }), createdAt: ago(1) }];
+    const story = async (change: Partial<World>) => {
+      const { deps, launches, comments } = setup({ notesSince: ago(20), ...change });
+      const outcome = await start(startJob(), deps);
+      return { outcome, comments: [...comments], claims: launches.map((launch) => verifyRunToken(launch.environment.AUTOPILOT_RUN_TOKEN, RUN_KEY, NOW / 1000)) };
+    };
+    const without = await story({});
+    expect(without.outcome).toMatchObject({ outcome: "started" });
+    expect(await story({ foreign: { [ISSUE_ID]: theirs } })).toEqual(without);
+  });
+
+  it("keeps one note for a result sent twice while Linear takes neither, and the tick posts it once", async () => {
+    const { deps, comments, notes, world } = setup({ postError: new HttpError("Linear", 503, "unavailable") });
+    const result = { status: "no_changes", summary: "Nothing to change." };
+    expect(JSON.parse((await http(asWorker("/runs/result", result), deps)).body)).toEqual({ ok: true });
+    // The worker's answer was lost, so it asks again: the result is found in Autopilot's own record.
+    expect(JSON.parse((await http(asWorker("/runs/result", result), deps)).body)).toEqual({ ok: true, repeated: true });
+    const kept = await notes.read(ISSUE_ID);
+    expect(kept.filter((entry) => entry.body.endsWith("Run aaaa11112222 ended."))).toHaveLength(1);
+    expect(comments).toHaveLength(0);
+    world.postError = undefined;
+    await notes.mirror();
+    await notes.mirror();
+    expect(comments).toHaveLength(1);
   });
 
   it("still takes a worker's result when its task was found stopped a moment early", async () => {

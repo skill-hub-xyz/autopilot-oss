@@ -52,6 +52,7 @@ function rawPull(change: Record<string, unknown> = {}) {
     author: { __typename: "Bot", login: "example-autopilot" },
     reviewRequests: { totalCount: 1 },
     latestReviews: {
+      totalCount: 2,
       nodes: [
         { state: "APPROVED", author: { __typename: "User", login: "sample-approver" } },
         { state: "SOMETHING_NEW", author: { __typename: "User", login: "someone" } },
@@ -109,6 +110,7 @@ describe("the open pull requests", () => {
         body: "## What changed\n\n- The endpoint",
         // A review state GitHub adds later is left out, not guessed at.
         reviews: [{ author: { login: "sample-approver", bot: false }, state: "approved" }],
+        reviewsWhole: true,
         reviewsAsked: 1,
         comments: [
           {
@@ -185,8 +187,8 @@ describe("a commit's checks", () => {
       {
         total_count: 3,
         check_runs: [
-          { id: 11, name: "test", status: "completed", conclusion: "success", html_url: "https://github.com/x/runs/1" },
-          { id: "12", name: "lint", status: "completed", conclusion: "skipped", html_url: null },
+          { id: 11, name: "test", status: "completed", conclusion: "success", html_url: "https://github.com/x/runs/1", app: { id: 15368, slug: "github-actions" } },
+          { id: "12", name: "lint", status: "completed", conclusion: "skipped", html_url: null, app: { id: "15368" } },
           { name: "", status: "completed", conclusion: "success" },
         ],
       },
@@ -201,8 +203,9 @@ describe("a commit's checks", () => {
       word: "passed",
       list: [
         // Each by GitHub's own id and where it is from: a check run and a status may share a number.
-        { id: "run:11", name: "test", state: "passed", url: "https://github.com/x/runs/1" },
-        // An id that is not GitHub's number is not kept.
+        // A check run says the App that reported it, by GitHub's id for the App.
+        { id: "run:11", name: "test", state: "passed", url: "https://github.com/x/runs/1", app: 15368 },
+        // An id that is not GitHub's number is not kept, the run's nor its App's.
         { name: "lint", state: "passed", url: null },
         // Only an https address is kept.
         { id: "status:11", name: "deploy/preview", state: "passed", url: null },
@@ -383,5 +386,281 @@ describe("the token for checks", () => {
     const app = new GitHubApp("123456", pem, fetchImpl, () => 1_800_000_000_000);
     expect((await app.createRepoToken(9001, "site", "checks")).token).toBe("ghs_checks");
     expect(calls[0]?.body).toEqual({ repositories: ["site"], permissions: { checks: "read", statuses: "read" } });
+  });
+});
+
+describe("what GitHub's merge rules look at on a pull request", () => {
+  /** Every part of the gates question answered, as GitHub's GraphQL API documents it. */
+  const answered = () => ({
+    settings: { mergeCommitAllowed: false, squashMergeAllowed: true, rebaseMergeAllowed: true },
+    repository: {
+      head: { headRefOid: SHA },
+      verdict: { mergeStateStatus: "BLOCKED" },
+      decision: { reviewDecision: "REVIEW_REQUIRED" },
+      queue: { isMergeQueueEnabled: false },
+      reviews: {
+        latestOpinionatedReviews: {
+          nodes: [
+            { state: "APPROVED", author: { __typename: "User", login: "sample-approver" }, commit: { oid: "b".repeat(40) } },
+            { state: "CHANGES_REQUESTED", author: { __typename: "User", login: "sample-teammate" }, commit: { oid: SHA } },
+          ],
+        },
+      },
+      asked: {
+        reviewRequests: {
+          totalCount: 2,
+          nodes: [
+            { asCodeOwner: false, requestedReviewer: { __typename: "User", login: "sample-reviewer" } },
+            { asCodeOwner: true, requestedReviewer: { __typename: "Team", name: "platform" } },
+          ],
+        },
+      },
+      threads: { reviewThreads: { totalCount: 3, nodes: [{ isResolved: true }, { isResolved: false }, { isResolved: false }] } },
+      checks: {
+        commits: {
+          nodes: [
+            {
+              commit: {
+                oid: SHA,
+                statusCheckRollup: {
+                  contexts: {
+                    totalCount: 3,
+                    nodes: [
+                      { __typename: "CheckRun", databaseId: 101, name: "build", status: "COMPLETED", conclusion: "FAILURE", isRequired: true },
+                      { __typename: "CheckRun", name: "lint", status: "IN_PROGRESS", conclusion: null, isRequired: false },
+                      { __typename: "StatusContext", context: "deploy/preview", state: "SUCCESS", isRequired: true },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+
+  it("are asked in one GraphQL question, with a token that reads pull requests and checks, and read part by part", async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({ body: { data: answered() } }));
+    expect(await reader(fetchImpl).gates(12)).toEqual({
+      headSha: SHA,
+      mergeState: "blocked",
+      reviewDecision: "review_required",
+      reviews: [
+        { author: { login: "sample-approver", bot: false }, state: "approved", sha: "b".repeat(40) },
+        { author: { login: "sample-teammate", bot: false }, state: "changes", sha: SHA },
+      ],
+      asked: [
+        { kind: "person", name: "sample-reviewer", codeOwner: false },
+        { kind: "team", name: "platform", codeOwner: true },
+      ],
+      threads: { unresolved: 2, complete: true },
+      checks: {
+        list: [
+          // GitHub's id of the check run, as a commit's checks keep it: the two lists meet by it.
+          { id: "run:101", name: "build", state: "failed", required: true },
+          { name: "lint", state: "running", required: false },
+          { name: "deploy/preview", state: "passed", required: true },
+        ],
+        complete: true,
+      },
+      methods: { merge: false, squash: true, rebase: true },
+      queue: false,
+      refused: [],
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://api.github.com/graphql");
+    expect(calls[0]?.headers.authorization).toBe("Bearer token-gates");
+    expect(calls[0]?.body).toMatchObject({ variables: { owner: "example-org", name: "backend", number: 12 } });
+    expect(String((calls[0]?.body as { query?: unknown }).query)).toContain("... on CheckRun { databaseId name status conclusion");
+  });
+
+  it("keep every part GitHub gave when it refuses one, and tell the review decision it refused from none needed", async () => {
+    const data = answered();
+    (data.repository as Record<string, unknown>).decision = { reviewDecision: null };
+    (data.repository as Record<string, unknown>).checks = null;
+    const { fetchImpl } = fakeFetch(() => ({
+      body: {
+        data,
+        errors: [
+          { type: "FORBIDDEN", path: ["repository", "decision", "reviewDecision"], message: "Resource not accessible by integration" },
+          { type: "FORBIDDEN", path: ["repository", "checks"], message: "Resource not accessible by integration" },
+        ],
+      },
+    }));
+    const gates = (await reader(fetchImpl).gates(12))!;
+    expect(gates.reviewDecision).toBeUndefined();
+    expect("reviewDecision" in gates).toBe(false);
+    expect(gates.checks).toBeNull();
+    expect(gates.mergeState).toBe("blocked");
+    expect(gates.reviews).toHaveLength(2);
+    expect(gates.refused).toEqual(["decision: Resource not accessible by integration", "checks: Resource not accessible by integration"]);
+    // Answered null with no error: GitHub says no review is needed.
+    const none = answered();
+    (none.repository as Record<string, unknown>).decision = { reviewDecision: null };
+    expect((await reader(fakeFetch(() => ({ body: { data: none } })).fetchImpl).gates(12))!.reviewDecision).toBeNull();
+  });
+
+  it("take a check whose requirement GitHub would not say as not known", async () => {
+    const data = answered();
+    const contexts = (data.repository.checks.commits.nodes[0]!.commit.statusCheckRollup.contexts.nodes as unknown[]);
+    contexts[0] = null;
+    const { fetchImpl } = fakeFetch(() => ({
+      body: { data, errors: [{ type: "FORBIDDEN", path: ["repository", "checks", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0, "isRequired"], message: "No" }] },
+    }));
+    expect((await reader(fetchImpl).gates(12))!.checks).toBeNull();
+  });
+
+  it("is null for a pull request GitHub does not have, and fails when the question fails", async () => {
+    const missing = Object.fromEntries(["head", "verdict", "decision", "queue", "reviews", "asked", "threads", "checks"].map((part) => [part, null]));
+    const { fetchImpl } = fakeFetch(() => ({
+      body: {
+        data: { settings: answered().settings, repository: missing },
+        errors: ["head", "verdict"].map((part) => ({ type: "NOT_FOUND", path: ["repository", part], message: "Could not resolve to a PullRequest" })),
+      },
+    }));
+    expect(await reader(fetchImpl).gates(99)).toBeNull();
+    await expect(reader(fakeFetch(() => ({ status: 502, body: { message: "Bad gateway" } })).fetchImpl).gates(12)).rejects.toThrow();
+    await expect(reader(fakeFetch(() => ({ body: { errors: [{ message: "Something went wrong" }] } })).fetchImpl).gates(12)).rejects.toThrow();
+  });
+});
+
+describe("the rules of a branch", () => {
+  it("are GitHub's active rules for it, with a token the App always has", async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      body: [
+        { type: "deletion", ruleset_source_type: "Repository", ruleset_source: "example-org/backend", ruleset_id: 1 },
+        {
+          type: "pull_request",
+          ruleset_id: 1,
+          parameters: {
+            required_approving_review_count: 1,
+            dismiss_stale_reviews_on_push: true,
+            require_code_owner_review: false,
+            require_last_push_approval: false,
+            required_review_thread_resolution: true,
+          },
+        },
+        { type: "merge_queue", ruleset_id: 2, parameters: { merge_method: "SQUASH" } },
+      ],
+    }));
+    expect(await reader(fetchImpl).rules("release/v2")).toEqual({
+      pull: { approvals: 1, staleDismissed: true, codeOwners: false, lastPush: false, threadsResolved: true, methods: null },
+      checks: null,
+      linear: false,
+      queue: true,
+      other: [],
+    });
+    expect(calls[0]?.url).toBe("https://api.github.com/repos/example-org/backend/rules/branches/release/v2?per_page=100");
+    expect(calls[0]?.headers.authorization).toBe("Bearer token-gates");
+  });
+
+  it("are none where GitHub says the plan cannot have them, and fail on any other refusal", async () => {
+    const plan = fakeFetch(() => ({ status: 403, body: { message: "Upgrade to GitHub Pro or make this repository public to enable this feature." } }));
+    expect(await reader(plan.fetchImpl).rules("main")).toBeNull();
+    const refused = fakeFetch(() => ({ status: 403, body: { message: "Resource not accessible by integration" } }));
+    await expect(reader(refused.fetchImpl).rules("main")).rejects.toThrow();
+  });
+});
+
+describe("a merge where the repository allows no merge commits", () => {
+  it("names the way GitHub allows", async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({ body: { merged: true, sha: "c".repeat(40) } }));
+    await new GitHubMerge("merge-token", "example-org", "backend", fetchImpl).merge(12, SHA, "squash");
+    expect(calls[0]?.body).toEqual({ sha: SHA, merge_method: "squash" });
+  });
+});
+
+describe("the token for GitHub's merge rules", () => {
+  it("reads pull requests, check runs and commit statuses, and nothing else", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pem = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+    const { fetchImpl, calls } = fakeFetch(() => ({ status: 201, body: { token: "ghs_gates", expires_at: "2027-01-15T09:00:00Z" } }));
+    const app = new GitHubApp("123456", pem, fetchImpl, () => 1_800_000_000_000);
+    expect((await app.createRepoToken(9001, "site", "gates")).token).toBe("ghs_gates");
+    expect(calls[0]?.body).toEqual({ repositories: ["site"], permissions: { pull_requests: "read", checks: "read", statuses: "read" } });
+  });
+});
+
+describe("who reviews a pull request", () => {
+  it("are the people and teams asked, and each review with its commit, as GitHub lists them", async () => {
+    const asked = {
+      reviewRequests: {
+        totalCount: 3,
+        nodes: [
+          { requestedReviewer: { __typename: "User", login: "qa-tester" } },
+          { requestedReviewer: { __typename: "Team", slug: "web", name: "Web" } },
+          // A reviewer the App may not read, such as a bot or a mannequin: left out.
+          { requestedReviewer: null },
+        ],
+      },
+      latestReviews: {
+        nodes: [{ state: "APPROVED", submittedAt: "2027-01-15T09:30:00Z", author: { __typename: "User", login: "sample-approver" }, commit: { oid: SHA } }],
+      },
+      reviews: {
+        nodes: [
+          { state: "COMMENTED", body: "Looks close.", submittedAt: "2027-01-15T09:20:00Z", url: "https://github.com/example-org/backend/pull/12#pullrequestreview-1", author: { __typename: "User", login: "sample-lead" }, commit: { oid: "b".repeat(40) } },
+          { state: "APPROVED", body: "", submittedAt: "2027-01-15T09:30:00Z", url: "https://github.com/example-org/backend/pull/12#pullrequestreview-2", author: { __typename: "User", login: "sample-approver" }, commit: { oid: SHA } },
+          { state: "PENDING", body: "draft", submittedAt: null, url: "javascript:x", author: { __typename: "User", login: "someone" }, commit: null },
+        ],
+      },
+    };
+    const { fetchImpl, calls } = fakeFetch(() => ({ body: { data: { repository: { pullRequest: rawPull({ state: "OPEN", ...asked }) } } } }));
+    const pull = await reader(fetchImpl).pull(12);
+    expect((calls[0]?.body as { query: string }).query).toContain("requestedReviewer");
+    expect(pull?.asked).toEqual([
+      { kind: "person", login: "qa-tester", name: "qa-tester" },
+      { kind: "team", login: "web", name: "Web" },
+    ]);
+    expect(pull?.reviews).toEqual([{ author: { login: "sample-approver", bot: false }, state: "approved", sha: SHA, at: "2027-01-15T09:30:00Z" }]);
+    expect(pull?.history?.map((one) => [one.author?.login, one.state, one.sha, one.body])).toEqual([
+      ["sample-lead", "commented", "b".repeat(40), "Looks close."],
+      ["sample-approver", "approved", SHA, ""],
+    ]);
+  });
+
+  it("say whether every review was read: GitHub's count of them, against how many it gave", async () => {
+    const approval = { state: "APPROVED", submittedAt: "2027-01-15T09:30:00Z", url: "https://github.com/example-org/backend/pull/12#pullrequestreview-2", author: { __typename: "User", login: "sample-approver" }, commit: { oid: SHA } };
+    const read = async (latestReviews: unknown, reviews: unknown) => {
+      const { fetchImpl, calls } = fakeFetch(() => ({ body: { data: { repository: { pullRequest: rawPull({ state: "OPEN", latestReviews, reviews }) } } } }));
+      const pull = await reader(fetchImpl).pull(12);
+      const query = (calls[0]?.body as { query: string }).query;
+      expect(query).toMatch(/latestReviews\(first: 20\) \{\s*totalCount/);
+      expect(query).toMatch(/reviews\(last: 30\) \{\s*totalCount/);
+      return [pull?.reviewsWhole, pull?.historyWhole];
+    };
+    expect(await read({ totalCount: 1, nodes: [approval] }, { totalCount: 1, nodes: [approval] })).toEqual([true, true]);
+    // More than were read: a person's later "changes requested" may be among those left out.
+    expect(await read({ totalCount: 21, nodes: [approval] }, { totalCount: 31, nodes: [approval] })).toEqual([false, false]);
+    // No count given: not known to be all.
+    expect(await read({ nodes: [approval] }, { nodes: [approval] })).toEqual([false, false]);
+  });
+
+  it("are read still when GitHub will not say who one asked reviewer is", async () => {
+    const { fetchImpl } = fakeFetch(() => ({
+      body: {
+        data: { repository: { pullRequest: rawPull({ state: "OPEN", reviewRequests: { totalCount: 1, nodes: [{ requestedReviewer: null }] } }) } },
+        errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration", path: ["repository", "pullRequest", "reviewRequests", "nodes", 0, "requestedReviewer"] }],
+      },
+    }));
+    const pull = await reader(fetchImpl).pull(12);
+    expect(pull?.asked).toEqual([]);
+  });
+});
+
+describe("a team's members", () => {
+  it("are read with a token for members alone, and are null for a team GitHub does not have", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pem = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+    const { fetchImpl, calls } = fakeFetch((call) => {
+      if (call.url.endsWith("/access_tokens")) return { status: 201, body: { token: "ghs_members", expires_at: "2027-01-15T09:00:00Z" } };
+      if (call.url.includes("/teams/web/")) return { body: [{ login: "web-dev" }, { login: "sample-dev" }, { nope: 1 }] };
+      return { status: 404, body: { message: "Not Found" } };
+    });
+    const app = new GitHubApp("123456", pem, fetchImpl, () => 1_800_000_000_000);
+    expect(await app.teamMembers(9001, "example-org", "web")).toEqual(["web-dev", "sample-dev"]);
+    expect(calls[0]?.body).toEqual({ permissions: { members: "read" } });
+    expect(calls[1]?.headers.authorization).toBe("Bearer ghs_members");
+    expect(await app.teamMembers(9001, "example-org", "gone")).toBeNull();
   });
 });

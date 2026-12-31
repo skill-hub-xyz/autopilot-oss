@@ -771,7 +771,8 @@ describe("the session's own server at the gate", () => {
     expect(typeof odd.result.protocolVersion).toBe("string");
     expect(odd.result.protocolVersion).not.toBe("1999-01-01");
     const listed = messageIn((await post(address, rpc(3, "tools/list"))).text);
-    expect(listed.result.tools.map((tool: { name: string }) => tool.name)).toEqual(["ask", "plan"]);
+    expect(listed.result.tools.map((tool: { name: string }) => tool.name)).toEqual(["ask", "plan", "ticket", "repository"]);
+    expect(hello.result.instructions).toContain("Look up and read before you ask.");
     expect(listed.result.tools[0].inputSchema.required).toEqual(["questions"]);
     expect(messageIn((await post(address, rpc(4, "ping"))).text).result).toEqual({});
     expect(messageIn((await post(address, rpc(5, "resources/list"))).text).error.code).toBe(-32601);
@@ -821,6 +822,12 @@ describe("the session's own server at the gate", () => {
     const other = messageIn((await post(gate.address("autopilot"), rpc(9, "tools/call", { name: "delete", arguments: {} }))).text);
     expect(other.error.code).toBe(-32602);
     expect(held.calls).toHaveLength(1);
+    // The lookup and the read are passed on as the session's own.
+    const looking = post(gate.address("autopilot"), rpc(11, "tools/call", { name: "ticket", arguments: { key: "ENG-12" } }), { accept: "application/json" });
+    await new Promise((done) => setTimeout(done, 30));
+    held.release("ENG-12: Roster endpoint");
+    expect(JSON.parse((await looking).text).result.content[0].text).toBe("ENG-12: Roster endpoint");
+    expect(held.calls[1]).toMatchObject({ name: "ticket", args: { key: "ENG-12" } });
   });
 
   it("tells the session when Claude Code's call ends before the answer", async () => {

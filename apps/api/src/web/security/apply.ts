@@ -12,6 +12,7 @@ import {
   type FindingsDoc,
   type KeptFinding,
   type RepoSummary,
+  type SummaryDoc,
 } from "@autopilot/core/security";
 import { fitFindings, mergeFindings, type MergePass, type MergeResult } from "@autopilot/core/security/node";
 import { safeReason } from "../../errors";
@@ -207,13 +208,14 @@ export async function recount(deps: Deps, repoId: number): Promise<void> {
  * Changes what the summary says of one repository's scans. `change` gives the entry as it
  * should be, or a sentence for why not, which is then the answer and nothing is written: a scan
  * is started by setting `going` here, on the condition that none is going (isGoing), so two
- * clicks start one scan. It may be called more than once.
+ * clicks start one scan. It may be called more than once, each time with the summary as just
+ * read (`summary`, to be read only: what holds every scan back is there, SummaryDoc.lostTasks).
  */
 export async function changeRepoSummary(
   deps: Deps,
   repoId: number,
   repo: string,
-  change: (entry: RepoSummary, now: number) => RepoSummary | string,
+  change: (entry: RepoSummary, now: number, summary: Readonly<SummaryDoc>) => RepoSummary | string,
 ): Promise<RepoSummary | string> {
   const now = deps.now();
   let outcome: RepoSummary | string = emptyRepoSummary(repo);
@@ -222,7 +224,7 @@ export async function changeRepoSummary(
     SECURITY_KEYS.summary,
     readSummaryDoc,
     (summary) => {
-      outcome = change({ ...(summary.repositories[String(repoId)] ?? emptyRepoSummary(repo)), repo }, now);
+      outcome = change({ ...(summary.repositories[String(repoId)] ?? emptyRepoSummary(repo)), repo }, now, summary);
       if (typeof outcome === "string") return null;
       return { ...summary, at: new Date(now).toISOString(), repositories: { ...summary.repositories, [String(repoId)]: outcome } };
     },

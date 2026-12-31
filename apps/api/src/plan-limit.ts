@@ -26,8 +26,10 @@ import {
   type NoRead,
   type ReadPlanAnswer,
   type PlanId,
+  type PlanLimitDoc,
   type SignInKind,
   planLimitKey,
+  planLimitUnreadableKey,
 } from "@autopilot/core";
 import { safeReason } from "./errors";
 import { randomBytes } from "node:crypto";
@@ -40,6 +42,7 @@ import { AGAIN, untilWritten } from "./web/tickets/record";
 import { changeStatus, claudeKindNow, readStatus, usageSignIns } from "./usage-status";
 import { chargedView } from "./openai-billing";
 import { tokenEnvironment } from "./web/team/claude-token";
+import type { ConditionalObjects } from "./web/settings/lease";
 
 /**
  * The Claude plan's limit as runs read it (core's plan-limit.ts).
@@ -64,6 +67,27 @@ const WHERE = "plan limit";
 export const readingsOf = (sessions: readonly SessionUsage[]): LimitReading[] =>
   sessions.flatMap((one) => one.limits ?? []).sort((a, b) => a.at - b.at);
 
+/** A plan's kept readings that are there and do not read: never taken for none yet. */
+class LimitUnreadable extends Error {
+  constructor(key: string) {
+    super(`${key} is there and does not read`);
+    this.name = "LimitUnreadable";
+  }
+}
+
+/**
+ * A plan's kept readings. Null when there are none yet. Throws when the bucket cannot be read,
+ * and LimitUnreadable when they are there and do not read: every reader says "could not be read".
+ */
+export async function readKeptLimit(objects: Pick<ConditionalObjects, "getJsonTagged">, plan: PlanId): Promise<PlanLimitDoc | null> {
+  const key = planLimitKey(plan);
+  const there = await objects.getJsonTagged(key);
+  if (there === null) return null;
+  const doc = readPlanLimitDoc(there.value);
+  if (doc === null) throw new LimitUnreadable(key);
+  return doc;
+}
+
 /** Adds readings to the plan's kept ones, as `how` says. True when the document changed. Throws when it could not be written. */
 async function addKept(deps: Deps, runId: string, readings: readonly LimitReading[], how: ReadingsAdded, plan: PlanId = "shared"): Promise<boolean> {
   const objects = deps.ui.development.writes;
@@ -71,8 +95,19 @@ async function addKept(deps: Deps, runId: string, readings: readonly LimitReadin
   const key = planLimitKey(plan);
   const changed = await triedAgain(deps, () => untilWritten(deps, async () => {
     const there = await objects.getJsonTagged(key);
-    // A document that cannot be read is started again: the next run reads the plan afresh.
     const doc = there === null ? null : readPlanLimitDoc(there.value);
+    // A document that is there and does not read is copied beside it before it is started again;
+    // when that copy cannot be written, nothing is written.
+    if (there !== null && doc === null) {
+      const copy = planLimitUnreadableKey(plan, deps.now());
+      try {
+        if ((await objects.putJsonIf(copy, there.value, { ifNoneMatch: "*" })) === null) throw new Error(`${copy} is there already`);
+        deps.recent.note(WHERE, `the plan's kept readings could not be read: kept as ${copy}, and started again`);
+      } catch (error) {
+        deps.recent.note(WHERE, `the plan's kept readings could not be read, nor kept aside, so they were left as they are: ${safeReason(error)}`);
+        return false;
+      }
+    }
     const next = addReadings(doc, runId, readings, how);
     if (next === null) return false;
     const condition = there === null ? ({ ifNoneMatch: "*" } as const) : { ifMatch: there.etag };
@@ -140,9 +175,7 @@ export async function limitOfPlan(deps: Deps, plan: PlanId, kind: SignInKind | n
   const none = { from: null, fresh: { ...NO_FRESH_READ } };
   if (billing !== "subscription" || !objects) return { billing, reading: null, ...none, read: objects !== undefined && objects !== null };
   try {
-    const there = await objects.getJsonTagged(planLimitKey(plan));
-    const doc = there === null ? null : readPlanLimitDoc(there.value);
-    const latest = doc?.latest ?? null;
+    const latest = (await readKeptLimit(objects, plan))?.latest ?? null;
     const kept = status === undefined ? await readStatus(deps, plan).catch(() => null) : status;
     const fresh = freshReadOf(kept, latest?.at ?? null, deps.now());
     if (latest === null) return { billing, reading: null, from: null, fresh, read: true };
@@ -159,7 +192,10 @@ export async function readUsagePageOf(deps: Deps, days: UsagePeriod, reading: Li
   if (!objects) return null;
   try {
     const there = await objects.getJsonTagged(USAGE_ROLLUP_KEY);
-    return usagePage(there === null ? null : readUsageRollup(there.value), deps.now(), days, reading);
+    const doc = there === null ? null : readUsageRollup(there.value);
+    // Sums that are there and do not read are not none: the page says they could not be read.
+    if (there !== null && doc === null) throw new Error(`${USAGE_ROLLUP_KEY} is there and does not read`);
+    return usagePage(doc, deps.now(), days, reading);
   } catch (error) {
     deps.recent.note(WHERE, `the Usage page's sums could not be read: ${safeReason(error)}`);
     return null;
@@ -199,6 +235,8 @@ export async function askFreshRead(deps: Deps, baseUrl: string | null, target: R
   if (!objects || !baseUrl) return { started: false, why: "failed" };
   let latestAt: number | null = null;
   try {
+    // Kept readings that do not read give no reading to go by: the plan is read afresh, and its
+    // readings start them again once they are copied aside (addKept).
     const there = await objects.getJsonTagged(planLimitKey(plan));
     latestAt = (there === null ? null : readPlanLimitDoc(there.value))?.latest?.at ?? null;
   } catch (error) {

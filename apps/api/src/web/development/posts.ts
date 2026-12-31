@@ -63,32 +63,41 @@ function held(value: unknown, now: number): boolean {
 export const postLockKey = (ticketKey: string) => `config/posts/${ticketKey}.lock`;
 
 /**
- * The lease on a ticket's posts as it is now: its version, and whether a send holds it. A merge
- * reads it before the merge gate and again just before its merge call: a different version
- * means a post was sent meanwhile. Null when no post was ever sent to the ticket.
+ * The lease on a ticket's posts as it is now: its version, whether a send holds it, and whether
+ * what holds it is Autopilot's own merge of the ticket (auto-merge.ts). A merge reads it before the
+ * merge gate and again just before its merge call: a different version means a post was sent
+ * meanwhile. Null when no post was ever sent to the ticket.
  */
 export async function readPostLock(
   deps: Pick<Deps, "now">,
   writes: ConditionalObjects,
   ticketKey: string,
-): Promise<{ etag: string; held: boolean } | null> {
+): Promise<{ etag: string; held: boolean; merging: boolean } | null> {
   const found = await writes.getJsonTagged(postLockKey(ticketKey));
-  return found === null ? null : { etag: found.etag, held: held(found.value, deps.now()) };
+  if (found === null) return null;
+  const on = held(found.value, deps.now());
+  return { etag: found.etag, held: on, merging: on && isRecord(found.value) && found.value.for === "merge" };
 }
 
-/** Takes the lease on a ticket's posts, waiting while another send holds it. Null when it is still held. */
+/**
+ * Takes the lease on a ticket's posts, waiting while another send holds it. Null when it is still
+ * held. Autopilot's own merge of a ticket (auto-merge.ts) takes it too, once and without waiting,
+ * for longer than a post, marked as a merge: while it holds it no post goes to the ticket and no
+ * press of Merge goes through, and it holds no lease a press or a post holds.
+ */
 export async function takePostLease(
   deps: Pick<Deps, "now" | "sleep">,
   writes: ConditionalObjects,
   ticketKey: string,
+  how: { tries?: number; ms?: number; merge?: true } = {},
 ): Promise<PostLease | null> {
   const key = postLockKey(ticketKey);
   const owner = randomBytes(8).toString("hex");
-  for (let attempt = 0; attempt < TRIES; attempt++) {
+  for (let attempt = 0; attempt < (how.tries ?? TRIES); attempt++) {
     if (attempt > 0) await deps.sleep(WAIT_MS);
     const now = deps.now();
-    const until = now + POST_LEASE_MS;
-    const lock = { v: 1, owner, until: iso(until) };
+    const until = now + (how.ms ?? POST_LEASE_MS);
+    const lock = { v: 1, owner, until: iso(until), ...(how.merge ? { for: "merge" } : {}) };
     const current = await writes.getJsonTagged(key);
     if (current !== null && held(current.value, now)) continue;
     const etag = await writes.putJsonIf(key, lock, current === null ? { ifNoneMatch: "*" } : { ifMatch: current.etag });
@@ -142,6 +151,12 @@ export interface PostRecord {
   /** How many of `texts` are posted, in order. */
   posted?: number;
   /**
+   * How many ticked findings did not fit in `texts` and were not sent, kept with them: every
+   * answer to the press says so, a send again's too. Left out when all fit, and by a record
+   * written before it was kept.
+   */
+  left?: number;
+  /**
    * Once the label was off, before it went back on: when, and Autopilot's newest note on the
    * ticket then. Set only after the label came off, so with it, a label that is on was put back.
    */
@@ -168,6 +183,7 @@ function recordOf(value: unknown): PostRecord {
     record.texts = value.texts as string[];
   }
   if (typeof value.posted === "number" && Number.isInteger(value.posted) && value.posted >= 0) record.posted = value.posted;
+  if (record.texts && typeof value.left === "number" && Number.isInteger(value.left) && value.left > 0) record.left = value.left;
   const cycling = value.cycling;
   if (isRecord(cycling) && isIso(cycling.at) && (cycling.lastNote === null || typeof cycling.lastNote === "string")) {
     record.cycling = { at: cycling.at, lastNote: cycling.lastNote };
@@ -179,7 +195,7 @@ function recordOf(value: unknown): PostRecord {
 export async function readPostRecord(
   writes: ConditionalObjects,
   issueId: string,
-  kind: "answer" | "changes" | "retry",
+  kind: "answer" | "changes" | "retry" | "start_over",
   postKey: string,
 ): Promise<KeptPost> {
   const key = `config/posts/${issueId}/${kind}-${postKey}.json`;

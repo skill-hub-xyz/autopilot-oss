@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ASK_LIMITS,
   MAX_PLAN_PARTS,
   MAX_REPOSITORIES,
   PROTECTED_EVERYWHERE,
@@ -7,7 +8,11 @@ import {
   checkRepository,
   mapTitleToRepo,
   protectedPatternsFor,
+  readPendingAsk,
   readPlan,
+  repoAskOf,
+  repoChoiceOf,
+  repoLabel,
   repoByKey,
   repoOfKind,
   repoWord,
@@ -142,6 +147,52 @@ describe("every reader goes by the list in force", () => {
       "a part of the plan names a repository Autopilot does not work on",
     );
     expect(MAX_PLAN_PARTS).toBe(MAX_REPOSITORIES);
+  });
+
+  it("labels every repository of the check's question apart, however long their names, and reads each pick back to its one repository", () => {
+    const long = "a".repeat(85);
+    // Alike over the label's whole length, one long name under two owners, and one that differs only in case.
+    const many: RepoTarget[] = [
+      one({ owner: "acme", name: `${long}-one`, key: "one" }),
+      one({ owner: "acme", name: `${long}-two`, key: "two", prefix: null }),
+      one({ owner: "first-owner-with-a-long-name-for-it", name: "the-same-long-service-name-under-two-owners-of-it", key: "first", prefix: null }),
+      one({ owner: "second-owner-with-a-long-name-for-it", name: "the-same-long-service-name-under-two-owners-of-it", key: "second", prefix: null }),
+      one({ owner: "third-owner-with-a-long-name-for-it-x", name: "THE-SAME-LONG-SERVICE-NAME-UNDER-TWO-OWNERS-OF-IT", key: "third", prefix: null }),
+      one({ owner: "acme", name: "short", key: "short", prefix: null }),
+    ];
+    expect(checkRepositories(many).ok).toBe(true);
+    setRepositories(many);
+    const labels = many.map((target) => repoLabel(target));
+    expect(new Set(labels.map((label) => label.toLowerCase())).size).toBe(many.length);
+    for (const label of labels) expect(label.length).toBeLessThanOrEqual(ASK_LIMITS.label);
+    expect(labels[0]).toBe(`${"a".repeat(80 - " (one)".length)} (one)`);
+    expect(labels[2]).toBe("the-same-long-service-name-under-two-owners-of-it (first)");
+    // Alone in its label, a repository keeps the one it always had.
+    expect(labels[5]).toBe("acme/short");
+
+    const candidates = many.map((target) => ({ repo: target.key, why: "Maybe." }));
+    for (let i = 0; i + 1 < many.length; i += 2) {
+      const ask = repoAskOf({ runId: "0123456789ab", ticket: "ENG-42", candidates: candidates.slice(i, i + 4), nowMs: 0 })!;
+      // It reads as every page reads a question kept, so it is answered with a press.
+      expect(readPendingAsk(structuredClone(ask))).toEqual(ask);
+      const offered = ask.kind === "questions" ? ask.questions[0]!.options.map((option) => option.label) : [];
+      const record = { v: 1 as const, askId: ask.askId, answer: { kind: "questions" as const, answers: [{ picked: offered }] }, by: "octo-cat", at: "2026-12-16T10:05:00.000Z" };
+      expect(repoChoiceOf(ask, record)?.repos).toEqual(many.slice(i, i + 4).map((target) => target.key));
+    }
+
+    // A question kept before labels were told apart: while each label is one repository's, it is
+    // the label that repository always had, and the pick reads back to it.
+    const kept = [many[0]!, many[4]!, many[5]!];
+    setRepositories(kept);
+    const before = repoAskOf({ runId: "0123456789ab", ticket: "ENG-42", candidates: kept.map((target) => ({ repo: target.key, why: "Maybe." })), nowMs: 0 })!;
+    const old = [long.slice(0, 80), "THE-SAME-LONG-SERVICE-NAME-UNDER-TWO-OWNERS-OF-IT", "acme/short"];
+    expect(before.kind === "questions" && before.questions[0]!.options.map((option) => option.label)).toEqual(old);
+    const all = { v: 1 as const, askId: before.askId, answer: { kind: "questions" as const, answers: [{ picked: old }] }, by: "octo-cat", at: "2026-12-16T10:05:00.000Z" };
+    expect(repoChoiceOf(before, all)?.repos).toEqual(["one", "third", "short"]);
+    // Repositories added since with labels like theirs: an old label still one repository's, as
+    // written, reads back to it; one that two repositories have now names neither, rather than a guess.
+    setRepositories(many);
+    expect(repoChoiceOf(before, all)?.repos).toEqual(["third", "short"]);
   });
 
   it("is none on a new install, until an admin adds one", () => {

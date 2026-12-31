@@ -1,11 +1,14 @@
 import { safeReason } from "./errors";
 import { letGoHeld } from "./held";
+import { orderTick } from "./batches";
 import { loadHome, readBoard } from "./home";
 import { homeDayByTick } from "./insights-days";
 import { fillTick } from "./insights-fill";
+import { labelledTick, mendRowsTick } from "./insights-mend";
 import { usageFillTick } from "./usage-fill";
 import { billingTick } from "./openai-billing";
 import { relinkByTick } from "./web/team/link";
+import { tidyGrants } from "./web/team/github-token";
 import { refreshMembers } from "./web/team/members";
 import { NOTE_MARKER } from "./messages";
 import type { BoardIssue } from "@autopilot/connectors/linear";
@@ -15,8 +18,10 @@ import { openPromises } from "./restart";
 import { moveStamp } from "./stamp";
 import { settleStopped } from "./watch";
 import { retryAlerts, watchReady } from "./web/alerts/moments";
+import { watchReviews } from "./web/reviews/watch";
 import { fixWrites, settleFixes } from "./web/development/conflict-fixes";
 import { mergesAfterFixes } from "./web/development/conflicts";
+import { autoMerges } from "./web/development/auto-merge";
 import { runRecords } from "./web/runs/notes";
 import { startedFor } from "./web/runs/provide";
 import { securityTick } from "./web/security/hooks";
@@ -57,9 +62,18 @@ export interface TickOutcome {
  * And a fix asked for alone whose task stopped without a word is said to have failed, so its
  * ticket goes back to the person (settleFixes): one more read when no fix goes.
  *
+ * Then, with Settings, Runs' "Merge automatically" on and the team known, the tickets ready to
+ * merge that the strict rule lets Autopilot merge by itself are merged, in the name of the person
+ * each run is for (web/development/auto-merge.ts): at most two a minute, and none started with
+ * under 25 s of the function's time left. With it off, or Autopilot paused, that is read and
+ * nothing else.
+ *
  * Then, while any browser takes alerts and the team is known, the tickets that became ready to
  * merge are alerted (watchReady in web/alerts/moments.ts): Home, as the tick last read it or
  * fresher, and a waiting ticket's page now and then.
+ *
+ * And the reviews asked and given on the tickets' pull requests, on GitHub or in Autopilot (watchReviews
+ * in web/reviews/watch.ts): the person asked, or the ticket's person, is alerted once.
  *
  * Then the alerts no push service took are tried again (retryAlerts), for ten minutes.
  *
@@ -80,12 +94,19 @@ export interface TickOutcome {
  *
  * And, at most once a minute while the web app is on, who is in the GitHub organization and who
  * owns it (web/team/members.ts): who may sign in, and as what. It never fails, and moves the
- * change stamp only when someone joined, left or changed role.
+ * change stamp only when someone joined, left or changed role. And, at most every ten minutes,
+ * the GitHub permission of anyone not signed in for 30 days, or no longer in the organization, is
+ * dropped (web/team/github-token.ts): one read of the people.
+ *
+ * After Insights' fill, at most once in 15 minutes, the ticket rows are mended from the runs'
+ * records where a row missed a record's last write; and at most once an hour, every labelled
+ * ticket is read lightly, so that a row whose ticket lost the label in Linear is dropped however
+ * many tickets are newer (insights-mend.ts). Neither ever fails the tick.
  *
  * Last, late in a UTC day (from 20:00) when no Home build has kept Insights' line of Home's four
- * numbers for it, Home is built once, which keeps it (insights-days.ts): at most one try a day
- * by each copy, inside 15 s of the minute, never failing the tick, and not while the team is not
- * known.
+ * numbers for it, Home is built, which keeps it (insights-days.ts): inside 15 s of the minute,
+ * never failing the tick, and not while the team is not known. A try that kept no whole line is
+ * made again by the same copy no sooner than 30 minutes on, and never over a build still going.
  */
 export async function tick(deps: Deps, options: { teamKnown?: boolean; timeLeft?: () => number } = {}): Promise<TickOutcome> {
   // Settling runs reads the team's tickets: a copy that has not read the team set in Settings
@@ -94,16 +115,26 @@ export async function tick(deps: Deps, options: { teamKnown?: boolean; timeLeft?
   const before = fixWrites(deps);
   // Held tickets whose blockers merged start by themselves (held.ts): one read of the bucket when none
   // is held. They are the team's tickets, so not before the team is read.
+  // Tickets sent with "Let Autopilot decide" (batches.ts): a page closed half way, a check waiting
+  // for a slot, or one that stopped without a word. Before the holds, so an order found lets go now.
+  const ordered = options.teamKnown === false ? "" : await orderTick(deps);
   const held = options.teamKnown === false ? "" : await letGoHeld(deps);
   // Without a Linear webhook, the labelled tickets are looked at instead (linear-poll.ts). The team's: not on a guess.
   const polled = options.teamKnown === false ? "" : await pollLinear(deps);
-  const merges = [await mergesAfterFixes(deps), await settleFixes(deps), held].filter((said) => said !== "").join("; ");
+  // Notes Autopilot kept that Linear did not take when they were written, posted now, in order (own-notes.ts).
+  const posted = deps.ownNotes ? await deps.ownNotes.mirror() : "";
+  // Merges Autopilot makes by itself, by Settings, Runs' switch (auto-merge.ts), none started late in the function's time. The team's tickets: not on a guess.
+  const auto = options.teamKnown === false ? "" : await autoMerges(deps, undefined, options.timeLeft);
+  const merges = [await mergesAfterFixes(deps), auto, await settleFixes(deps), ordered, held].filter((said) => said !== "").join("; ");
   // A merge after a fix, or why there was none, or a fix or its note set right: the screens that
   // show the ticket read again, Home among them.
   if (merges !== "" || fixWrites(deps) !== before) await moveStamp(deps);
   // A ticket whose checks ended on GitHub may be ready to merge now: the person is alerted, once.
   // Home reads the team's tickets: not on a guess either.
   const ready = options.teamKnown === false ? "" : await watchReady(deps);
+  // Reviews asked and given, on GitHub or in Autopilot: the reviewer, or the ticket's person, is
+  // alerted, once (web/reviews/watch.ts). Whose a ticket is is the team's: not on a guess.
+  const reviews = options.teamKnown === false ? "" : await watchReviews(deps);
   // An alert no push service took is tried again, for ten minutes (moments.ts).
   const retried = await retryAlerts(deps);
   const securityBefore = securityWrites(deps);
@@ -119,6 +150,10 @@ export async function tick(deps: Deps, options: { teamKnown?: boolean; timeLeft?
   const homeDay = await homeDayByTick(deps, () => loadHome(deps), options);
   // Insights' fill of the past, a small slice a tick, then merges made on GitHub (insights-fill.ts).
   const fill = await fillTick(deps, options);
+  // Insights' rows mended from the runs' records, where a row missed a record's last write (insights-mend.ts).
+  const mend = await mendRowsTick(deps, options);
+  // Insights' rows judged by every labelled ticket, read lightly once an hour: one taken off Autopilot in Linear is dropped (insights-mend.ts).
+  const labelled = await labelledTick(deps, options);
   // The Usage page's fill of the past from the runs' streams, the newest first (usage-fill.ts).
   const usageFill = await usageFillTick(deps, options);
   // What OpenAI charged Autopilot's Codex key, from its billing, every half hour at most (openai-billing.ts).
@@ -127,7 +162,9 @@ export async function tick(deps: Deps, options: { teamKnown?: boolean; timeLeft?
   const team = await refreshMembers(deps);
   // Each person's Linear account, matched again from what GitHub and Linear say (web/team/link.ts).
   const links = await relinkByTick(deps);
-  const more = [polled, merges, ready, retried, security, skills, homeDay, fill, usageFill, billing, team, links].filter((said) => said !== "").join("; ");
+  // The people's GitHub permissions: idle 30 days, or out of the organization (web/team/github-token.ts).
+  const grants = await tidyGrants(deps);
+  const more = [polled, posted, merges, ready, reviews, retried, security, skills, homeDay, fill, mend, labelled, usageFill, billing, team, links, grants].filter((said) => said !== "").join("; ");
   if (more === "") return runs;
   return { outcome: runs.outcome === "tick" ? `tick: ${more}` : `${runs.outcome}; ${more}` };
 }

@@ -200,7 +200,16 @@ export async function billingTick(deps: Deps, options: { timeLeft?: () => number
     if (admin === null) return "";
     // One copy reads: the claim is written over the version read.
     const condition = etag === null ? ({ ifNoneMatch: "*" } as const) : { ifMatch: etag };
-    if ((await objects.putJsonIf(OPENAI_BILLING_KEY, withBillingTried(doc, now, randomBytes(8).toString("hex")), condition)) === null) return "";
+    const claim = randomBytes(8).toString("hex");
+    if ((await objects.putJsonIf(OPENAI_BILLING_KEY, withBillingTried(doc, now, claim), condition)) === null) return "";
+    // The read's ending, good or failed, changes the document only while it still carries this
+    // claim: a key saved meanwhile makes the next read due at once, and that read's claim, and
+    // what it keeps, are newer than this one's.
+    let ours = true;
+    const ifOurs = (next: (kept: OpenAIBillingDoc | null) => OpenAIBillingDoc) => (kept: OpenAIBillingDoc | null) => {
+      ours = kept?.claim === claim;
+      return ours ? next(kept) : null;
+    };
 
     let keyDoc = (await readTagged(objects, OPENAI_KEY_KEY, readOpenAIKeyDoc)).doc;
     if (matchStale(keyDoc, await saveStamps(deps).catch(() => ({ admin: OUTSIDE, codex: OUTSIDE })))) keyDoc = await matchOpenAIKey(deps, { admin, due: false });
@@ -214,14 +223,22 @@ export async function billingTick(deps: Deps, options: { timeLeft?: () => number
     try {
       const [costs, usage] = await Promise.all([reader.costs(startSeconds), reader.completions(startSeconds, [keyId])]);
       const days = billingDays(costs, usage, keyId, start);
-      await change(objects, OPENAI_BILLING_KEY, readOpenAIBilling, (kept) => withBillingRead(kept, { keyId, start, days, at: deps.now() }));
+      await change(objects, OPENAI_BILLING_KEY, readOpenAIBilling, ifOurs((kept) => withBillingRead(kept, { keyId, start, days, at: deps.now() })));
+      if (!ours) {
+        deps.recent.note(WHERE, "a newer read took its place: what this one read is not kept");
+        return "OpenAI billing: read, but a newer read took its place";
+      }
       await moveStamp(deps).catch(() => undefined);
       return `OpenAI billing: read ${full ? "30 days" : "the last 3 days"}`;
     } catch (error) {
       deps.recent.note(WHERE, `not read: ${reasonOf(error)}`);
       const line = failureLine(error, "billing");
       const before = doc?.failed?.line ?? null;
-      await change(objects, OPENAI_BILLING_KEY, readOpenAIBilling, (kept) => withBillingFailed(kept, deps.now(), line));
+      await change(objects, OPENAI_BILLING_KEY, readOpenAIBilling, ifOurs((kept) => withBillingFailed(kept, deps.now(), line)));
+      if (!ours) {
+        deps.recent.note(WHERE, "a newer read took its place: its failure is not kept");
+        return "OpenAI billing: not read";
+      }
       // The page says it once: the stamp moves when the line is new.
       if (before !== line) await moveStamp(deps).catch(() => undefined);
       return "OpenAI billing: not read";

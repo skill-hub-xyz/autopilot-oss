@@ -240,6 +240,48 @@ export function SearchIcon() {
   );
 }
 
+/** More: the actions of one thing, in a menu. */
+export function MoreIcon() {
+  return (
+    <Icon>
+      <circle cx="12" cy="12" r="1" />
+      <circle cx="19" cy="12" r="1" />
+      <circle cx="5" cy="12" r="1" />
+    </Icon>
+  );
+}
+
+/** Up one place in an order. */
+export function ArrowUpIcon() {
+  return (
+    <Icon>
+      <path d="m5 12 7-7 7 7" />
+      <path d="M12 19V5" />
+    </Icon>
+  );
+}
+
+/** Down one place in an order. */
+export function ArrowDownIcon() {
+  return (
+    <Icon>
+      <path d="M12 5v14" />
+      <path d="m19 12-7 7-7-7" />
+    </Icon>
+  );
+}
+
+/** The Queue: tickets, and a line from one to the next. */
+export function QueueIcon() {
+  return (
+    <Icon>
+      <rect width="8" height="8" x="3" y="3" rx="2" />
+      <path d="M7 11v4a2 2 0 0 0 2 2h4" />
+      <rect width="8" height="8" x="13" y="13" rx="2" />
+    </Icon>
+  );
+}
+
 /** A step that is done. */
 export function CheckIcon() {
   return (

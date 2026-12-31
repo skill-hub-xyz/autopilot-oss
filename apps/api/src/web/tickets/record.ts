@@ -76,8 +76,13 @@ export interface DraftRecord {
   v: 1;
   id: string;
   state: "drafting" | "ready" | "failed";
-  /** Who asked for it. */
+  /** Who asked for it, by login. */
   by: string;
+  /**
+   * The id of their GitHub account, matched before the login (team/run-door.ts). Drafts asked
+   * for before it was kept have none, and match by login.
+   */
+  byId?: number;
   /**
    * A random value, picked by this server when the draft is asked for. With the draft's id it
    * fixes the ids of the tickets saving makes, so that an id a browser picks again, after the

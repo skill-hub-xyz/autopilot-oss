@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { LaunchConflict, type TaskState, type TaskSummary } from "@autopilot/connectors/aws";
 import type { GitHubPerson, MergedPull, PullState } from "@autopilot/connectors/github";
 import { HttpError } from "@autopilot/connectors/http";
 import type { BlockingIssue, BoardIssue, BoardNote, LinearIssue, OpenIssue } from "@autopilot/connectors/linear";
 import type { WebSetting } from "../src/config";
 import { handle } from "../src/handler";
+import { IMPORT_MS, SINCE_KEY, keepingNotes, ownNotes, ownNotesKey, readCopy, type CopyObjects, type OwnNote, type OwnNotesCopy } from "../src/own-notes";
+import type { LinearPort } from "../src/ports";
 import type { HttpResponse } from "../src/http";
 import {
   emptyWebMemory,
@@ -80,6 +83,14 @@ export interface World {
   /** What Linear answers when Home asks for the labelled tickets. */
   board: BoardIssue[];
   boardError?: Error;
+  /**
+   * The same tickets as `board`, listed lightly a page at a time (labelledTickets): every one, or
+   * these when set. `labelledPage`: how many a page gives, at most what is asked. `labelledError`:
+   * the page, counted from 0, that Linear refuses, and with what.
+   */
+  labelled?: BoardIssue[];
+  labelledPage?: number;
+  labelledError?: { page: number; error: Error };
   /** Every note of a ticket, by the ticket's id, for a ticket that has more than the board brings. */
   allNotes: Record<string, BoardNote[]>;
   /**
@@ -94,6 +105,8 @@ export interface World {
   /** What each pull request changes, by number. One that is not here has no diff to give. */
   diffs: Record<number, string>;
   diffError?: Error;
+  /** What each commit, by its id, changes against its base, as a diff (RepoPort.commitDiff). */
+  commitDiffs?: Record<string, string>;
   /** Repositories the GitHub App is not installed on, by name. */
   notInstalledOn: string[];
   /** Branches that exist already, as "<repository name>:<branch>". */
@@ -127,6 +140,8 @@ export interface World {
   ecsError?: Error;
   /** The tickets Linear has as blocking each ticket, by the blocked ticket's id. */
   blockedBy: Record<string, BlockingIssue[]>;
+  /** Linear takes no note: what it answers. */
+  postError?: Error;
   /** Linear refuses to say what blocks a ticket. */
   blockedByError?: Error;
   /** How many times a held ticket was looked at in Linear (ticketBlocks). */
@@ -135,6 +150,28 @@ export interface World {
   others: Record<string, LinearIssue>;
   /** The key's own comments on tickets besides `issue`, by id. What is posted on one is added here. */
   notesOf: Record<string, string[]>;
+  /**
+   * Comments the key's own account has on a ticket that Autopilot here did not write: another
+   * install's, with the same key. Linear gives them as the key's own; Autopilot's record of its
+   * notes never takes them in.
+   */
+  foreign?: Record<string, BoardNote[]>;
+  /**
+   * Off: Autopilot's record of its notes is only what it wrote and made from Linear, as in
+   * production. On (the default): every note a test puts on the fake Linear as the key's own is
+   * Autopilot's, kept in its record too, as if Autopilot had written it then (own-notes.ts).
+   */
+  linked?: boolean;
+  /** When Autopilot's record of its notes began (config/notes/since.json). Left out: NOTES_SINCE. */
+  notesSince?: string;
+  /** Autopilot's storage fails to read or write its record of its notes. */
+  copyError?: Error;
+  /** How long a page of many tickets spends making their records (own-notes.ts IMPORT_MS). */
+  importMs?: number;
+  /** How long the fake Linear takes to read a ticket's own comments, in milliseconds. */
+  ownCommentsMs?: number;
+  /** GitHub refuses to open a pull request with the App's token: its status. */
+  openPullStatus?: number;
 }
 
 /**
@@ -250,6 +287,83 @@ function opsWithWrites(writes: TaggedObjects): OpsPort {
   return new Proxy(rest, { get: (target, name) => (name === "writes" ? writes : Reflect.get(target, name)) });
 }
 
+/**
+ * When the world's record of notes began: far after the tests' now, so every note a test seeds on
+ * the fake Linear is from before the cut-over, and makes the record. A test of another install's
+ * notes sets `notesSince` before them.
+ */
+export const NOTES_SINCE = new Date(NOW + 10 * 365 * 24 * 3_600_000).toISOString();
+
+/**
+ * The bucket's record of notes, in memory. Linked (the world's default), every note a test puts
+ * on the fake Linear as the key's own counts as Autopilot's: a read of a ticket's record finds
+ * it there, in Linear's order, with what Autopilot wrote and Linear does not have after it. The
+ * coordinator's rule for tests that seed a note after a ticket's first read, in one place. Not
+ * linked, the record is only what Autopilot wrote and made from Linear, as in production.
+ */
+function linkedCopies(
+  memory: ReturnType<typeof taggedObjects>,
+  world: Pick<World, "linked" | "copyError" | "notesSince">,
+  seeds: (issueId: string) => BoardNote[],
+  written: ReadonlySet<string>,
+): CopyObjects & { saved: Map<string, unknown> } {
+  memory.saved.set(SINCE_KEY, { v: 1, at: world.notesSince ?? NOTES_SINCE });
+  const tagOf = (value: unknown) => JSON.stringify(value);
+  return {
+    saved: memory.saved,
+    getJsonTagged: async (key, options) => {
+      if (world.copyError) throw world.copyError;
+      const read = await memory.getJsonTagged(key, options);
+      const issueId = /^config\/notes\/tickets\/(.+)\.json$/.exec(key)?.[1];
+      if (read === null || issueId === undefined || world.linked === false) return read;
+      const copy = readCopy(read.value);
+      if (!copy?.imported) return read;
+      const synced = linked(copy, seeds(issueId), written);
+      if (tagOf(synced) === read.etag) return read;
+      memory.saved.set(key, synced);
+      return { value: structuredClone(synced), etag: tagOf(synced) };
+    },
+    putJsonIf: async (key, value, condition, options) => {
+      if (world.copyError) throw world.copyError;
+      return await memory.putJsonIf(key, value, condition, options);
+    },
+  };
+}
+
+/** The record as Linear's own comments say, with what Autopilot wrote and Linear lacks after them. */
+function linked(copy: OwnNotesCopy, seeds: readonly BoardNote[], written: ReadonlySet<string>): OwnNotesCopy {
+  const byId = new Map<string, OwnNote>();
+  for (const entry of copy.entries) {
+    byId.set(entry.id, entry);
+    if (entry.linearId) byId.set(entry.linearId, entry);
+  }
+  // Each seed the record lacks goes after the entry the seed before it matched.
+  const matched = new Map<OwnNote, string>();
+  const after = new Map<OwnNote | null, OwnNote[]>();
+  let previous: OwnNote | null = null;
+  for (const seed of seeds) {
+    const entry = byId.get(seed.id);
+    if (entry && !matched.has(entry)) {
+      matched.set(entry, seed.createdAt);
+      previous = entry;
+    } else if (!entry) {
+      const group = after.get(previous) ?? [];
+      group.push({ id: seed.id, at: seed.createdAt, body: seed.body, posted: seed.createdAt });
+      after.set(previous, group);
+    }
+  }
+  const entries: OwnNote[] = [...(after.get(null) ?? [])];
+  for (const entry of copy.entries) {
+    const at = matched.get(entry);
+    if (at !== undefined) entries.push({ ...entry, at });
+    // What Autopilot wrote stays where it was, whether Linear has it on this ticket's list or not.
+    else if (!entry.posted || written.has(entry.id)) entries.push(entry);
+    else continue;
+    entries.push(...(after.get(entry) ?? []));
+  }
+  return { ...copy, entries };
+}
+
 export function setup(change: Partial<World> = {}) {
   const world: World = {
     issue: structuredClone(ISSUE),
@@ -313,6 +427,136 @@ export function setup(change: Partial<World> = {}) {
   const asked: string[] = [];
   /** The tickets a label was put on, by id. */
   const labelled: string[] = [];
+  /** What was posted to Linear under an id, in order. */
+  const posts: { issueId: string; id: string; body: string }[] = [];
+  /** The tickets whose own comments were read from Linear, to make their record. */
+  const ownReads: string[] = [];
+  /**
+   * The ids Linear keeps the key's own comments under: a note posted under an id keeps it; one a
+   * test put there has one made from its words and how many alike came before it.
+   */
+  const commentIds = new Map<string, string>();
+  const idOf = (issueId: string, list: readonly string[], at: number) => {
+    const body = list[at]!;
+    const alike = list.slice(0, at).filter((each) => each === body).length;
+    const place = `${issueId in world.notesOf ? issueId : "*"}\n${alike}\n${body}`;
+    return commentIds.get(place) ?? `seed-${createHash("sha256").update(place).digest("hex").slice(0, 24)}`;
+  };
+  /** The ids of what Autopilot posted through its record. */
+  const writtenIds = new Set<string>();
+  const postedNote = (issueId: string, body: string, id?: string) => {
+    if (id !== undefined) writtenIds.add(id);
+    const list = issueId in world.notesOf ? world.notesOf[issueId]! : comments;
+    if (id !== undefined) {
+      const alike = list.filter((each) => each === body).length;
+      commentIds.set(`${issueId in world.notesOf ? issueId : "*"}\n${alike}\n${body}`, id);
+    }
+    list.push(body);
+  };
+  /** Every comment on the ticket, in time order, people's too. */
+  const everyComment = () => {
+    const all: { body: string; mine: boolean; at: number }[] = [];
+    for (let i = 0; i <= comments.length; i++) {
+      for (const said of fromPeople) if (said.after === i) all.push({ body: said.body, mine: false, at: -1 });
+      if (i < comments.length) all.push({ body: comments[i]!, mine: true, at: i });
+    }
+    return all.map((comment, i) => ({ ...comment, createdAt: new Date(NOW + i * 1_000).toISOString() }));
+  };
+  /** The key's own comments on a ticket that Autopilot wrote, as Linear has them, with their ids. */
+  const autopilotsOwn = (issueId: string): BoardNote[] => {
+    const all = world.allNotes[issueId];
+    if (all) return structuredClone(all);
+    const onBoard = world.board.find((issue) => issue.id === issueId);
+    if (onBoard) return structuredClone(onBoard.notes);
+    const notesOf = world.notesOf[issueId];
+    if (notesOf) return notesOf.map((body, i) => ({ id: idOf(issueId, notesOf, i), body, createdAt: new Date(NOW + i * 1_000).toISOString() }));
+    return everyComment()
+      .filter((comment) => comment.mine)
+      .map((comment) => ({ id: idOf(issueId, comments, comment.at), body: comment.body, createdAt: comment.createdAt }));
+  };
+  const foreignOn = (issueId: string): BoardNote[] => structuredClone(world.foreign?.[issueId] ?? []);
+  const inTime = (notes: BoardNote[]) => notes.map((note, i) => ({ note, i })).sort((a, b) => a.note.createdAt.localeCompare(b.note.createdAt) || a.i - b.i).map(({ note }) => note);
+  /** Autopilot's own record of its notes, in the bucket (own-notes.ts). */
+  const own = linkedCopies(taggedObjects(), world, autopilotsOwn, writtenIds);
+
+  /** Linear, as the function's tests have it. */
+  const linearFake: LinearPort = {
+      getIssue: async (id) => world.others[id] ?? Object.values(world.others).find((other) => other.identifier === id) ?? world.issue,
+      sampleIssue: async () => world.issue,
+      commentBodies: async (issueId) => {
+        if (world.commentsError) throw world.commentsError;
+        if (issueId in world.notesOf) {
+          world.linearCalls = (world.linearCalls ?? 0) + 1;
+          return [...world.notesOf[issueId]!];
+        }
+        return [...comments, ...foreignOn(issueId).map((note) => note.body)];
+      },
+      comments: async (issueId) => {
+        if (world.commentsError) throw world.commentsError;
+        return [
+          ...everyComment().map(({ body, mine, createdAt, at }, i) => ({ id: mine ? idOf(issueId, comments, at) : `person-${i}`, body, mine, createdAt })),
+          ...foreignOn(issueId).map((note) => ({ id: note.id, body: note.body, mine: true, createdAt: note.createdAt })),
+        ].slice(-250);
+      },
+      createComment: async (issueId, body) => postedNote(issueId, body),
+      // As Linear does: the note is kept under the id it is given.
+      postNote: async (issueId, id, body) => {
+        if (world.postError) throw world.postError;
+        postedNote(issueId, body, id);
+        posts.push({ issueId, id, body });
+        return id;
+      },
+      ownComments: async (issueId) => {
+        if (world.commentsError) throw world.commentsError;
+        if (issueId in world.notesOf) world.linearCalls = (world.linearCalls ?? 0) + 1;
+        ownReads.push(issueId);
+        if (world.ownCommentsMs) await new Promise((resolve) => setTimeout(resolve, world.ownCommentsMs));
+        return inTime([...autopilotsOwn(issueId), ...foreignOn(issueId)]);
+      },
+      ticketBlocks: async (issueId) => {
+        world.linearCalls = (world.linearCalls ?? 0) + 1;
+        if (world.blockedByError) throw world.blockedByError;
+        const issue = world.others[issueId] ?? (world.issue?.id === issueId ? world.issue : null);
+        if (!issue) return null;
+        return { stateType: issue.stateType ?? "started", labels: issue.labels.map((label) => label.name), blockers: structuredClone(world.blockedBy[issueId] ?? []) };
+      },
+      blockedBy: async (issueId) => {
+        if (world.blockedByError) throw world.blockedByError;
+        return structuredClone(world.blockedBy[issueId] ?? []);
+      },
+      viewer: async () => ({ id: "user-1", name: "Someone" }),
+      board: async (input) => {
+        asked.push(`linear board ${input.teamKey} ${input.label}`);
+        if (world.boardError) throw world.boardError;
+        return structuredClone(world.board).map((issue) => ({ ...issue, notes: inTime([...issue.notes, ...foreignOn(issue.id)]) }));
+      },
+      labelledTickets: async (input) => {
+        const page = input.after === null ? 0 : Number(input.after);
+        asked.push(`linear labelled ${input.teamKey} ${input.label} page ${page}`);
+        if (world.labelledError?.page === page) throw world.labelledError.error;
+        const all = world.labelled ?? world.board;
+        const size = Math.min(input.first, world.labelledPage ?? input.first);
+        const tickets = all.slice(page * size, (page + 1) * size).map((issue) => ({ identifier: issue.identifier, stateType: issue.stateType, overAt: issue.overAt ?? null }));
+        return { tickets, next: (page + 1) * size < all.length ? String(page + 1) : null };
+      },
+      notes: async (issueId) => {
+        asked.push(`linear notes ${issueId}`);
+        return inTime([...structuredClone(world.allNotes[issueId] ?? []), ...foreignOn(issueId)]);
+      },
+      openIssues: async (input) => {
+        asked.push(`linear open ${input.teamKey}`);
+        if (world.openError) throw world.openError;
+        return { issues: structuredClone(world.open), more: world.openMore === true };
+      },
+      addLabel: async (issueId, _teamKey, name) => {
+        asked.push(`linear label ${issueId} ${name}`);
+        if (world.noLabel) return false;
+        labelled.push(issueId);
+        // As in Linear: the ticket has the label from now on.
+        if (world.issue?.id === issueId) world.issue.labels.push({ id: "label-autopilot", name });
+        return true;
+      },
+  };
 
   const deps: Deps = {
     env: {
@@ -340,67 +584,7 @@ export function setup(change: Partial<World> = {}) {
         githubAppClientSecret: world.clientSecret,
       };
     },
-    linear: async () => ({
-      getIssue: async (id) => world.others[id] ?? Object.values(world.others).find((other) => other.identifier === id) ?? world.issue,
-      sampleIssue: async () => world.issue,
-      commentBodies: async (issueId) => {
-        if (world.commentsError) throw world.commentsError;
-        if (issueId in world.notesOf) {
-          world.linearCalls = (world.linearCalls ?? 0) + 1;
-          return [...world.notesOf[issueId]!];
-        }
-        return [...comments];
-      },
-      comments: async () => {
-        if (world.commentsError) throw world.commentsError;
-        const all: { body: string; mine: boolean }[] = [];
-        for (let i = 0; i <= comments.length; i++) {
-          for (const said of fromPeople) if (said.after === i) all.push({ body: said.body, mine: false });
-          if (i < comments.length) all.push({ body: comments[i]!, mine: true });
-        }
-        return all
-          .map((comment, i) => ({ ...comment, createdAt: new Date(NOW + i * 1_000).toISOString() }))
-          .slice(-250);
-      },
-      createComment: async (issueId, body) => {
-        if (issueId in world.notesOf) world.notesOf[issueId]!.push(body);
-        else comments.push(body);
-      },
-      ticketBlocks: async (issueId) => {
-        world.linearCalls = (world.linearCalls ?? 0) + 1;
-        if (world.blockedByError) throw world.blockedByError;
-        const issue = world.others[issueId] ?? (world.issue?.id === issueId ? world.issue : null);
-        if (!issue) return null;
-        return { stateType: issue.stateType ?? "started", labels: issue.labels.map((label) => label.name), blockers: structuredClone(world.blockedBy[issueId] ?? []) };
-      },
-      blockedBy: async (issueId) => {
-        if (world.blockedByError) throw world.blockedByError;
-        return structuredClone(world.blockedBy[issueId] ?? []);
-      },
-      viewer: async () => ({ id: "user-1", name: "Someone" }),
-      board: async (input) => {
-        asked.push(`linear board ${input.teamKey} ${input.label}`);
-        if (world.boardError) throw world.boardError;
-        return structuredClone(world.board);
-      },
-      notes: async (issueId) => {
-        asked.push(`linear notes ${issueId}`);
-        return structuredClone(world.allNotes[issueId] ?? []);
-      },
-      openIssues: async (input) => {
-        asked.push(`linear open ${input.teamKey}`);
-        if (world.openError) throw world.openError;
-        return { issues: structuredClone(world.open), more: world.openMore === true };
-      },
-      addLabel: async (issueId, _teamKey, name) => {
-        asked.push(`linear label ${issueId} ${name}`);
-        if (world.noLabel) return false;
-        labelled.push(issueId);
-        // As in Linear: the ticket has the label from now on.
-        if (world.issue?.id === issueId) world.issue.labels.push({ id: "label-autopilot", name });
-        return true;
-      },
-    }),
+    linear: async () => keepingNotes(linearFake, notes),
     githubApp: async () => ({
       describe: async () => {
         asked.push("github app");
@@ -432,6 +616,15 @@ export function setup(change: Partial<World> = {}) {
           .filter((pull) => pull.head?.ref === branch && (pull.head.repo === null || pull.head.repo.toLowerCase().endsWith(`/${name.toLowerCase()}`)))
           .sort((a, b) => b.number - a.number);
       },
+      openPull: async (input) => {
+        asked.push(`github open pull ${name}:${input.head} into ${input.base} with ${token}`);
+        if (world.openPullStatus !== undefined) throw new HttpError("GitHub", world.openPullStatus, "refused");
+        // GitHub numbers it after every one it has, and names the App's bot as its author.
+        const number = Math.max(0, ...Object.keys(world.pulls).map(Number)) + 1;
+        const url = `https://github.com/${owner}/${name}/pull/${number}`;
+        world.pulls[number] = { number, url, state: "open", endedAt: null, mergedBy: null, head: { ref: input.head, repo: `${owner}/${name}` }, author: "autopilot[bot]" };
+        return { url, number };
+      },
       pullDiff: async (number) => {
         asked.push(`github diff ${name}#${number} with ${token}`);
         // As GitHub does for a private repository: a pull request's diff is its code, and a token
@@ -441,6 +634,14 @@ export function setup(change: Partial<World> = {}) {
         }
         if (world.diffError) throw world.diffError;
         return world.diffs[number] ?? null;
+      },
+      commitDiff: async (base, head) => {
+        asked.push(`github compare ${name} ${base}...${head} with ${token}`);
+        if (!DIFF_TOKENS.includes(token)) {
+          throw new HttpError("GitHub", 403, '{"message":"Resource not accessible by integration","status":"403"}');
+        }
+        if (world.diffError) throw world.diffError;
+        return world.commitDiffs?.[head] ?? null;
       },
       openPulls: async () => {
         asked.push(`github count ${name} with ${token}`);
@@ -515,6 +716,10 @@ export function setup(change: Partial<World> = {}) {
     fetchOpenAI: async (url) => {
       throw new Error(`unexpected request to ${url}`);
     },
+    // Nor GitHub as a person: a test of that gives its own made-up GitHub (github-person.test.ts).
+    fetchGitHubAsPerson: async (url) => {
+      throw new Error(`unexpected request to ${url}`);
+    },
     sleep: async () => undefined,
     recent: recentDecisions(() => NOW),
     identifyPerson: async (input) => {
@@ -545,11 +750,34 @@ export function setup(change: Partial<World> = {}) {
       team: teamPortWith(null),
     },
   };
+  // One record for the function, as in production: it reads the clock and its recent decisions as the test sets them.
+  const notes = ownNotes(
+    own,
+    {
+      now: () => deps.now(),
+      recent: { note: (what, outcome) => deps.recent.note(what, outcome), list: () => deps.recent.list() },
+      linear: async () => linearFake,
+    },
+    { importMs: () => world.importMs ?? IMPORT_MS },
+  );
+  deps.ownNotes = notes;
   return {
     deps,
     config,
     world,
     comments,
+    own,
+    notes,
+    linearFake,
+    posts,
+    ownReads,
+    /**
+     * Makes Autopilot's record of a ticket's notes again from Linear's, as they stand: for a test
+     * whose ticket's notes are rewritten, which in Linear alone would change nothing now.
+     */
+    rereadNotes: (issueId = ISSUE_ID) => {
+      own.saved.delete(ownNotesKey(issueId)!);
+    },
     personSays,
     jobs,
     launches,

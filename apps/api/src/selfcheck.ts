@@ -161,7 +161,7 @@ function showable(task: TaskSummary): TaskSummary {
 
 /** What the self-check says of the organization's members: who else may sign in. Never fails. */
 async function membersSaid(deps: Deps): Promise<string> {
-  const org = teamOrg();
+  const org = await teamOrg(deps);
   if (!org) return "no organization's members: no repositories yet";
   if (!deps.ui.team.objects) return `${org}'s members are not kept: no bucket`;
   const kept = await keptMembers(deps);

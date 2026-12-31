@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { signSession, type RepoOwnSkillsData } from "@autopilot/core";
-import { SKILLS_TTL_MS } from "../src/web/tickets/skills";
+import { MAX_REPO_SKILLS, signSession, type RepoOwnSkillsData } from "@autopilot/core";
+import { SKILLS_TTL_MS, SKILL_READS_AT_ONCE } from "../src/web/tickets/skills";
 import { fileOnGitHub } from "../src/web/settings/repo-own";
 import { NOW, RUN_KEY, http, httpEvent, noted, setup, type World } from "./world";
 
@@ -85,6 +85,36 @@ describe("a repository's own skills in Settings → Skills", () => {
     await own(deps, "backend");
     expect(asked.filter((line) => line.startsWith("github tree api"))).toHaveLength(1);
     expect(asked.filter((line) => line.startsWith("github file api/"))).toEqual(["github file api/.claude/skills/api/SKILL.md with token-read"]);
+  });
+
+  it("reads every folder a run looks at, a few at a time, and none past them", async () => {
+    const files: Record<string, string> = {};
+    const folder = (i: number) => `s${String(i).padStart(3, "0")}`;
+    for (let i = 0; i <= MAX_REPO_SKILLS; i++) files[`.claude/skills/${folder(i)}/SKILL.md`] = SKILL(folder(i));
+    const { deps, asked } = setup({ web: WEB_ON, person: null, files: { api: files } });
+    let now = 0;
+    let most = 0;
+    const repo = deps.repo;
+    deps.repo = (...args) => {
+      const port = repo(...args);
+      return {
+        ...port,
+        fileText: async (path, ref) => {
+          most = Math.max(most, ++now);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          now--;
+          return port.fileText(path, ref);
+        },
+      };
+    };
+    const names = (await own(deps, "backend")).body.read?.skills.map((skill) => skill.name);
+    // The Send sheet's list and Settings' are past thirty: as many as a run is given.
+    expect(names).toEqual(Array.from({ length: MAX_REPO_SKILLS }, (_, i) => folder(i)));
+    const read = asked.filter((line) => line.startsWith("github file api/"));
+    expect(read).toHaveLength(MAX_REPO_SKILLS);
+    // The one past them a run leaves out too (the worker's skills.ts), so it is never asked for.
+    expect(read.some((line) => line.includes(folder(MAX_REPO_SKILLS)))).toBe(false);
+    expect(most).toBe(SKILL_READS_AT_ONCE);
   });
 
   it("answers the last read that worked, marked failed, when GitHub cannot be read", async () => {

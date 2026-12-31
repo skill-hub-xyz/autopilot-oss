@@ -24,7 +24,7 @@ export const SKILL_EVENT_LIMITS = { who: 80, findings: 12, title: 160, place: 20
 export interface SkillLine extends Omit<SkillUse, "fallback" | "missed"> {
   fallback: string | null;
   missed: { skill: string; why: PickMissed } | null;
-  /** Each role as people say it (bindingName): "Opus 5.5 · Max effort", "Codex · High effort". */
+  /** Each role as people say it (bindingName): "Opus 5.6 · Max effort", "Codex · High effort". */
   author: string;
   planReviewer: string;
   codeReviewer: string;
@@ -104,7 +104,7 @@ export function readSkillLine(value: unknown): SkillLine | undefined {
 }
 
 const SOURCE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/;
-const LEFT_OUT: readonly ImportLeftOut[] = ["relay", "copy", "repository", "autopilot"];
+const LEFT_OUT: readonly ImportLeftOut[] = ["relay", "copy", "repository", "autopilot", "removed", "unread"];
 
 function readGiven(value: unknown): ImportedGiven[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_IMPORTED_ON) return undefined;
@@ -205,7 +205,7 @@ export function fitReviewCard(card: ReviewCard): ReviewCard {
  * The run page's line on the skill, in two sentences: which skill, and who does what.
  *
  *   Uses Autopilot's skill ap-feature.
- *   Written by Opus 5.5 · Max effort. Plan reviewed by Codex · High effort, code reviewed by
+ *   Written by Opus 5.6 · Max effort. Plan reviewed by Codex · High effort, code reviewed by
  *   Codex · High effort, with ap-feature's rubrics.
  *
  * A picked skill that is not used is said first.

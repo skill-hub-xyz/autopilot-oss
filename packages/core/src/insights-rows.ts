@@ -3,6 +3,7 @@ import type { LimitWait } from "./plan-limit";
 import { isEndReason, type EndReason, type RunRecord } from "./run-record";
 import type { ReviewVerdict } from "./events";
 import type { RollupRun } from "./usage-rollup";
+import { MERGE_HOWS, type MergeHow } from "./insights-days";
 
 /**
  * Insights' fact table (config/insights/tickets.json): one row per ticket that went through
@@ -88,8 +89,11 @@ export interface RowRun {
   marks: { testsCaught: number; testsFixed: number; testsLeft: number; checksFailed: number; checksFixed: number; checksLeft: number };
   /** Questions asked, and plans sent back: a ticket with neither shipped hands-off. */
   asked: { questions: number; sentBack: number };
-  /** Plans approved, by whom and when. */
-  approvals: { by: string; at: number }[];
+  /**
+   * Plans approved, by whom and when. One Autopilot approved by itself (Settings, Runs) is marked
+   * `auto`: it moves the ticket on as any approval does, and is nobody's (insights-sums.ts).
+   */
+  approvals: { by: string; at: number; auto?: true }[];
   /** Claude Code's cost. Null: not recorded. */
   cost: RowCost | null;
   /** The UTC day its cost counts on: the day it handed in its result. */
@@ -104,7 +108,8 @@ export interface RowMerge {
   at: number;
   /** Null: not recorded. */
   by: string | null;
-  how: "autopilot" | "after_fix" | "github";
+  /** "auto": Autopilot merged it by itself, in `by`'s name: nobody's merge (insights-sums.ts). */
+  how: MergeHow;
 }
 
 export interface InsightsRow {
@@ -228,6 +233,12 @@ function stretchesOf(record: RunRecord, nowEnd: number | null): RowStretch[] {
     if (step.to === undefined || step.k === "limit") continue;
     if (step.k === "person") {
       const answer = step.askId === undefined ? undefined : record.answers.find((one) => one.askId === step.askId);
+      // Autopilot answered by itself, and a worker from before the mark folded it as a person's
+      // turn: it was nobody's, and its seconds were Claude's.
+      if (answer?.auto === true) {
+        if (step.to !== null) out.push({ k: "claude", from: step.from, to: step.to });
+        continue;
+      }
       const to = step.to ?? answer?.at ?? null;
       const who = step.by ?? answer?.by;
       out.push({ k: "person", from: step.from, to, turn: step.turn === "plan" ? "plan" : "question", ...(who ? { who } : {}) });
@@ -253,8 +264,11 @@ export function rowRunOf(record: RunRecord): RowRun {
   // Each question asked once, whether answered in this run or after it.
   const askedIds = new Set<string>();
   let questions = 0;
+  const auto = new Set(record.answers.filter((one) => one.auto === true).map((one) => one.askId));
   for (const step of record.steps) {
     if (step.k !== "person" || step.turn !== "questions") continue;
+    // Answered by Autopilot itself: no person was asked.
+    if (step.askId !== undefined && auto.has(step.askId)) continue;
     if (step.askId !== undefined) {
       if (askedIds.has(step.askId)) continue;
       askedIds.add(step.askId);
@@ -263,10 +277,12 @@ export function rowRunOf(record: RunRecord): RowRun {
   }
   const verdictOf = (askId: string | undefined, kept: ReviewVerdict | undefined) =>
     kept ?? (askId === undefined ? undefined : record.answers.find((one) => one.askId === askId)?.verdict);
-  const plans = record.steps.filter((step) => step.k === "person" && step.turn === "plan");
+  const plans = record.steps.filter((step) => step.k === "person" && step.turn === "plan" && !(step.askId !== undefined && auto.has(step.askId)));
   const sentBack = plans.filter((step) => verdictOf(step.askId, step.verdict) === "changes").length;
   const approvals: RowRun["approvals"] = [];
-  for (const answer of record.answers) if (answer.turn === "plan" && answer.verdict === "approved") approvals.push({ by: answer.by, at: answer.at });
+  for (const answer of record.answers) {
+    if (answer.turn === "plan" && answer.verdict === "approved") approvals.push({ by: answer.by, at: answer.at, ...(answer.auto ? { auto: true as const } : {}) });
+  }
   for (const step of plans) {
     if (step.by && step.verdict === "approved" && !record.answers.some((one) => one.askId === step.askId)) approvals.push({ by: step.by, at: step.to ?? step.from });
   }
@@ -478,6 +494,9 @@ function costRead(value: unknown): RowCost | null {
   return { subscription: num(value.subscription), tokens: num(value.tokens), missing: num(value.missing) ?? 0 };
 }
 
+/** One run of a row as kept, checked: what a row read back holds. Null when it is not one. */
+export const readRowRun = (value: unknown): RowRun | null => runOf(value);
+
 function runOf(value: unknown): RowRun | null {
   if (!isRecord(value) || typeof value.runId !== "string" || !/^[\w-]{1,64}$/.test(value.runId)) return null;
   const marks = isRecord(value.marks) ? value.marks : {};
@@ -524,7 +543,7 @@ function runOf(value: unknown): RowRun | null {
     approvals: Array.isArray(value.approvals)
       ? value.approvals
           .filter(isRecord)
-          .flatMap((one) => (typeof one.by === "string" && num(one.at) !== null ? [{ by: one.by, at: num(one.at)! }] : []))
+          .flatMap((one) => (typeof one.by === "string" && num(one.at) !== null ? [{ by: one.by, at: num(one.at)!, ...(one.auto === true ? { auto: true as const } : {}) }] : []))
           .slice(0, ROW_APPROVALS_MAX)
       : [],
     cost: costRead(value.cost),
@@ -536,8 +555,8 @@ function runOf(value: unknown): RowRun | null {
 function mergeOf(value: unknown): RowMerge | null {
   if (!isRecord(value) || typeof value.url !== "string") return null;
   const at = num(value.at);
-  if (at === null || (value.how !== "autopilot" && value.how !== "after_fix" && value.how !== "github")) return null;
-  return { url: value.url, at, by: str(value.by, 100), how: value.how };
+  if (at === null || !MERGE_HOWS.includes(value.how as MergeHow)) return null;
+  return { url: value.url, at, by: str(value.by, 100), how: value.how as MergeHow };
 }
 
 /** The document as kept, checked. Null when it is not one: the caller keeps it aside and starts again. */

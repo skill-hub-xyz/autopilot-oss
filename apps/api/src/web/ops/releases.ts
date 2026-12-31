@@ -15,6 +15,7 @@ import { safeReason } from "../../errors";
 import { loadHome } from "../../home";
 import type { Deps } from "../../ports";
 import { keptRepoToken } from "../../repo-tokens";
+import { autoMergedIndex, autoMergedOf } from "../development/auto-merge";
 import { jobsOf, mapLimit, newestFirst, readDeliveries, readWorkflows, AT_ONCE } from "./actions";
 import { isDeployWorkflow, isIosWorkflow, isOtaJob, isTestflightJob } from "./kinds";
 import { slotOf, together } from "./memory";
@@ -405,9 +406,19 @@ export async function readReleases(deps: Deps, what: string): Promise<ReleasesRe
     ),
   );
   const memory = deps.ui.ops.memory.mergedBy;
+  // The ones Autopilot merged by itself say so (auto-merge.ts).
+  const auto = await autoMergedIndex(deps);
+  const fullName = (key: RepoKey) => {
+    const target = repositories().find((each) => each.key === key);
+    return target ? `${target.owner}/${target.name}` : key;
+  };
   const releases: Release[] = shown.map(({ atMs: _atMs, lane: _lane, ...release }) => ({
     ...release,
-    pulls: release.pulls.map((pull) => ({ ...pull, mergedBy: memory.get(`${release.repo}#${pull.number}`) ?? null })),
+    pulls: release.pulls.map((pull) => ({
+      ...pull,
+      mergedBy: memory.get(`${release.repo}#${pull.number}`) ?? null,
+      ...(autoMergedOf(auto, fullName(release.repo), pull.number) ? { autoMerged: true as const } : {}),
+    })),
   }));
 
   return {

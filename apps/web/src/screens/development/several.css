@@ -1,0 +1,225 @@
+/* Several tickets sent at once: the bar under the Tickets list, then the sheet. */
+.dev-send-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: var(--space-md) var(--space-lg) max(var(--space-md), env(safe-area-inset-bottom));
+}
+
+.dev-send {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12) var(--space-md);
+  padding: var(--space-12) var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.dev-send__count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-12);
+}
+
+.dev-send__strong {
+  font: var(--type-control-medium);
+}
+
+.dev-send__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.several {
+  container-type: inline-size;
+}
+
+/* Together or In order: two choices side by side, the picked one on the tint. */
+.several__how {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-12);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.several__how legend {
+  margin-bottom: var(--space-12);
+  padding: 0;
+}
+
+.several__choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.several__choice:hover {
+  border-color: var(--primary-light);
+}
+
+.several__choice[data-on] {
+  border-color: var(--primary);
+  background: var(--tint);
+}
+
+.several__choice input {
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.several__choice-words {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--space-xs) / 2);
+}
+
+.several__choice-name {
+  font: var(--type-control-medium);
+}
+
+.several__tickets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.several__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.several__list[data-order="together"] {
+  gap: var(--space-sm);
+}
+
+.several__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-height: var(--row-height);
+  padding: var(--space-sm) var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-inner);
+  background: var(--surface);
+}
+
+/* The number of a ticket in the order, in a ring, as a step of a list. */
+.several__n {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--tint-strong);
+  color: var(--tint-ink);
+  font: var(--type-caption-medium);
+}
+
+.several__list[data-order="together"] .several__n {
+  width: var(--dot-size);
+  height: var(--dot-size);
+  background: var(--primary);
+}
+
+.several__words {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.several__key {
+  color: var(--text-secondary);
+  font: var(--type-caption-medium);
+}
+
+.several__title {
+  font: var(--type-control-medium);
+  overflow-wrap: anywhere;
+}
+
+.several__move {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-xs);
+}
+
+.several__move .button {
+  width: var(--control-height-compact);
+  padding: 0;
+}
+
+/* Between two tickets in order: a short line down, and what the next one waits for. */
+.several__then {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-height: var(--space-xl);
+  padding-inline-start: calc(var(--space-12) + 0.75rem);
+}
+
+.several__line {
+  align-self: stretch;
+  width: var(--ring-stroke);
+  background: var(--text-disabled);
+}
+
+.several__result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-card-inner);
+  background: var(--tint);
+}
+
+.several__said {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@container (width < 34rem) {
+  .several__how {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .several__row {
+    flex-wrap: wrap;
+  }
+
+  .several__words {
+    flex-basis: calc(100% - 3rem);
+  }
+
+  .several__row .chip {
+    margin-inline-start: calc(1.5rem + var(--space-12));
+  }
+
+  .several__move {
+    margin-inline-start: auto;
+  }
+}

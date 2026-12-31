@@ -39,7 +39,6 @@ import {
 } from "./conflict-fixes";
 import {
   CHECKS_START_MS,
-  appLoginOf,
   byAutopilot,
   failedUnseen,
   freshPull,
@@ -48,8 +47,10 @@ import {
   reportedBlock,
   targetOf,
   type FreshPull,
+  type Own,
 } from "./facts";
-import { GATE_UNREAD, GITHUB_UNREACHED, featurePulls, gateFor, mergeFeature, type FeaturePullRead } from "./features";
+import { GATE_UNREAD, GITHUB_UNREACHED, PERMISSION_UNREAD, featurePulls, gateFor, mergeFeature, type FeaturePullRead } from "./features";
+import { ownOf } from "./own-pulls";
 
 /**
  * Merge conflicts on Feature detail: where each of a ticket's pull requests stands with its base
@@ -113,7 +114,7 @@ export function fixOf(record: ConflictRecord, stopped: string | null, now: numbe
 function shownOf(
   found: FeaturePullRead,
   record: ConflictRecord | null,
-  login: string | null,
+  own: Own,
   now: number,
   stopped: string | null = null,
 ): PullConflict {
@@ -128,7 +129,7 @@ function shownOf(
     // Only an open pull request can conflict: GitHub says nothing of one that is merged or closed,
     // and for a while after a push it has not worked it out.
     conflicting: detail.state !== "open" || detail.mergeable === null || behind ? null : !detail.mergeable,
-    blocked: fixBlock(detail, login),
+    blocked: fixBlock(detail, own),
     fix: record === null ? null : fixOf(record, stopped, now),
   };
 }
@@ -173,13 +174,13 @@ export async function fixNow(
 async function standing(
   found: FeaturePullRead,
   objects: ConditionalObjects,
-  login: string | null,
+  own: Own,
   deps: Deps,
 ): Promise<PullConflict> {
   const target = targetOf(found.pull.repo);
-  if (!target) return shownOf(found, null, login, deps.now());
+  if (!target) return shownOf(found, null, own, deps.now());
   const { record, stopped } = await inBucket(() => fixNow(objects, target, found.detail.number, deps));
-  return shownOf(found, record, login, deps.now(), stopped);
+  return shownOf(found, record, own, deps.now(), stopped);
 }
 
 /**
@@ -191,9 +192,9 @@ export async function featureConflicts(key: string, deps: Deps): Promise<HttpRes
   const feature = await featurePulls(key, deps);
   if (!feature) return json(404, { error: "no such ticket" });
   const objects = deps.ui.development.writes;
-  const login = await appLoginOf(deps);
+  const own = await ownOf(deps, feature.pulls.map((found) => found.detail));
   const pulls = await Promise.all(
-    feature.pulls.map((found) => (objects ? standing(found, objects, login, deps) : shownOf(found, null, login, deps.now()))),
+    feature.pulls.map((found) => (objects ? standing(found, objects, own, deps) : shownOf(found, null, own, deps.now()))),
   );
   const body: FeatureConflicts = { key: feature.key, pulls, canFix: objects !== null, generatedAt: iso(deps.now()) };
   return json(200, body);
@@ -242,15 +243,15 @@ export async function fixConflicts({ request, params, body, who, deps }: WebCall
   const name = repoFullName(asked.target).toLowerCase();
   const found = feature.pulls.find((each) => each.pull.repo.toLowerCase() === name && each.detail.number === asked.number);
   if (!found) return json(404, { error: "the ticket has no such pull request" });
-  const login = await appLoginOf(deps);
+  const own = await ownOf(deps, [found.detail], true);
   const answer = (record: ConflictRecord | null, refused: string | null): HttpResponse => {
-    const shown: FixConflictsAnswer = { ...shownOf(found, record, login, deps.now()), refused };
+    const shown: FixConflictsAnswer = { ...shownOf(found, record, own, deps.now()), refused };
     return json(200, shown);
   };
   const kept = async () => (await readTaggedConflict(objects, asked.target, asked.number).catch(() => null))?.record ?? null;
 
   // The pull request first, then the ticket, as a merge would look at them.
-  const block = fixBlock(found.detail, login, asked.sha);
+  const block = fixBlock(found.detail, own, asked.sha);
   if (block) return answer(await kept(), block);
   if (found.detail.mergeable === true) return answer(await kept(), "GitHub says it has no conflicts with its base branch.");
   const gate = await gateFor(deps, feature.key, STARTING);
@@ -289,8 +290,8 @@ const same = (pull: { repo: string; number: number }, target: RepoTarget, number
  * the press did not say so. Anything else may be different a minute later: checks that run, or
  * have not come yet.
  */
-function holdsForGood(pull: FreshPull, login: string | null, workflowsOnChanges: boolean | null, asked: MergeRequest): boolean {
-  if (login !== null && !byAutopilot(pull, login)) return true;
+function holdsForGood(pull: FreshPull, own: Own, workflowsOnChanges: boolean | null, asked: MergeRequest): boolean {
+  if (own.app !== null && !byAutopilot(pull, own)) return true;
   if (!pull.checksComplete || (pull.suites !== null && !pull.suites.complete)) return true;
   const past = asked.failedCheckIds ?? [];
   if (failedUnseen(pull, past)) return true;
@@ -323,18 +324,17 @@ async function afterFix(deps: Deps, objects: ConditionalObjects, record: Conflic
   if (gate.refused) return stop(gate.refused);
   if (!gate.open.some((part) => part === mine)) return stop("It is no longer one of the feature's open pull requests.");
 
-  const login = await appLoginOf(deps);
   const pulls: MergeRequest[] = [];
   for (const part of gate.open) {
     const name = `${part.target.name} #${part.number}`;
-    const own = part === mine;
+    const isFix = part === mine;
     const pressed = merge.pulls.find((pull) => same(pull, part.target, part.number));
     if (!pressed) return stop("The feature's pull requests changed since Merge was pressed. Look again, then press Merge.");
     // What the person saw fail was on the commit the fix replaced: nothing here is merged past a failed check.
-    let asked: MergeRequest = own
+    let asked: MergeRequest = isFix
       ? { repo: pressed.repo, number: pressed.number, sha: result.headSha, ...(pressed.noChecks ? { noChecks: true } : {}) }
       : pressed;
-    if (!own) {
+    if (!isFix) {
       // Another part of the same press may have had conflicts of its own.
       const other = (await readTaggedConflict(objects, part.target, part.number))?.record ?? null;
       if (other?.merge?.state === "waiting" && other.state === "fixing") return wait(`${name} is still being fixed.`);
@@ -350,11 +350,12 @@ async function afterFix(deps: Deps, objects: ConditionalObjects, record: Conflic
       deps.recent.note(AFTER, `GitHub could not be asked about ${part.target.name}#${part.number}: ${safeReason(error)}`);
       return wait(GITHUB_UNREACHED);
     }
-    if (!pull || pull.state !== "open" || pull.draft) return stop(`${name}: ${mergeBlock(pull, login, workflows, asked) ?? "It is not open."}`);
+    const own = await ownOf(deps, pull ? [pull] : [], true);
+    if (!pull || pull.state !== "open" || pull.draft) return stop(`${name}: ${mergeBlock(pull, own, workflows, asked) ?? "It is not open."}`);
     // GitHub may answer from a moment before the push: the head is still the commit the fix was made on.
-    if (own && pull.headSha === record.headSha) return wait(`${name}: GitHub does not show the fix's commit yet.`);
+    if (isFix && pull.headSha === record.headSha) return wait(`${name}: GitHub does not show the fix's commit yet.`);
     if (pull.headSha !== asked.sha) {
-      return stop(`${name} has new commits since ${own ? "its conflicts were fixed" : "Merge was pressed"}. Look again, then press Merge.`);
+      return stop(`${name} has new commits since ${isFix ? "its conflicts were fixed" : "Merge was pressed"}. Look again, then press Merge.`);
     }
     // A commit this new is not merged yet (reportedBlock), and what GitHub says of it may be of the one before.
     const committed = Date.parse(pull.committedAt ?? "");
@@ -363,22 +364,26 @@ async function afterFix(deps: Deps, objects: ConditionalObjects, record: Conflic
     }
     if (pull.mergeable === false) {
       return stop(
-        own
+        isFix
           ? `${name} conflicts with its base branch again: the branch moved on while the fix was checked. Press Merge to fix it again.`
           : `${name} conflicts with its base branch. Press Merge to fix it.`,
       );
     }
     const past = asked.failedCheckIds ?? [];
-    const block = mergeBlock(pull, login, workflows, asked) ?? reportedBlock(pull, workflows, deps.now(), past.length);
+    const block = mergeBlock(pull, own, workflows, asked) ?? reportedBlock(pull, workflows, deps.now(), past.length);
     if (block) {
-      const words = `${name}${own ? ", on the fix's commit" : ""}: ${block}`;
-      return holdsForGood(pull, login, workflows, asked) ? stop(words) : wait(words);
+      const words = `${name}${isFix ? ", on the fix's commit" : ""}: ${block}`;
+      return holdsForGood(pull, own, workflows, asked) ? stop(words) : wait(words);
     }
     pulls.push(asked);
   }
 
   // No `fix`: a conflict that came back is not fixed again by itself. The person presses Merge for that.
-  const response = await mergeFeature(key, { pulls }, `${merge.by}, after the conflicts were fixed,`, deps, { pressedBy: merge.by });
+  // In the name of who pressed it: when Autopilot cannot act as them now, it stops, and waits for a press.
+  const response = await mergeFeature(key, { pulls }, `${merge.by}, after the conflicts were fixed,`, deps, {
+    pressedBy: merge.by,
+    presser: { id: merge.byId ?? null, login: merge.by },
+  });
   let said: Partial<FeatureMergeResult> & { error?: unknown };
   try {
     said = JSON.parse(response.body) as typeof said;
@@ -397,7 +402,7 @@ async function afterFix(deps: Deps, objects: ConditionalObjects, record: Conflic
   if (now?.state === "merged") return { kind: "merged", note: "It was merged meanwhile." };
   const why = said.refused ?? blame ?? "The merge did not go through.";
   // GitHub not answering may be different a minute later. Anything else GitHub or Linear said stops it.
-  const passing = said.refused === GATE_UNREAD || said.failed?.reason === GITHUB_UNREACHED;
+  const passing = said.refused === GATE_UNREAD || said.failed?.reason === GITHUB_UNREACHED || said.failed?.reason === PERMISSION_UNREAD;
   return passing ? wait(why) : stop(why);
 }
 

@@ -31,7 +31,7 @@ import type { Deps } from "../../ports";
 /** The bucket's conditional writes. ObjectStore in @autopilot/connectors has them. */
 export interface ConditionalObjects {
   /** The JSON at a key and its ETag. Null when there is nothing there. */
-  getJsonTagged(key: string, options?: { signal?: AbortSignal }): Promise<{ value: unknown; etag: string } | null>;
+  getJsonTagged(key: string, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<{ value: unknown; etag: string } | null>;
   /**
    * Writes only when the condition holds, and gives the new ETag. Null when it does not. A
    * write that landed though its answer was lost gives its ETag too, as what the key holds is
@@ -41,7 +41,8 @@ export interface ConditionalObjects {
     key: string,
     value: unknown,
     condition: { ifNoneMatch: "*" } | { ifMatch: string },
-    options?: { signal?: AbortSignal },
+    /** `maxBytes`: how much of what is there a write turned down reads back (default the store's 1 MB). */
+    options?: { signal?: AbortSignal; maxBytes?: number },
   ): Promise<string | null>;
 }
 

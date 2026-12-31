@@ -12,17 +12,23 @@ import type { LinearAssignee } from "@autopilot/connectors/linear";
 import { safeReason } from "../../errors";
 import { UpstreamError } from "../../home";
 import type { Deps } from "../../ports";
-import { assigneesOf, sees, sendersOf, viewWord, type View } from "./mine";
+import { assigneesOf, sees, sendersForList, viewWord, type View } from "./mine";
+import { draftAsker, type DraftAsker } from "./run-door";
 
 /**
  * Each list of tickets and their runs, cut to the view (mine.ts): the same answer as before,
  * with fewer rows. What belongs to no ticket (a pull request a person opened without one, an
- * Actions run on main, a draft's worker) stays: it is nobody's to hide. Counts of a repository's
- * health (checks, pass rate) stay whole; counts of tickets are made again from the rows kept.
+ * Actions run on main, a review's worker) stays: it is nobody's to hide. A draft is the person's
+ * who asked for it (run-door.ts): its worker and its run go with another person's tickets. Counts
+ * of a repository's health (checks, pass rate) stay whole; counts of tickets are made again from
+ * the rows kept.
  */
 
-/** Whether the view holds each of these tickets, by key, asking Linear only for those not known. */
-async function holder(deps: Deps, view: View, keys: Iterable<string | null | undefined>): Promise<(key: string | null | undefined) => boolean> {
+/**
+ * Whether the view holds each of these tickets, by key, asking Linear only for those not known.
+ * The tickets the person reviews (View.reviews) are held too.
+ */
+export async function holder(deps: Deps, view: View, keys: Iterable<string | null | undefined>): Promise<(key: string | null | undefined) => boolean> {
   if (view.everyone) return () => true;
   const wanted = [...keys].filter((key): key is string => typeof key === "string" && key !== "");
   let owners: Map<string, LinearAssignee | null>;
@@ -33,12 +39,49 @@ async function holder(deps: Deps, view: View, keys: Iterable<string | null | und
     // the one person an admin picked, keeps only what belongs to no ticket. Home, which cannot be
     // read without Linear, fails anyway.
     deps.recent.note("team", `whose the tickets are could not be read: ${safeReason(error instanceof UpstreamError ? error.cause : error)}`);
-    return view.role === "admin" && view.person === null ? () => true : (key) => !key;
+    return view.role === "admin" && view.person === null ? () => true : (key) => !key || (view.reviews?.has(key) ?? false);
   }
-  // Who sent the unassigned ones: theirs by the one rule (whose.ts).
+  // Who sent the unassigned ones: theirs by the one rule (whose.ts). When that cannot be read, a
+  // member's list, or the one person an admin picked, keeps what is theirs by assignee and leaves
+  // the unassigned ones out (sendersForList).
   const unassigned = wanted.filter((key) => !owners.get(key));
-  const senders = unassigned.length === 0 || view.login === undefined ? new Map<string, string>() : await sendersOf(deps, unassigned);
-  return (key) => !key || sees(view, owners.get(key) ?? null, senders.get(key) ?? null);
+  const senders = await sendersForList(deps, view, unassigned);
+  return (key) => {
+    if (!key || (view.reviews?.has(key) ?? false)) return true;
+    const assignee = owners.get(key) ?? null;
+    if (assignee === null && senders === null) return false;
+    return sees(view, assignee, senders?.get(key) ?? null);
+  };
+}
+
+/** Whether the view is the person's who asked for a draft: by account id when both are known, else by login. */
+const asked = (view: View, asker: DraftAsker): boolean =>
+  asker.byId !== undefined && view.account !== undefined
+    ? asker.byId === view.account
+    : typeof view.login === "string" && view.login.toLowerCase() === asker.by.toLowerCase();
+
+/**
+ * Whether the view holds each of these drafts' runs, by run id: everyone's holds all; any other
+ * holds a draft its person asked for, and a run under which no draft is kept. A draft whose person
+ * cannot be read is held only in an admin's own list, as a ticket whose person Linear cannot say
+ * (holder): it may be another person's.
+ */
+export async function draftHolder(deps: Deps, view: View, runIds: Iterable<string>): Promise<(runId: string | null | undefined) => boolean> {
+  if (view.everyone) return () => true;
+  const unread = view.role === "admin" && view.person === null;
+  const held = new Map<string, boolean>();
+  await Promise.all(
+    [...new Set(runIds)].map(async (runId) => {
+      try {
+        const asker = await draftAsker(deps, runId);
+        held.set(runId, asker === null || asked(view, asker));
+      } catch (error) {
+        deps.recent.note("team", `whose a draft is could not be read: ${safeReason(error instanceof UpstreamError ? error.cause : error)}`);
+        held.set(runId, unread);
+      }
+    }),
+  );
+  return (runId) => !runId || (held.get(runId) ?? true);
 }
 
 /** The ticket a search hit or a page path opens: /features/ENG-1 or /run/ENG-1. */
@@ -87,25 +130,36 @@ export async function featuresFor(deps: Deps, page: FeaturesPage, view: View): P
   return { ...page, features: page.features.filter((row) => holds(row.key)), view: viewWord(view) };
 }
 
-/** Development's Pull requests: one of another person's ticket goes; one of no ticket stays. */
+/** Development's Pull requests: one of another person's ticket goes, unless the person reviews it; one of no ticket stays. */
 export async function pullsFor(deps: Deps, page: PullsPage, view: View): Promise<PullsPage> {
   const holds = await holder(deps, view, page.pulls.map((row) => row.ticketKey));
-  return { ...page, pulls: page.pulls.filter((row) => holds(row.ticketKey)), view: viewWord(view) };
+  const pulls = page.pulls
+    .filter((row) => holds(row.ticketKey))
+    .map((row) => (row.ticketKey && view.reviews?.has(row.ticketKey) ? { ...row, reviewing: true as const } : row));
+  return { ...page, pulls, view: viewWord(view) };
 }
 
-/** Runners: the rows of another person's ticket go. The failed run beside the list is the newest one left. */
-export async function runnersFor(deps: Deps, data: RunnersData, view: View): Promise<RunnersData> {
+/**
+ * Runners: the rows of another person's ticket go, and the workers of another person's drafts.
+ * `drafts` is the run of each worker row that may be a draft, by the row's id (ops/agents.ts). The
+ * failed run beside the list is the newest one left.
+ */
+export async function runnersFor(deps: Deps, data: RunnersData, view: View, drafts: ReadonlyMap<string, string> = new Map()): Promise<RunnersData> {
   const holds = await holder(deps, view, data.runs.map((row) => row.ticketKey));
-  const runs = data.runs.filter((row) => holds(row.ticketKey));
-  const hidden = data.runs.some((row) => row.id === data.failedId && !holds(row.ticketKey));
+  const draftHolds = await draftHolder(deps, view, data.runs.flatMap((row) => drafts.get(row.id) ?? []));
+  const kept = (row: RunnersData["runs"][number]) => holds(row.ticketKey) && draftHolds(drafts.get(row.id));
+  const runs = data.runs.filter(kept);
+  const hidden = data.runs.some((row) => row.id === data.failedId && !kept(row));
   const failedId = hidden ? (runs.find((row) => row.kind === "actions" && row.status === "failed")?.id ?? null) : data.failedId;
   return { ...data, runs, failedId, view: viewWord(view) };
 }
 
-/** The runs going now, cut to the view. */
+/** The runs going now, cut to the view: another person's tickets' runs go, and their drafts. */
 export async function activeFor(deps: Deps, active: ActiveRuns, view: View): Promise<ActiveRuns> {
   const holds = await holder(deps, view, active.runs.map((run) => run.ticketKey));
-  return { ...active, runs: active.runs.filter((run) => holds(run.ticketKey)), view: viewWord(view) };
+  const draftOf = (run: ActiveRuns["runs"][number]) => (run.kind === "draft" ? run.runId : null);
+  const draftHolds = await draftHolder(deps, view, active.runs.flatMap((run) => draftOf(run) ?? []));
+  return { ...active, runs: active.runs.filter((run) => holds(run.ticketKey) && draftHolds(draftOf(run))), view: viewWord(view) };
 }
 
 /** Search: a ticket, or a pull request of a ticket, that is another person's is not found. */

@@ -18,7 +18,7 @@ export const TICKETS_ROUTES: readonly WebRoute[] = [
   { method: "POST", path: "/api/drafts", maxBytes: DRAFT_BYTES, handle: startDraft },
   { method: "GET", path: "/api/drafts/:id", handle: showDraft },
   { method: "POST", path: "/api/tickets", maxBytes: DRAFT_BYTES, handle: createTickets },
-  { method: "GET", path: "/api/tickets/:key", ticket: "key", handle: showTicket },
+  { method: "GET", path: "/api/tickets/:key", ticket: "key", reviewers: true, handle: showTicket },
   { method: "POST", path: "/api/tickets/:key", ticket: "key", maxBytes: DRAFT_BYTES, handle: updateTicket },
   { method: "GET", path: "/api/linear/usage", handle: showUsage },
   { method: "GET", path: "/api/repos/:repo/skills", handle: showSkills },

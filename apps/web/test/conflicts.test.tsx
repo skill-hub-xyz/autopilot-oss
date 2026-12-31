@@ -107,7 +107,7 @@ function fix(over: Partial<ConflictFix> = {}): ConflictFix {
   return {
     state: "fixing",
     by: "sample-approver",
-    model: "claude-sonnet-5-5",
+    model: "claude-sonnet-5-6",
     effort: "high",
     startedAt: ago(0),
     endedAt: null,
@@ -241,25 +241,25 @@ describe("Feature detail's Merge conflicts", () => {
       "backend #12 has merge conflicts with main. Claude fixes them first, then Autopilot merges it by itself once the checks on the fix's commit have passed. The fix's commit goes on top, and that is what gets merged.",
     );
     expect(confirm.textContent).not.toContain("the commit this page shows");
-    // Sonnet 5.5 at high effort unless the person picks.
+    // Sonnet 5.6 at high effort unless the person picks.
     const model = within(confirm).getByRole("combobox", { name: "Model for the fix" }) as HTMLSelectElement;
     const effort = within(confirm).getByRole("combobox", { name: "Effort for the fix" }) as HTMLSelectElement;
-    expect([model.value, effort.value]).toEqual(["claude-sonnet-5-5", "high"]);
-    fireEvent.change(model, { target: { value: "claude-opus-5-5" } });
+    expect([model.value, effort.value]).toEqual(["claude-sonnet-5-6", "high"]);
+    fireEvent.change(model, { target: { value: "claude-opus-5-6" } });
     fireEvent.change(effort, { target: { value: "max" } });
     expect(posts()).toEqual([]);
     fireEvent.click(within(confirm).getByRole("button", { name: "Fix conflicts and merge" }));
-    await waitFor(() => expect(posts()).toEqual([[`${FEATURE}/merge`, { pulls: [MERGE_BACKEND], model: "claude-opus-5-5", effort: "max" }]]));
+    await waitFor(() => expect(posts()).toEqual([[`${FEATURE}/merge`, { pulls: [MERGE_BACKEND], model: "claude-opus-5-6", effort: "max" }]]));
   });
 
   it("fixes a conflict alone where the page offers no merge, with the model and effort picked", async () => {
-    const fixing = conflict({ fix: fix({ model: "claude-opus-5-5", effort: "max" }) });
+    const fixing = conflict({ fix: fix({ model: "claude-opus-5-6", effort: "max" }) });
     const { reads, posts } = open(
       {
         [`GET ${CONFLICTS}`]: [
           { status: 200, body: conflicts() },
           { status: 200, body: conflicts([fixing]) },
-          { status: 200, body: conflicts([after({ fix: done({ model: "claude-opus-5-5", effort: "max" }) })]) },
+          { status: 200, body: conflicts([after({ fix: done({ model: "claude-opus-5-6", effort: "max" }) })]) },
         ],
         [`POST ${CONFLICTS}`]: { status: 200, body: { ...fixing, refused: null } },
       },
@@ -269,15 +269,15 @@ describe("Feature detail's Merge conflicts", () => {
     expect(box.textContent).toContain("Claude can merge main into the branch, resolve what conflicts, and build and test the result.");
     const model = within(box).getByRole("combobox", { name: "Model for the fix" }) as HTMLSelectElement;
     const effort = within(box).getByRole("combobox", { name: "Effort for the fix" }) as HTMLSelectElement;
-    expect([model.value, effort.value]).toEqual(["claude-sonnet-5-5", "high"]);
+    expect([model.value, effort.value]).toEqual(["claude-sonnet-5-6", "high"]);
     expect(within(box).getAllByRole("button").map((button) => button.textContent)).toEqual(["Fix conflicts"]);
 
-    fireEvent.change(model, { target: { value: "claude-opus-5-5" } });
+    fireEvent.change(model, { target: { value: "claude-opus-5-6" } });
     fireEvent.change(effort, { target: { value: "max" } });
     fireEvent.click(within(box).getByRole("button", { name: "Fix conflicts" }));
     expect(await within(box).findByText("Fixing conflicts")).toBeTruthy();
-    expect(posts()).toEqual([[CONFLICTS, { repo: BACKEND.repo, number: 12, sha: BEFORE, model: "claude-opus-5-5", effort: "max" }]]);
-    expect(box.textContent).toContain("Claude (Opus 5.5 · Max effort) is merging main into the branch and resolving what conflicts. It takes a few minutes.");
+    expect(posts()).toEqual([[CONFLICTS, { repo: BACKEND.repo, number: 12, sha: BEFORE, model: "claude-opus-5-6", effort: "max" }]]);
+    expect(box.textContent).toContain("Claude (Opus 5.6 · Max effort) is merging main into the branch and resolving what conflicts. It takes a few minutes.");
     expect(within(box).getByRole("link", { name: "Open the log" }).getAttribute("href")).toBe("/runners/agent-0123abcd");
     // No merge on offer: nothing is said of pressing one.
     expect(box.textContent).not.toContain("press Merge feature now");
@@ -301,7 +301,7 @@ describe("Feature detail's Merge conflicts", () => {
       "Passedgo build ./...",
       "Not runmake e2eIt needs a device.",
     ]);
-    expect(box.textContent).toContain("Fixed by Claude (Opus 5.5 · Max effort) in commit ccccccc");
+    expect(box.textContent).toContain("Fixed by Claude (Opus 5.6 · Max effort) in commit ccccccc");
     expect(box.textContent).toContain("main merged into the branch. Nothing was rebased or pushed over.");
     // The fix changed the pull request, with the page in view and nobody pressing anything: the
     // ticket is read again, a minute before its own time. What the card just read stands.
@@ -351,7 +351,7 @@ describe("Feature detail's Merge conflicts", () => {
 
     // The server met the conflict and started the fix: nothing is merged yet.
     await act(async () => answer.give({ status: 200, body: answered({ fixing: [{ repo: BACKEND.repo, number: 12 }] }) }));
-    expect(posts()).toEqual([[`${FEATURE}/merge`, { pulls: [MERGE_BACKEND], model: "claude-sonnet-5-5", effort: "high" }]]);
+    expect(posts()).toEqual([[`${FEATURE}/merge`, { pulls: [MERGE_BACKEND], model: "claude-sonnet-5-6", effort: "high" }]]);
     expect(
       await screen.findByText("Merge conflict detected in backend #12. Autopilot fixes it first, then merges once the fix's checks have passed."),
     ).toBeTruthy();
@@ -363,7 +363,7 @@ describe("Feature detail's Merge conflicts", () => {
     // The way to the fix's log, once its task is known.
     await waitFor(() => expect(reads(CONFLICTS)).toBe(2));
     expect((await within(box).findByRole("link", { name: "Open the log" })).getAttribute("href")).toBe("/runners/agent-0123abcd");
-    expect(stepNow(box)).toContain("Claude (Sonnet 5.5 · High effort) is merging main into the branch and resolving what conflicts.");
+    expect(stepNow(box)).toContain("Claude (Sonnet 5.6 · High effort) is merging main into the branch and resolving what conflicts.");
 
     // Fixed: it merges once the checks on the fix's commit have passed, and says what it waits on.
     let clock = NOW;
@@ -439,9 +439,9 @@ describe("Feature detail's Merge conflicts", () => {
     expect(within(box).queryByRole("combobox")).toBeNull();
     fireEvent.click(within(box).getByRole("button", { name: "Try again" }));
     const confirm = await screen.findByRole("group", { name: "Merge feature" });
-    fireEvent.change(within(confirm).getByRole("combobox", { name: "Model for the fix" }), { target: { value: "claude-opus-5-5" } });
+    fireEvent.change(within(confirm).getByRole("combobox", { name: "Model for the fix" }), { target: { value: "claude-opus-5-6" } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Fix conflicts and merge" }));
-    await waitFor(() => expect(posts()).toEqual([[`${FEATURE}/merge`, { pulls: [MERGE_BACKEND], model: "claude-opus-5-5", effort: "high" }]]));
+    await waitFor(() => expect(posts()).toEqual([[`${FEATURE}/merge`, { pulls: [MERGE_BACKEND], model: "claude-opus-5-6", effort: "high" }]]));
     await waitFor(() => expect(stepNow(box)).toContain("Now: Fixing the conflicts"));
   });
 
@@ -491,7 +491,30 @@ describe("Feature detail's Merge conflicts", () => {
     expect(within(box).getByRole("link", { name: "Open the log" })).toBeTruthy();
     fireEvent.click(within(box).getByRole("button", { name: "Try again" }));
     expect((await within(box).findByRole("alert")).textContent).toContain(`Claude was not asked. ${busy}`);
-    expect(posts()).toEqual([[CONFLICTS, { repo: BACKEND.repo, number: 12, sha: BEFORE, model: "claude-sonnet-5-5", effort: "high" }]]);
+    expect(posts()).toEqual([[CONFLICTS, { repo: BACKEND.repo, number: 12, sha: BEFORE, model: "claude-sonnet-5-6", effort: "high" }]]);
+  });
+
+  it("names a fix by the model it ran on, one no longer offered too, and asks again on a model offered now", async () => {
+    // Fixed on Sonnet 5.5, before the upgrade; a later failure on it, asked for again.
+    const earlier = { model: "claude-sonnet-5-5", effort: "xhigh" } as const;
+    open({ [`GET ${CONFLICTS}`]: { status: 200, body: conflicts([after({ fix: done(earlier) })]) } }, detail({ can: { merge: [], mergeWait: "backend #12: Checks are still running: build.", answer: false, requestChanges: true } }));
+    expect((await card()).textContent).toContain("Fixed by Claude (Sonnet 5.5 · Extra high effort) in commit ccccccc");
+    cleanup();
+
+    const failed = conflict({ fix: fix({ ...earlier, state: "failed", endedAt: ago(0), error: "Nothing was pushed." }) });
+    const { posts } = open(
+      {
+        [`GET ${CONFLICTS}`]: { status: 200, body: conflicts([failed]) },
+        [`POST ${CONFLICTS}`]: { status: 200, body: { ...failed, refused: "Every agent slot is in use: 2 of 2. Try again when a run ends." } },
+      },
+      detail({ can: { merge: [], mergeWait: "backend #12: Checks are still running: build.", answer: false, requestChanges: true } }),
+    );
+    const box = await card();
+    const model = within(box).getByRole("combobox", { name: "Model for the fix" }) as HTMLSelectElement;
+    expect([...model.options].map((option) => option.textContent)).toEqual(["Opus 5.6", "Sonnet 5.6", "Haiku 5.5"]);
+    fireEvent.click(within(box).getByRole("button", { name: "Try again" }));
+    await within(box).findByRole("alert");
+    expect(posts()).toEqual([[CONFLICTS, { repo: BACKEND.repo, number: 12, sha: BEFORE, model: "claude-sonnet-5-6", effort: "high" }]]);
   });
 
   it("says why Autopilot does not fix one, and offers the fix alone where the page has no merge to offer", async () => {

@@ -11,6 +11,7 @@ import {
 import type { TaskSummary } from "@autopilot/connectors/aws";
 import type { WorkflowRun } from "@autopilot/connectors/github-actions";
 import { safeReason } from "../../errors";
+import { UpstreamError } from "../../home";
 import { json, type HttpResponse } from "../../http";
 import type { Deps } from "../../ports";
 import { checkRepos } from "../../repo-checks";
@@ -18,7 +19,7 @@ import { readUsageWindow } from "../../usage-rollup";
 import type { WebCall } from "../route";
 import { runLimit } from "../settings/runs-at-once";
 import { FlakyBusy, FlakyUnreadable, actionsOf, durationsOf, flakyIds, readRuns, writeFlaky } from "./actions";
-import { agentRows, scanAgents, workerTrigger } from "./agents";
+import { agentRows, draftRunsOf, scanAgents, workerTrigger } from "./agents";
 import { failedRunDetail } from "./failed-run";
 import { ticketIdFor } from "./linear-tickets";
 import { together } from "./memory";
@@ -106,8 +107,11 @@ function checkTicketsKnown(deps: Deps): RunnersData["checkTickets"] {
   return [...known].map(([repo, ticket]) => ({ repo, ...ticket }));
 }
 
-/** GET /api/runners. Never fails as a whole: each source says how it stands. */
-export async function runnersData(deps: Deps): Promise<RunnersData> {
+/**
+ * GET /api/runners. Never fails as a whole: each source says how it stands. With it, the run of
+ * each listed worker row that may be a draft, by the row's id, for the cut to the view (team/shown.ts).
+ */
+export async function runnersData(deps: Deps): Promise<{ data: RunnersData; drafts: ReadonlyMap<string, string> }> {
   const now = deps.now();
   const [repoRuns, agents, used, limit, ecs, readiness, flaky, window] = await Promise.all([
     Promise.all(repositories().map(async (target) => ({ repo: target.key, ...(await readRuns(deps, target.key, READ)) }))),
@@ -190,8 +194,10 @@ export async function runnersData(deps: Deps): Promise<RunnersData> {
   const failed = actions
     .filter(({ status }) => status === "failed")
     .sort((a, b) => Date.parse(b.run.createdAt) - Date.parse(a.run.createdAt));
+  const listedIds = new Set(rows.map((row) => row.id));
+  const drafts = new Map([...draftRunsOf(agents.scan, ecs)].filter(([id]) => listedIds.has(id)));
 
-  return {
+  const data: RunnersData = {
     agentsActive: used === null ? null : { used, total: limit },
     ciRunning: everyRepo ? actions.filter(({ status }) => status === "running" || status === "queued").length : null,
     failed24h: everyRepo
@@ -216,6 +222,7 @@ export async function runnersData(deps: Deps): Promise<RunnersData> {
     used: window,
     generatedAt: new Date(now).toISOString(),
   };
+  return { data, drafts };
 }
 
 /** The error a failed call to a service answers with: the web app names the service. */
@@ -301,7 +308,8 @@ export async function rerunJob(call: WebCall): Promise<HttpResponse> {
     await deps.ui.ops.actions(token.token, target.owner, target.name).rerunJob(jobId);
   } catch (error) {
     deps.recent.note(what, `${target.name}: the job could not be re-run: ${safeReason(error)}`);
-    return upstream("GitHub");
+    // Whose the run's ticket is may be what could not be read (team/mine.ts): Linear, or AWS.
+    return upstream(error instanceof UpstreamError ? error.connector : "GitHub");
   } finally {
     if (lease && !sent) await releaseRerunLease(objects, lease, deps.now());
   }
@@ -313,8 +321,11 @@ export async function rerunJob(call: WebCall): Promise<HttpResponse> {
 
 /**
  * POST /api/runners/flaky: marks a run as flaky, or takes the mark off. Only a run GitHub has
- * is marked. Saved marks that cannot be read are never written over, and a mark made at the
- * same moment is kept.
+ * is marked. A member marks, and takes the mark off, only a run of their own ticket, or of one
+ * that is nobody's, or of no ticket, as a re-run (rerunJob): the run is read from GitHub, and its
+ * ticket found from its branch and title. An admin may take the mark off without the read, so a
+ * run GitHub no longer has can be cleared. Saved marks that cannot be read are never written
+ * over, and a mark made at the same moment is kept.
  */
 export async function markFlaky(call: WebCall): Promise<HttpResponse> {
   const what = "POST /api/runners/flaky";
@@ -327,13 +338,17 @@ export async function markFlaky(call: WebCall): Promise<HttpResponse> {
   if (!deps.ui.store || !deps.ui.ops.writes) {
     return json(409, { error: "Autopilot has no bucket to keep the setting in yet" });
   }
-  if (body.flaky) {
+  if (body.flaky || call.who.role !== "admin") {
     try {
       const run = await (await actionsOf(deps, parsed.repo)).run(parsed.runId);
       if (!run) return json(404, { error: "no such run" });
+      // A run of another person's ticket's branch: a member is told whose it is (web/team/mine.ts).
+      const refused = await refuseOthers(call, ticketKeysIn([run.branch ?? "", run.title], deps.env.teamKey)[0] ?? null);
+      if (refused) return refused;
     } catch (error) {
-      deps.recent.note(what, `${targetOf(parsed.repo).name}: the run could not be looked up: ${safeReason(error)}`);
-      return upstream("GitHub");
+      deps.recent.note(what, `${targetOf(parsed.repo).name}: the run could not be looked up: ${safeReason(error instanceof UpstreamError ? error.cause : error)}`);
+      // Whose the run's ticket is may be what could not be read (team/mine.ts): Linear, or AWS.
+      return upstream(error instanceof UpstreamError ? error.connector : "GitHub");
     }
   }
   try {

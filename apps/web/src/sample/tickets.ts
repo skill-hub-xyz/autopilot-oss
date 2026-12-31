@@ -3,8 +3,10 @@
  * an address is on example.com.
  *
  * A draft takes a few seconds here, where the real one takes minutes. `?sample=error` makes
- * drafting fail, and `?sample=slow` makes it take longer.
+ * drafting fail, and `?sample=slow` makes it take longer. `/new?draft=5e6f7a8b9c0d&sample=member`
+ * is another person's draft: the member is refused it, as the server refuses it.
  */
+import { NOT_YOUR_RUN } from "@autopilot/core/screens";
 import type {
   CreatedTickets,
   DraftFields,
@@ -17,6 +19,8 @@ import type {
   TicketView,
 } from "../api/types";
 import type { SampleRoute } from "./registry";
+import { SAMPLE_OWN_DRAFTS } from "./run-log";
+import { sampleRole, sampleSignedInAs } from "./team";
 
 const LINEAR = "https://example.com/linear";
 
@@ -70,6 +74,19 @@ const TICKETS: Record<string, Omit<TicketView, "generatedAt">> = {
     repo: "web",
     readiness: "needs_input",
     reason: "Too short to act on",
+    closed: false,
+    labelled: false,
+  },
+  // Sent with Start after: it waits in the Queue for the saved-views stack (waits.ts).
+  "ENG-970": {
+    key: "ENG-970",
+    title: "[FE-web] Let an admin pin a shared view for the whole team",
+    description:
+      "An admin can pin one shared view so everyone in the workspace opens it first.\n\nDone when:\n- [ ] An admin can pin and unpin a shared view\n- [ ] Everyone opens the pinned view first",
+    url: `${LINEAR}/ENG-970`,
+    repo: "web",
+    readiness: "ready",
+    reason: "Has acceptance criteria",
     closed: false,
     labelled: false,
   },
@@ -261,7 +278,11 @@ export const TICKETS_SAMPLES: readonly SampleRoute[] = [
   {
     method: "GET",
     path: "/api/drafts/:id",
-    answer({ params }) {
+    answer({ params, scenario }) {
+      const asker = SAMPLE_OWN_DRAFTS[params.id ?? ""];
+      if (asker !== undefined && sampleRole(scenario) !== "admin" && asker !== sampleSignedInAs(scenario)) {
+        return { status: 403, body: { error: NOT_YOUR_RUN } };
+      }
       const sample = drafts.get(params.id ?? "");
       if (sample === undefined) return { status: 404, body: { error: "no such draft" } };
       return { status: 200, body: stateOf(sample) };

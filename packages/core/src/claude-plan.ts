@@ -130,8 +130,15 @@ export interface OwnTokenSaid {
 /** The refusal when the install's AWS role may not keep personal tokens yet. */
 export const OWN_TOKEN_NOT_ALLOWED = "the install cannot keep personal tokens yet";
 
+/**
+ * The refusal when another save or removal of the person's own token (or of their GitHub
+ * permission) is under way, and did not end within a short wait: the same as Settings, Connectors'.
+ */
+export const OWN_TOKEN_BUSY = "another change is being saved";
+
 /** A refusal of a save, a removal or a test of a person's own token, as the page says it. */
 export const OWN_TOKEN_REFUSED: Readonly<Record<string, string>> = {
+  [OWN_TOKEN_BUSY]: "Another change is being saved. Try again in a moment.",
   "not the right shape": "That is not a Claude token: it starts with sk-ant-. Make one with claude setup-token in your own terminal.",
   [OWN_TOKEN_NOT_ALLOWED]:
     "This install cannot keep personal tokens yet: its AWS permissions lack it. An admin applies the change in the install guide. Nothing was changed, and the shared token keeps working.",

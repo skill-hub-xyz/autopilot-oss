@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { TASK_KINDS } from "@autopilot/core";
 import { ClaudeAccess, ClaudeSignIn, claudeCheck, verdictOf } from "../src/claude-access";
-import { CLAUDE_API, REFUSED_KEYS, REFUSED_OTHERS, startRelay, withoutOAuthBeta, type Relay, type RelaySeen } from "../src/claude-relay";
+import { CLAUDE_API, REFUSED_KEYS, REFUSED_OTHERS, isRelayedPath, startRelay, withoutOAuthBeta, type Relay, type RelaySeen } from "../src/claude-relay";
 import { claudeEnv, runClaude, signedInAs } from "../src/claude";
 import { UsageTally } from "../src/usage";
 import type { EventInput, Events } from "../src/emit";
@@ -161,6 +161,44 @@ describe("the relay", () => {
     expect(one!.headers.host).toBe(new URL(up.url).host);
     // The count of tokens is passed too.
     expect((await ask(relay, { path: "/v1/messages/count_tokens?beta=true" })).status).toBe(200);
+  });
+
+  it("passes the Messages API and paths under it, and nothing that climbs out or starts a batch", async () => {
+    const up = await withStandIn((_req, res) => res.end("{}"));
+    const relay = await relayTo(up.url);
+    const passed = ["/v1/messages", "/v1/messages/count_tokens", "/v1/messages/some_new_path", "/v1/messages/a/b", "/v1/messages/a-1/b_2/c/D?beta=true"];
+    for (const where of passed) expect((await ask(relay, { path: where })).status, where).toBe(200);
+    expect(up.seen.map((one) => one.url)).toEqual(passed);
+
+    const refused: [string, string][] = [
+      ["POST", "/v1/messages/batches"],
+      ["POST", "/v1/messages/batches/x/cancel"],
+      ["POST", "/v1/messages/batches?beta=true"],
+      ["POST", "/v1/messages/Batches"],
+      ["POST", "/v1/messages/BATCHES/x/cancel"],
+      ["POST", "/v1/messages/../models"],
+      ["POST", "/v1/messages/%2e%2e/files"],
+      ["POST", "/v1/messages/a.b"],
+      ["POST", "/v1/messages//x"],
+      ["POST", "/v1/messages/"],
+      ["POST", "/v1/messages/a/"],
+      ["POST", "/v1/messagesx"],
+      ["POST", "/v1/models"],
+      ["POST", "/v1/messages/a/b/c/d/e"],
+      ["POST", `/v1/messages/${"a".repeat(65)}`],
+      ["GET", "/v1/messages/count_tokens"],
+      ["GET", "/v1/messages/some_new_path"],
+    ];
+    for (const [method, where] of refused) expect((await ask(relay, { method, path: where })).status, `${method} ${where}`).toBe(404);
+    expect(up.seen).toHaveLength(passed.length);
+    expect([...relay.refused.values()].reduce((sum, count) => sum + count, 0)).toBe(refused.length);
+    expect([...relay.refused.keys()]).toContain("POST /v1/messages/batches/x/cancel");
+    expect([...relay.refused.keys()]).toContain("GET /v1/messages/some_new_path");
+
+    expect(isRelayedPath("/v1/messages")).toBe(true);
+    expect(isRelayedPath("/v1/messages/batches_x")).toBe(true);
+    expect(isRelayedPath("/v1/messages/batches")).toBe(false);
+    expect(isRelayedPath("/V1/messages")).toBe(false);
   });
 
   it("refuses a wrong or missing made-up token, and never sends the real one", async () => {
@@ -802,7 +840,7 @@ describe("when the sign-in is decided", () => {
 
   it("needs a Claude token to start only for a kind that runs Claude Code, and not for the test of Claude and Codex", () => {
     const needing = ["run", ...TASK_KINDS].filter((kind) => needsClaudeToken(kind));
-    expect(needing.sort()).toEqual(["conflicts", "draft", "explain", "plan-read", "run"]);
+    expect(needing.sort()).toEqual(["conflicts", "draft", "explain", "model-check", "plan-read", "queue-order", "run"]);
     // Every kind that runs Claude Code is among them, but the test, which says on its result that there is none.
     expect(CLAUDE_KINDS.filter((kind) => !needsClaudeToken(kind))).toEqual(["connector-test"]);
     for (const kind of ["review", "scan", "advisories", "mcp-test", "skill-reading", "runner-check"]) expect(needsClaudeToken(kind), kind).toBe(false);

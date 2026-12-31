@@ -129,7 +129,8 @@ describe("the setting", () => {
   it("reads settings from before the same, and a kept default no longer on as none", () => {
     const at = "2026-12-01T00:00:00.000Z";
     const before = readSkillsSettings({ v: 1, repos: { "example-org/web": { ...base, by: "dev-lee", at } } });
-    expect(repoSkillSettingsIn(before, "example-org/web")).toEqual(base);
+    // Saved before ids: each name stands for the record of that name in the library when it was saved.
+    expect(repoSkillSettingsIn(before, "example-org/web")).toEqual({ ...base, importedUpTo: at });
     const odd = readSkillsSettings({ v: 1, repos: { "example-org/web": { ...defaultRepoSkillSettings(), defaultImport: "safe-migrations", by: "dev-lee", at } } });
     expect(odd).not.toBeNull();
     expect(repoSkillSettingsIn(odd, "example-org/web")).not.toHaveProperty("defaultImport");

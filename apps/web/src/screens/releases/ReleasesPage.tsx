@@ -247,7 +247,7 @@ function ReleaseItem({
       <p className="caption">
         <time dateTime={release.at}>{formatAgo(release.at, now)}</time> · {VIA[release.via]}
         {release.pulls.length > 0 && ` · ${plural(release.pulls.length, "pull request")}`}
-        {newest?.mergedBy && ` · merged by ${newest.mergedBy}`}
+        {newest?.mergedBy && (newest.autoMerged ? ` · merged by Autopilot, in ${newest.mergedBy}'s name` : ` · merged by ${newest.mergedBy}`)}
         {release.branch !== null && ` · from ${release.branch}`}
       </p>
       <p className="releases__outcome">

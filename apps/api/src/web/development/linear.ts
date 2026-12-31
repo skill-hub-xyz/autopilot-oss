@@ -51,9 +51,10 @@ export interface FeatureLinear {
   feature(key: string): Promise<FeatureIssue | null>;
   /**
    * One comment, by its id: the ticket it is on and when it was made. Null when Linear has no
-   * such comment. Throws when Linear cannot be asked: not knowing is not "not there".
+   * such comment. Throws when Linear cannot be asked: not knowing is not "not there". With the
+   * ticket's id, Autopilot's own record of its notes and posts answers (own-notes.ts).
    */
-  comment(id: string): Promise<{ issueId: string | null; createdAt: string } | null>;
+  comment(id: string, issueId?: string): Promise<{ issueId: string | null; createdAt: string } | null>;
   /** The kind of state the ticket is in now, such as "started". Null when Linear has no such ticket. */
   stateOf(issueId: string): Promise<string | null>;
   /**

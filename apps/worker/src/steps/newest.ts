@@ -7,6 +7,7 @@ import { throughLimit } from "./plan-limit";
 import { NO_EVENTS } from "../emit";
 import type { ExecOptions, ExecResult } from "../exec";
 import { newMark, type AgentReport } from "../prompt";
+import { ticketFilesFor } from "../ticket-files";
 import { pullIsOver, pushBranch, type OpenPull } from "./branch";
 import { CONFLICT_MARKER, collectAndCommit, trackedButIgnored, type SetAside } from "./commit";
 import { oneLine, type StepKit } from "./kit";
@@ -600,13 +601,17 @@ export async function mergeWithClaude(kit: StepKit, at: MergePlace): Promise<Mer
 
   // At the plan's usage limit it waits for the reset, and carries on (plan-limit.ts).
   const doing = `Claude Code is merging ${main} into the branch`;
-  const claude = await throughLimit(kit, { prompt: mergePrompt(at, newMark()), resumed: false, until: ctx.deadlineAt, doing, besideSession: at.alive, step: "merge" }, async (asked) => runClaude(ctx.exec, {
+  // The ticket's pictures and files stay for this step too (ticket-files.ts).
+  const mark = newMark();
+  const given = await ticketFilesFor(ctx, mark);
+  const claude = await throughLimit(kit, { prompt: `${mergePrompt(at, mark)}${given.note}`, resumed: false, until: ctx.deadlineAt, doing, besideSession: at.alive, step: "merge" }, async (asked) => runClaude(ctx.exec, {
     command: ctx.claudeCommand,
     cwd: copy,
     uid: ctx.agent.uid,
     gid: ctx.agent.gid,
     env: claudeEnv({ home: ctx.agent.home, path: ctx.path, signIn: await ctx.claude.signIn(), scrub: ctx.scrubEnv, testDatabase: at.testDatabase }),
     prompt: asked,
+    ...(given.readOnlyDirs ? { readOnlyDirs: given.readOnlyDirs } : {}),
     timeoutMs: kit.within(ctx.deadlineAt - ctx.now()),
     ...(ctx.quietMs === undefined ? {} : { quietMs: ctx.quietMs }),
     model: ctx.claudeModel,
@@ -1040,14 +1045,18 @@ export async function lookAgain(kit: StepKit, at: LookAgainPlace, brought: Merge
   events.emit({ kind: "run", title: doing, doing });
   // At the plan's usage limit it waits for the reset, and carries on: in the session when it
   // looks there, afresh otherwise (plan-limit.ts).
+  // The ticket's pictures and files stay for this step too: the work is checked against them (ticket-files.ts).
+  const mark = newMark();
+  const given = await ticketFilesFor(ctx, mark);
   const ask = (fresh: boolean) =>
-    throughLimit(kit, { prompt: lookAgainPrompt(at.input, brought, { fresh, onBranch: at.onBranch }, newMark()), resumed: !fresh, until: at.until, doing, step: "look_again" }, async (asked) => runClaude(ctx.exec, {
+    throughLimit(kit, { prompt: `${lookAgainPrompt(at.input, brought, { fresh, onBranch: at.onBranch }, mark)}${given.note}`, resumed: !fresh, until: at.until, doing, step: "look_again" }, async (asked) => runClaude(ctx.exec, {
       command: ctx.claudeCommand,
       cwd: at.agentRepo,
       uid: ctx.agent.uid,
       gid: ctx.agent.gid,
       env: claudeEnv({ home: ctx.agent.home, path: ctx.path, signIn: await ctx.claude.signIn(), scrub: ctx.scrubEnv, testDatabase: at.testDatabase }),
       prompt: asked,
+      ...(given.readOnlyDirs ? { readOnlyDirs: given.readOnlyDirs } : {}),
       timeoutMs: kit.within(left()),
       ...(ctx.quietMs === undefined ? {} : { quietMs: ctx.quietMs }),
       model: ctx.claudeModel,

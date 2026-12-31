@@ -344,7 +344,7 @@ function readKept(value: unknown): KeptReading | null {
 export const keptFrom = (kept: KeptReading | null): ReadingFrom | null =>
   kept === null ? null : { kind: kept.from ?? "run", ticket: kept.ticket ?? null };
 
-/** The document as kept, checked. Null when it is not one: it is then started again. */
+/** The document as kept, checked. Null when it is not one: it is copied aside, then started again (apps/api's addKept). */
 export function readPlanLimitDoc(value: unknown): PlanLimitDoc | null {
   if (!isRecord(value) || value.v !== 1 || !Array.isArray(value.readings) || !Array.isArray(value.ids)) return null;
   const latest = value.latest === null ? null : readKept(value.latest);

@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   LIBRARY_SKILL_NAME,
   MANIFEST_FILE,
+  MAX_REPO_SKILLS,
   bindingName,
   chooseSkill,
   defaultRunSkills,
@@ -110,6 +111,7 @@ export async function stageSkills(repo: string, staging: string): Promise<Staged
   const leftOut: string[] = [];
   let files = 0;
   let bytes = 0;
+  let looked = 0;
   const entries = (await readdir(root, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : 1));
   for (const entry of entries) {
     if (entry.isSymbolicLink()) {
@@ -119,6 +121,13 @@ export async function stageSkills(repo: string, staging: string): Promise<Staged
     if (!entry.isDirectory()) continue;
     if (!SKILL_FOLDER.test(entry.name)) {
       leftOut.push(`${oneLine(entry.name)}: not a name a skill can have`);
+      continue;
+    }
+    // Only the first folders that hold a SKILL.md are looked at: Autopilot's pages read the same
+    // ones (MAX_REPO_SKILLS), so the names they check are all the names a run could give.
+    const skillFile = await lstat(path.join(root, entry.name, "SKILL.md")).catch(() => null);
+    if (skillFile !== null && !skillFile.isDirectory() && ++looked > MAX_REPO_SKILLS) {
+      leftOut.push(`${entry.name}: more skills than a run is given`);
       continue;
     }
     const found: Found[] = [];

@@ -137,6 +137,10 @@ describe("the Usage page from the daily sums", () => {
     expect(waits.byWindow).toEqual([{ window: "five_hour", ms: HOUR }]);
     expect(waits.byHourUtc[11]).toBe(HOUR);
     expect(waits.tickets).toEqual([{ key: "ENG-2", title: null, ms: HOUR }]);
+    // Each day keeps its own hours, so the screen can put each in that day's own clock.
+    expect(waits.byDay).toHaveLength(1);
+    expect(waits.byDay[0]!.byHour).toHaveLength(24);
+    expect(waits.byDay[0]!.byHour![11]).toBe(HOUR);
   });
 
   it("lists the five tickets that waited longest in the period, with their titles", () => {

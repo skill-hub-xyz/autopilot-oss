@@ -138,7 +138,11 @@ export interface UsagePage {
   steps: PageCut[];
   waits: {
     ms: number;
-    byDay: { day: string; ms: number }[];
+    /**
+     * Each day with a wait, and its waits by hour in UTC (24 numbers), so the screen puts each
+     * day's hours in that day's own clock. `byHour` is left out by an older control function.
+     */
+    byDay: { day: string; ms: number; byHour?: number[] }[];
     byWindow: { window: string; ms: number }[];
     byHourUtc: number[];
     /** The USAGE_PAGE_WAITED tickets that waited longest in the period. Empty before they were kept. */
@@ -508,11 +512,11 @@ export function usagePage(doc: UsageRollup | null, nowMs: number, days: UsagePer
   // Waits on the limit.
   const byHourUtc = Array.from({ length: 24 }, () => 0);
   const byWindow = new Map<string, number>();
-  const byDay: { day: string; ms: number }[] = [];
+  const byDay: { day: string; ms: number; byHour: number[] }[] = [];
   const waited = new Map<string, number>();
   for (const day of inPeriod) {
     if (!day.waits) continue;
-    byDay.push({ day: day.day, ms: day.waits.ms });
+    byDay.push({ day: day.day, ms: day.waits.ms, byHour: [...day.waits.byHour] });
     for (const one of day.waits.tickets ?? []) waited.set(one.key, (waited.get(one.key) ?? 0) + one.ms);
     day.waits.byHour.forEach((ms, hour) => (byHourUtc[hour] = (byHourUtc[hour] ?? 0) + ms));
     for (const [window, ms] of Object.entries(day.waits.byWindow)) byWindow.set(window, (byWindow.get(window) ?? 0) + ms);

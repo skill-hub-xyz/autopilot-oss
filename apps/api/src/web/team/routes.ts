@@ -3,6 +3,7 @@ import { json, type HttpResponse } from "../../http";
 import { moveStamp } from "../../stamp";
 import type { WebCall, WebRoute } from "../route";
 import { CLAUDE_TOKEN_ROUTES, ownTokenView } from "./claude-token";
+import { GITHUB_TOKEN_ROUTES, githubView } from "./github-token";
 import { emailsAccess, relink, whyUnlinked } from "./link";
 import { keptMembers, refreshMembers, teamOrg } from "./members";
 import { teamNumbers } from "./numbers";
@@ -32,7 +33,7 @@ async function showTeam(call: WebCall): Promise<HttpResponse> {
   await refreshMembers(deps);
   const relinked = await relink(deps, call.web);
   const { kept, people, linear } = await teamNow(call);
-  const org = teamOrg();
+  const org = await teamOrg(deps);
   const emails = emailsAccess(kept, people);
   const team = teamOf({ web: call.web, kept, people, linear, why: whyUnlinked(linear === null ? null : relinked) });
   const numbers = await teamNumbers(deps, team);
@@ -50,16 +51,21 @@ async function showTeam(call: WebCall): Promise<HttpResponse> {
   return json(200, answer);
 }
 
-/** GET /api/settings/account: the person's own row, and who the admins are. */
+/**
+ * GET /api/settings/account: the person's own row, who the admins are, their own Claude token,
+ * and whether Autopilot acts as them on GitHub (checked with GitHub when the last check is old).
+ * Only ever the caller's own: nothing of another person's tokens is shown to anyone, admins too.
+ */
 async function showAccount(call: WebCall): Promise<HttpResponse> {
   const { deps, who } = call;
   const { people, linear, team } = await teamNow(call);
   const me = team.find((one) => one.id === who.id) ?? selfRow(call, people, linear);
   const answer: AccountData = {
     me: { ...me, role: who.role, name: me.name ?? who.name, avatarUrl: me.avatarUrl ?? who.avatarUrl },
-    org: teamOrg(),
+    org: await teamOrg(deps),
     admins: team.filter((one) => one.role === "admin").map((one) => ({ login: one.login, name: one.name })),
     claude: await ownTokenView(deps, who.id, who.login, people),
+    github: await githubView(deps, who, people),
     generatedAt: new Date(deps.now()).toISOString(),
   };
   return json(200, answer);
@@ -167,4 +173,5 @@ export const TEAM_ROUTES: readonly WebRoute[] = [
   { method: "GET", path: "/api/settings/account", handle: showAccount },
   { method: "POST", path: "/api/people/:id/linear", admin: true, handle: linkLinear },
   ...CLAUDE_TOKEN_ROUTES,
+  ...GITHUB_TOKEN_ROUTES,
 ];

@@ -21,7 +21,9 @@ export type {
   RepoCheck,
   RepoKey,
   RepoReadiness,
+  ReviewAsk,
   Role,
+  SetAsideWait,
   Session,
   SetupItem,
   SetupKey,
@@ -29,6 +31,7 @@ export type {
   Summary,
   TicketPart,
   TicketRow,
+  WaitFrom,
 } from "@autopilot/core/web";
 
 /** The screens' contracts, one file per area in `packages/core/src/screens/`. */

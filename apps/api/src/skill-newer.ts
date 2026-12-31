@@ -28,7 +28,7 @@ import { SkillReadRefused, SkillSourceReader, type NewestCommit } from "@autopil
 import { safeReason } from "./errors";
 import { launchTask } from "./launch";
 import type { Deps } from "./ports";
-import { readImportedOnly } from "./skill-imports";
+import { canonicalJson, readImportedOnly } from "./skill-imports";
 import { moveStamp } from "./stamp";
 import type { ConditionalObjects } from "./web/settings/lease";
 
@@ -74,13 +74,15 @@ export async function readKeptNewer(objects: Pick<ConditionalObjects, "getJsonTa
 
 /**
  * Changes what the checks learned, over the version read: `change` is made again on a newer
- * version when another write came first. False when it kept losing.
+ * version when another write came first. False when it kept losing, or when `change` says the
+ * document moved on from what its result was worked out from (null): nothing is written then.
  */
-export async function changeNewer(deps: Deps, objects: Objects, change: (doc: NewerDoc) => NewerDoc): Promise<boolean> {
+export async function changeNewer(deps: Deps, objects: Objects, change: (doc: NewerDoc) => NewerDoc | null): Promise<boolean> {
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt > 0) await deps.sleep(150 * attempt);
     const kept = await readKeptNewer(objects);
     const next = change(kept.doc);
+    if (next === null) return false;
     // Never a document that would not read back.
     if (readNewerDoc(next) === null) {
       deps.recent.note(WHERE, "a change was not written: it would not read back");
@@ -91,6 +93,13 @@ export async function changeNewer(deps: Deps, objects: Objects, change: (doc: Ne
   }
   return false;
 }
+
+/**
+ * Whether an import's check in the document is still the one a result was worked out from: a
+ * result is applied only then, so a slower reader or tick never writes over what another learned
+ * meanwhile (a later commit, a person's read, a commit found to change nothing).
+ */
+export const sameCheck = (now: NewerCheck | undefined, from: NewerCheck | undefined): boolean => canonicalJson(now ?? null) === canonicalJson(from ?? null);
 
 /** The doc with one check put in the place of its import's, and checks of imports no longer live dropped. */
 export function withCheck(doc: NewerDoc, check: NewerCheck, live?: readonly Pick<ImportedSkillRecord, "name">[]): NewerDoc {
@@ -122,28 +131,32 @@ export async function newerTick(deps: Deps, token: () => Promise<string | null>)
     if (due.length === 0) return "";
     const key = await token().catch(() => null);
     const began = deps.now();
-    const results: NewerCheck[] = [];
+    const results: { check: NewerCheck; from: NewerCheck | undefined }[] = [];
     let pausedUntil: string | null = null;
     let found = 0;
     for (const record of due) {
       if (deps.now() - began > NEWER_TICK_BUDGET_MS || pausedUntil !== null) break;
-      const before = checkOf(kept.doc, record) ?? freshCheck(record);
+      const from = checkOf(kept.doc, record);
+      const before = from ?? freshCheck(record);
       const asked = await askOnce(deps, record, before, key);
       if ("pause" in asked) {
         pausedUntil = new Date(deps.now() + asked.pause * 60_000).toISOString();
         break;
       }
       if (newerOf(record, asked.check) !== null && newerOf(record, before) === null) found++;
-      results.push(asked.check);
+      results.push({ check: asked.check, from });
     }
     const written = await changeNewer(deps, objects, (doc) => {
       let next: NewerDoc = { ...doc, pausedUntil: pausedUntil ?? (doc.pausedUntil !== null && Date.parse(doc.pausedUntil) > deps.now() ? doc.pausedUntil : null) };
-      for (const check of results) {
-        // What a person read meanwhile stays: the tick writes only what it learned.
+      for (const { check, from } of results) {
+        // What a person read, or another learned, meanwhile stays: the tick writes what it learned
+        // only over the check it asked from, and leaves one that changed since as it is.
         const theirs = next.checks.find((one) => one.name === check.name && one.source === check.source);
-        next = withCheck(next, { ...check, fetched: theirs?.fetched ?? check.fetched }, live);
+        if (!sameCheck(theirs, from)) continue;
+        next = withCheck(next, check, live);
       }
-      return next;
+      // Checks of imports no longer live go, as each write of a check drops them.
+      return { ...next, checks: next.checks.filter((one) => live.some((record) => record.name === one.name)) };
     });
     if (!written) deps.recent.note(WHERE, "what the checks learned could not be written; they ask again next time");
     if (found > 0) await moveStamp(deps).catch(() => undefined);

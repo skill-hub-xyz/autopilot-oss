@@ -108,6 +108,20 @@ describe("comparing two copies of a skill", () => {
     expect(compared.files.find((one) => one.path === "old.md")).toMatchObject({ status: "changed", program: true, wasProgram: false, lines: [] });
   });
 
+  it("shows every line of a removed text file however long, or says it is left out", () => {
+    const long = Array.from({ length: DIFF_LIMITS.lines + 1 }, (_, i) => `step ${i}`).join("\n");
+    const compared = compareCopies([file("SKILL.md", "a\n"), file("references/long.md", long)], [file("SKILL.md", "a\n")]);
+    const removed = compared.files.find((one) => one.path === "references/long.md")!;
+    expect(removed).toMatchObject({ status: "removed", whole: null });
+    expect(removed.lines).toHaveLength(DIFF_LIMITS.lines + 1);
+    expect(removed.lines![DIFF_LIMITS.lines]).toEqual({ kind: "del", old: DIFF_LIMITS.lines + 1, new: null, text: `step ${DIFF_LIMITS.lines}` });
+    expect(differenceText(compared, 10_000_000)).toContain(`- step ${DIFF_LIMITS.lines}`);
+    // Past the bound on the comparison's size, it is said as left out, never as shown whole.
+    const bounded = compareCopies([file("SKILL.md", "a\n"), file("references/long.md", long)], [file("SKILL.md", "a\n")], 1_000);
+    expect(bounded.files[0]).toMatchObject({ path: "references/long.md", left: true, lines: null, whole: null });
+    expect(differenceText(bounded, 10_000_000)).toContain("(left out: the difference is longer than Autopilot shows;");
+  });
+
   it("shows a file too large or too different whole, as it now is", () => {
     const a = Array.from({ length: 3000 }, (_, i) => `a${i}`).join("\n");
     const b = Array.from({ length: 3000 }, (_, i) => `b${i}`).join("\n");
@@ -133,6 +147,27 @@ describe("comparing two copies of a skill", () => {
     expect(text).toContain("(left out: the difference is longer than Autopilot shows;");
     // Under the bound nothing is left out.
     expect(compareCopies([file("SKILL.md", "a\n")], [file("SKILL.md", "b\n")]).files[0]!.left).toBeUndefined();
+  });
+
+  it("bounds the work of a comparison as a whole: many files too different to compare are left out once it is spent, SKILL.md first compared", () => {
+    // Two copies of 200 files of about 2,500 short lines each, every line different.
+    const lines = (seed: string) => Array.from({ length: 2_500 }, (_, i) => `${seed}${i}`).join("\n");
+    const before = [file("SKILL.md", "one\ntwo\n"), ...Array.from({ length: 199 }, (_, i) => file(`refs/${String(i).padStart(3, "0")}.md`, lines("a")))];
+    const after = [file("SKILL.md", "one\nthree\n"), ...Array.from({ length: 199 }, (_, i) => file(`refs/${String(i).padStart(3, "0")}.md`, lines("b")))];
+    const began = Date.now();
+    const compared = compareCopies(before, after);
+    expect(Date.now() - began).toBeLessThan(3_000);
+    expect(compared.files).toHaveLength(200);
+    expect(compared.files[0]).toMatchObject({ path: "SKILL.md", lines: expect.any(Array) });
+    const left = compared.files.filter((one) => one.left);
+    // The first few are compared (too different: shown whole), the rest left out, each still named.
+    expect(left.length).toBeGreaterThan(150);
+    for (const one of left) expect(one).toMatchObject({ status: "changed", lines: null, whole: null });
+    expect(compared.files[1]).toMatchObject({ lines: null, whole: lines("b") });
+    // One file at the limits is always compared whole.
+    const edge = Array.from({ length: DIFF_LIMITS.lines }, (_, i) => `line ${i}`);
+    const edited = edge.map((line, i) => (i % 4 === 0 && i < 4 * 700 ? `${line} changed` : line));
+    expect(compareCopies([file("SKILL.md", edge.join("\n"))], [file("SKILL.md", edited.join("\n"))]).files[0]!.lines).not.toBeNull();
   });
 
   it("gives Codex the difference as plain marked lines, cut at its bound with a line that says so", () => {

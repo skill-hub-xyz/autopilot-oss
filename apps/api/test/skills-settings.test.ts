@@ -130,7 +130,7 @@ describe("Settings → Skills, kept", () => {
 
   it("keeps a save for its repository only, and answers the tab read again", async () => {
     const { deps, s3 } = ready();
-    const settings = changed({ invariants: "docs/invariants.md", sameKindAllowed: true, bindings: { ...defaultRepoSkillSettings().bindings, author: { model: "claude-sonnet-5-5", effort: "high" }, codeReviewer: { model: "default", effort: "xhigh" } } });
+    const settings = changed({ invariants: "docs/invariants.md", sameKindAllowed: true, bindings: { ...defaultRepoSkillSettings().bindings, author: { model: "claude-sonnet-5-6", effort: "high" }, codeReviewer: { model: "default", effort: "xhigh" } } });
     const saved = await saveSkills(deps, { repo: WEB, settings });
     expect(saved.status).toBe(200);
     expect(saved.body.repos.find((row) => row.repo === WEB)).toEqual({ repo: WEB, key: "web", settings, savedBy: "octo-cat", savedAt: AT, revision: expect.any(String) });
@@ -292,7 +292,7 @@ describe("Settings → Skills, refused", () => {
   });
 
   it("never lets the judge be the author, whatever the same-kind switch says", async () => {
-    const sonnetReviews = { ...defaults.bindings, codeReviewer: { model: "claude-sonnet-5-5", effort: "high" } };
+    const sonnetReviews = { ...defaults.bindings, codeReviewer: { model: "claude-sonnet-5-6", effort: "high" } };
     const ownModel = { ...defaults.bindings, planReviewer: { model: defaults.bindings.author.model, effort: "high" } };
     expect(await refusal({ repo: WEB, settings: { ...defaults, bindings: sonnetReviews } })).toBe(bindingsRefusal(sonnetReviews, false));
     expect(bindingsRefusal(sonnetReviews, false)).toBe(
@@ -334,7 +334,7 @@ describe("a run's input, from Settings → Skills", () => {
   it("carries the repository's settings as they are when the run starts", async () => {
     const { deps } = ready();
     expect((await inputOf(deps)).skills).toEqual(defaultRunSkills(null));
-    const settings = changed({ invariants: "docs/invariants.md", bindings: { ...defaultRepoSkillSettings().bindings, author: { model: "claude-sonnet-5-5", effort: "high" } } });
+    const settings = changed({ invariants: "docs/invariants.md", bindings: { ...defaultRepoSkillSettings().bindings, author: { model: "claude-sonnet-5-6", effort: "high" } } });
     expect((await saveSkills(deps, { repo: REPO, settings })).status).toBe(200);
     expect((await inputOf(deps)).skills).toEqual({ ...settings, picked: null });
     // A save after the start changes no input given already; the next start goes by it.

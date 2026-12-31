@@ -27,6 +27,10 @@ import type { StopOutcome, WorkerTask } from "./worker-tasks";
  *   container is removed. ECS remembers a stopped task for about an hour, and so does this; the log
  *   is kept for 30 days, where CloudWatch keeps it.
  * - Stop sends SIGTERM, and SIGKILL 30 seconds later, as ECS does.
+ * - Who asked a worker to stop is kept beside its record until it is tidied away: a person (Stop),
+ *   which ECS calls UserInitiated, or the install itself (stopAll: `docker compose down`, `stop`,
+ *   or an upgrade's recreation), which is INSTALL_STOP_CODE. A run the install stopped goes on by
+ *   itself once Autopilot is back (restart.ts); a person's Stop is never undone.
  *
  * Nothing here is used on AWS.
  */
@@ -37,6 +41,35 @@ export const STOPPED_REMEMBERED_MS = 60 * 60_000;
 export const LOGS_KEPT_MS = 30 * 24 * 60 * 60_000;
 /** Between SIGTERM and SIGKILL, as ECS waits. */
 export const STOP_GRACE_MS = 30_000;
+/**
+ * A worker made and not started after this was left so by a launch that never came back (the API
+ * stopped between the two): it fails to start, as ECS says of a task that could not. A launch
+ * starts what it made within a moment.
+ */
+export const CREATED_GRACE_MS = 10 * 60_000;
+/**
+ * The stop code of a worker the install stopped (stopAll), in ECS's place: not a person's Stop, nor
+ * AWS's. The compose file's pre_stop hook looks for it in the API's code (docker-compose.yml).
+ */
+export const INSTALL_STOP_CODE = "InstallStopped";
+const INSTALL_STOP_REASON = "Autopilot was stopped or upgraded";
+/**
+ * How long the install counts as stopping after stopAll began: the API holds the jobs handed to it
+ * meanwhile for its next start (server.ts). Longer than any stop takes; a mark this old was left by
+ * a stop that did not go through.
+ */
+export const STOPPING_HOLD_MS = 10 * 60_000;
+const STOPPING_FILE = "install-stopping";
+
+/** Who asked a worker to stop, and when. */
+interface StopAsked {
+  at: number;
+  by: "person" | "install";
+}
+
+/** What ECS would say of a task stopped so. */
+const stopOf = (asked: StopAsked): Pick<TaskState, "stopCode" | "stoppedReason"> =>
+  asked.by === "install" ? { stopCode: INSTALL_STOP_CODE, stoppedReason: INSTALL_STOP_REASON } : { stopCode: "UserInitiated", stoppedReason: "Task stopped by user" };
 /** Lines read at most in one read of a worker's log: as many as three CloudWatch pages. */
 const PAGE_LINES = 3_000;
 /** Lines a search finds at most. */
@@ -396,32 +429,47 @@ export class DockerRunner {
     }
     if (made.status === 409) {
       const there = await this.inspect(taskId);
-      if (there?.Config?.Labels?.[LABELS.request] === asked) return arn;
-      throw new LaunchConflict([arn]);
-    }
-    if (made.status >= 400) throw new DockerError(made.status, messageOf(made.body));
-
-    const started = await this.options.engine.call("POST", `/containers/${name}/start`);
-    if (started.status >= 400 && started.status !== 304) {
-      // As ECS answers a task that could not start: it is started and stops at once, with why.
-      const why = messageOf(started.body);
-      this.say(`A worker could not start: ${why.slice(0, 200)}`);
-      await this.keep({
-        taskId,
-        startedBy,
-        ...(given.AUTOPILOT_RUN_ID ? { runId: given.AUTOPILOT_RUN_ID } : {}),
-        ...(given.AUTOPILOT_CONTROL_URL ? { controlUrl: given.AUTOPILOT_CONTROL_URL } : {}),
-        request: asked,
-        createdAt: new Date(this.now()).toISOString(),
-        stoppedAt: new Date(this.now()).toISOString(),
-        stopCode: "TaskFailedToStart",
-        stoppedReason: `The worker could not start: ${why.slice(0, 300)}`,
-      });
-      await this.options.engine.call("DELETE", `/containers/${name}?force=1`).catch(() => undefined);
+      if (there?.Config?.Labels?.[LABELS.request] !== asked) throw new LaunchConflict([arn]);
+      // The very same launch made it before, and never got to start it (the answer to its create
+      // was lost, or the API stopped in between): it is started now, as a launch starts what it made.
+      if (there.State?.Status === "created") await this.startMade(taskId, labels);
       return arn;
     }
-    if (this.options.watch !== false) this.watchEnd(taskId);
+    if (made.status >= 400) throw new DockerError(made.status, messageOf(made.body));
+    await this.startMade(taskId, labels);
     return arn;
+  }
+
+  /**
+   * Starts a worker that was made, and watches it. One that cannot start is kept as ECS answers a
+   * task that could not start (it is started and stops at once, with why), and removed.
+   */
+  private async startMade(taskId: string, labels: Record<string, string>): Promise<void> {
+    const name = `${NAME_PREFIX}${taskId}`;
+    const started = await this.options.engine.call("POST", `/containers/${name}/start`);
+    if (started.status >= 400 && started.status !== 304) {
+      const why = messageOf(started.body);
+      this.say(`A worker could not start: ${why.slice(0, 200)}`);
+      await this.failedToStart(taskId, labels, new Date(this.now()).toISOString(), `The worker could not start: ${why.slice(0, 300)}`);
+      return;
+    }
+    if (this.options.watch !== false) this.watchEnd(taskId);
+  }
+
+  /** Keeps a worker that never started as ECS keeps a task that failed to start, and removes its container. */
+  private async failedToStart(taskId: string, labels: Record<string, string>, createdAt: string, why: string): Promise<void> {
+    await this.keep({
+      taskId,
+      ...(labels[LABELS.startedBy] ? { startedBy: labels[LABELS.startedBy] } : {}),
+      ...(labels[LABELS.runId] ? { runId: labels[LABELS.runId] } : {}),
+      ...(labels[LABELS.controlUrl] ? { controlUrl: labels[LABELS.controlUrl] } : {}),
+      ...(labels[LABELS.request] ? { request: labels[LABELS.request] } : {}),
+      createdAt,
+      stoppedAt: new Date(this.now()).toISOString(),
+      stopCode: "TaskFailedToStart",
+      stoppedReason: why,
+    });
+    await this.options.engine.call("DELETE", `/containers/${NAME_PREFIX}${taskId}?force=1`).catch(() => undefined);
   }
 
   /** Pulls the worker image, for an install that did not build it. */
@@ -488,6 +536,7 @@ export class DockerRunner {
     if (task.lastStatus === "STOPPED") return { kind: "over", task };
     if (task.desiredStatus === "STOPPED") return { kind: "stopping", task };
     await mkdir(this.options.recordsDir, { recursive: true });
+    // A person's Stop: the time alone, as it has always been kept.
     await writeFile(this.stopFile(taskId), new Date(this.now()).toISOString(), "utf8");
     const name = `${NAME_PREFIX}${taskId}`;
     const sent = await this.options.engine.call("POST", `/containers/${name}/kill?signal=SIGTERM`);
@@ -506,10 +555,28 @@ export class DockerRunner {
     return path.join(this.options.recordsDir, `${taskId}.stop`);
   }
 
-  private async stopAsked(taskId: string): Promise<number | null> {
-    const asked = await readFile(this.stopFile(taskId), "utf8").catch(() => null);
-    const at = asked === null ? Number.NaN : Date.parse(asked.trim());
-    return Number.isNaN(at) ? null : at;
+  /** Who asked the worker to stop: a person's Stop keeps the time alone, the install's "install" and the time. */
+  private async stopAsked(taskId: string): Promise<StopAsked | null> {
+    const kept = (await readFile(this.stopFile(taskId), "utf8").catch(() => null))?.trim() ?? null;
+    if (kept === null) return null;
+    const byInstall = kept.startsWith("install ");
+    const at = Date.parse(byInstall ? kept.slice("install ".length) : kept);
+    return Number.isNaN(at) ? null : { at, by: byInstall ? "install" : "person" };
+  }
+
+  private stoppingFile(): string {
+    return path.join(this.options.recordsDir, STOPPING_FILE);
+  }
+
+  /** Whether the install is being stopped (stopAll began less than STOPPING_HOLD_MS ago, and the API has not started since). */
+  async installStopping(): Promise<boolean> {
+    const at = Date.parse((await readFile(this.stoppingFile(), "utf8").catch(() => "")).trim());
+    return !Number.isNaN(at) && this.now() - at < STOPPING_HOLD_MS;
+  }
+
+  /** The API has started: the install is no longer stopping. */
+  async installStarted(): Promise<void> {
+    await rm(this.stoppingFile(), { force: true });
   }
 
   // --- What CloudWatch Logs answers ---
@@ -592,7 +659,8 @@ export class DockerRunner {
 
   /**
    * Keeps the log and record of every worker of this install that has ended, and removes its
-   * container; kills a worker asked to stop that is still there after the grace; forgets records and
+   * container; kills a worker asked to stop that is still there after the grace; says a worker made
+   * and never started (CREATED_GRACE_MS) failed to start, and removes it; forgets records and
    * logs older than LOGS_KEPT_MS. The tick calls it each minute; a worker's own end calls it for that
    * worker. Never throws for one worker: the others are still tidied.
    */
@@ -603,9 +671,18 @@ export class DockerRunner {
       try {
         if (ended(one.State)) {
           if (await this.tidy(taskId)) tidied.push(taskId);
+        } else if (one.State === "created") {
+          // Made by a launch that never came back to start it: it never will be, and counts as a worker.
+          const live = await this.inspect(taskId);
+          const made = Date.parse(live?.Created ?? "");
+          if (live?.State?.Status === "created" && !Number.isNaN(made) && this.now() - made > CREATED_GRACE_MS) {
+            this.say("A worker that was made and never started was removed");
+            await this.failedToStart(taskId, live.Config?.Labels ?? {}, new Date(made).toISOString(), "The worker was made and never started: Autopilot stopped before it could start it.");
+            tidied.push(taskId);
+          }
         } else {
           const asked = await this.stopAsked(taskId);
-          if (asked !== null && this.now() - asked > STOP_GRACE_MS + 5_000 && !this.kills.has(taskId)) {
+          if (asked !== null && this.now() - asked.at > STOP_GRACE_MS + 5_000 && !this.kills.has(taskId)) {
             await this.options.engine.call("POST", `/containers/${NAME_PREFIX}${taskId}/kill?signal=SIGKILL`);
           }
         }
@@ -619,39 +696,99 @@ export class DockerRunner {
 
   /**
    * Stops every worker of this install and tidies each away, its log and record kept, as
-   * `docker compose down` and `stop` ask before the API stops (docker-compose.yml, pre_stop): a
-   * worker left on the install's network keeps Compose from removing the network, and one left
-   * mounting the saves keeps `down -v` from deleting them. Each is stopped as Stop stops a run:
-   * marked as asked to stop, then SIGTERM, and SIGKILL after the grace, all at once. How many were
-   * running.
+   * `docker compose down` and `stop` ask before the API stops, and an upgrade's recreation of it
+   * (docker-compose.yml, pre_stop): a worker left on the install's network keeps Compose from
+   * removing the network, and one left mounting the saves keeps `down -v` from deleting them.
+   *
+   * It is the install's stop, not a person's: the install is marked as stopping first, so that the
+   * API holds what it is handed meanwhile for its next start (installStopping), and each worker is
+   * marked as stopped by the install (INSTALL_STOP_CODE), unless a person asked it to stop already.
+   * Its run then goes on by itself once Autopilot is back, from its saves (restart.ts). Each is sent
+   * SIGTERM, and SIGKILL after the grace, all at once; a worker started while they stop is stopped
+   * too. A worker counts as stopped only once Docker says it has ended or is gone: one whose stop
+   * failed is asked again in the next round (its mark is written once, so a person's Stop stays
+   * theirs), and one that ended all the same is tidied away then. So is one whose removal failed:
+   * its record was kept, and a second tidy of the same container keeps the same (stateOfLive). The
+   * rounds are three at most. One still running, or not removed, after the last try is said at the end.
+   * How many of those running were stopped.
    */
   async stopAll(graceMs: number = STOP_GRACE_MS): Promise<number> {
-    const workers = await this.listed();
-    const running = workers.filter((one) => !ended(one.State));
+    await mkdir(this.options.recordsDir, { recursive: true });
+    await writeFile(this.stoppingFile(), new Date(this.now()).toISOString(), "utf8");
     const seconds = Math.max(0, Math.ceil(graceMs / 1000));
-    await Promise.all(
-      workers.map(async (one) => {
-        const taskId = one.Labels![LABELS.taskId]!;
-        try {
+    const taskOf = (one: Listed) => one.Labels![LABELS.taskId]!;
+    // Each running worker asked to stop, and those of them Docker has said ended or are gone.
+    const asked = new Set<string>();
+    const stopped = new Set<string>();
+    // Each worker tidied away; and each whose tidy failed, with why, until a later one goes through.
+    const tidied = new Set<string>();
+    const untidy = new Map<string, unknown>();
+    const tidy = async (taskId: string) => {
+      try {
+        if (await this.tidy(taskId)) tidied.add(taskId);
+        untidy.delete(taskId);
+      } catch (error) {
+        untidy.set(taskId, error);
+      }
+    };
+    // One asked whose stop failed, and that has ended since or is gone, is stopped all the same.
+    const settle = (workers: readonly Listed[]) => {
+      const now = new Map(workers.map((one) => [taskOf(one), one.State] as const));
+      for (const taskId of asked) if (!now.has(taskId) || ended(now.get(taskId))) stopped.add(taskId);
+    };
+    for (let round = 0; round < 3; round++) {
+      const workers = await this.listed();
+      settle(workers);
+      // Each one still running and not stopped is asked (again); each one ended is tidied away.
+      const left = workers.filter((one) => (ended(one.State) ? !tidied.has(taskOf(one)) : !stopped.has(taskOf(one))));
+      if (round > 0 && left.length === 0) break;
+      await Promise.all(
+        left.map(async (one) => {
+          const taskId = taskOf(one);
           if (!ended(one.State)) {
-            await mkdir(this.options.recordsDir, { recursive: true });
-            if ((await this.stopAsked(taskId)) === null) await writeFile(this.stopFile(taskId), new Date(this.now()).toISOString(), "utf8");
-            // Docker answers once the container has ended: by itself, or killed after the grace.
-            const stopped = await this.options.engine.call("POST", `/containers/${NAME_PREFIX}${taskId}/stop?t=${seconds}`, undefined, {
-              timeoutMs: graceMs + 60_000,
-            });
-            if (stopped.status >= 400 && stopped.status !== 404) throw new DockerError(stopped.status, messageOf(stopped.body));
+            try {
+              asked.add(taskId);
+              if ((await this.stopAsked(taskId)) === null) await writeFile(this.stopFile(taskId), `install ${new Date(this.now()).toISOString()}`, "utf8");
+              // Docker answers once the container has ended: by itself, or killed after the grace.
+              const answer = await this.options.engine.call("POST", `/containers/${NAME_PREFIX}${taskId}/stop?t=${seconds}`, undefined, {
+                timeoutMs: graceMs + 60_000,
+              });
+              if (answer.status >= 400 && answer.status !== 404) throw new DockerError(answer.status, messageOf(answer.body));
+              stopped.add(taskId);
+            } catch (error) {
+              this.say(`A worker could not be stopped: ${error instanceof Error ? error.message : "unknown"}`);
+              return;
+            }
           }
-          await this.tidy(taskId);
-        } catch (error) {
-          this.say(`A worker could not be stopped: ${error instanceof Error ? error.message : "unknown"}`);
-        }
-      }),
-    );
-    return running.length;
+          await tidy(taskId);
+        }),
+      );
+    }
+    // One whose last stop failed may have ended all the same, and one whose removal failed may go
+    // now (its stop may have gone through only in the last round, and been tried once): a last
+    // look, which asks none to stop again.
+    const last = asked.size > stopped.size || untidy.size > 0 ? await this.listed().catch(() => null) : null;
+    if (last !== null) {
+      settle(last);
+      const there = new Set(last.map(taskOf));
+      for (const taskId of untidy.keys()) if (!there.has(taskId)) untidy.delete(taskId);
+      await Promise.all(last.filter((one) => ended(one.State) && !tidied.has(taskOf(one))).map((one) => tidy(taskOf(one))));
+    }
+    const still = asked.size - stopped.size;
+    if (still > 0) this.say(`${still} ${still === 1 ? "worker" : "workers"} could not be stopped and ${still === 1 ? "is" : "are"} still running`);
+    for (const why of untidy.values()) this.say(`A worker that ended could not be removed: ${why instanceof Error ? why.message : "unknown"}`);
+    return stopped.size;
   }
 
-  /** One ended worker: its log and record kept, its container removed. False when it is not ended, or gone. */
+  /**
+   * One ended worker: its log and record kept, its container removed. False when it is not ended, or gone.
+   *
+   * Several may tidy the same worker at once: its own end (watchEnd), the tick's sweep, and
+   * `stop-workers`, which is a process of its own. So the record is kept before the mark of who
+   * asked the worker to stop is taken, and the container is removed last: one that finds the
+   * container still there and its mark gone finds the record (stateOfLive), and keeps the same
+   * again rather than a worker that ended by itself.
+   */
   private async tidy(taskId: string): Promise<boolean> {
     const live = await this.inspect(taskId);
     if (!live || !ended(live.State?.Status)) return false;
@@ -739,16 +876,31 @@ export class DockerRunner {
       ...(labels[LABELS.runId] ? { runId: labels[LABELS.runId] } : {}),
       ...(labels[LABELS.controlUrl] ? { controlUrl: labels[LABELS.controlUrl] } : {}),
     };
-    if (!ended(state.Status)) return base;
     const taskId = labels[LABELS.taskId] ?? "";
-    const asked = (await this.stopAsked(taskId)) !== null;
+    const asked = await this.stopAsked(taskId);
+    // Asked to stop and not ended yet: ECS gives the stop code from the moment it is asked, and so
+    // does this, so that the worker's own report of its stop is read as who stopped it.
+    if (!ended(state.Status)) return asked ? { ...base, ...stopOf(asked) } : base;
+    // Ended, with no mark of who asked it to stop: another may be tidying it away at this moment
+    // (tidy), and has kept its record and taken the mark with it, or a tidy kept it and could not
+    // remove it. What was kept of this very container is its last word: who stopped it, which the
+    // missing mark alone would say was nobody, and how it ended. A container whose removal failed
+    // is left dead, with the removal's error as its own, which is not why the worker ended.
+    const kept = asked ? null : await this.keptOf(live);
+    if (kept) return { ...this.stateOfRecord(kept), ...base };
     return {
       ...base,
-      stopCode: asked ? "UserInitiated" : "EssentialContainerExited",
-      stoppedReason: asked ? "Task stopped by user" : "Essential container in task exited",
+      ...(asked ? stopOf(asked) : { stopCode: "EssentialContainerExited", stoppedReason: "Essential container in task exited" }),
       ...(state.OOMKilled ? { containerReason: "OutOfMemoryError: Container killed due to memory usage" } : state.Error ? { containerReason: state.Error } : {}),
       ...(typeof state.ExitCode === "number" ? { exitCode: state.ExitCode } : {}),
     };
+  }
+
+  /** The record kept of this very container, if one was: the same worker, made at the same time. */
+  private async keptOf(live: Inspected): Promise<WorkerRecord | null> {
+    const made = isoOrUndefined(live.Created);
+    const record = made ? await this.record(live.Config?.Labels?.[LABELS.taskId] ?? "") : null;
+    return record && record.createdAt === made ? record : null;
   }
 
   private stateOfRecord(record: WorkerRecord): TaskState {

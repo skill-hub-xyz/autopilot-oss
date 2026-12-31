@@ -69,6 +69,30 @@ merges code would not use.
 5. A maintainer reviews it, and a maintainer merges it once CI is green and the review is
    done.
 
+## Releasing
+
+For maintainers, and for a fork that publishes releases of its own. The Release workflow
+(`.github/workflows/release.yml`) makes a release from a pushed tag, once `docker-compose.yml`
+and the chart (`deploy/helm/autopilot/Chart.yaml`) already name its version:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+It publishes the images and the chart to GitHub's container registry under the repository's
+owner, pulls each of them signed out, as anyone would, and only then makes the GitHub release
+with its install commands.
+
+**Once, at a repository's first release (a fork's too):** GitHub makes every new package
+private, even when its repository is public, and its API has no call to change that. The
+release then stops before the GitHub release, naming each package nobody can pull. For each
+of the four, `autopilot-web`, `autopilot-api`, `autopilot-worker` and `charts/autopilot`,
+open it in the owner's **Packages**, then **Package settings**, **Danger Zone**, **Change
+visibility**, **Public**, and type its name to confirm. A public package cannot be made private
+again. Then re-run the release's failed jobs (the workflow run's page, **Re-run jobs**): the
+check passes and the GitHub release is made. Later releases add versions to the same packages,
+which stay public.
+
 Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 Security problems are not for issues or pull requests: see [SECURITY.md](SECURITY.md).

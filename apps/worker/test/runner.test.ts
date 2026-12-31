@@ -37,7 +37,7 @@ import {
   type SessionMessage,
   type TestSuite,
 } from "@autopilot/core";
-import { copyCanonical, defaultRunSkills, importSentences, makeSkillCopy, type RunSkills } from "@autopilot/core";
+import { copyCanonical, defaultRunSkills, importSentences, makeSkillCopy, trustHandedClaudeModels, type RunSkills, type TicketFilesAnswer } from "@autopilot/core";
 import { createServer as createHttpServer } from "node:http";
 import { NO_EVENTS } from "../src/emit";
 import { HttpError } from "@autopilot/connectors/http";
@@ -1604,7 +1604,10 @@ describe("a run that ends in a pull request", () => {
     const sessionId = claude.args[claude.args.indexOf("--session-id") + 1]!;
     expect(sessionId).toMatch(SESSION_ID);
     // The run's answers folder, beside the agent's copy: Claude reads a long answer there and changes nothing in it.
-    expect(claude.args.slice(4)).toEqual(claudeArgs({ session: true, readOnlyDirs: [path.join(root, "work", "answers")], sessionId }));
+    // So is the folder of read-only copies of other repositories (context.ts), empty until Claude asks for one.
+    expect(claude.args.slice(4)).toEqual(claudeArgs({ session: true, readOnlyDirs: [path.join(root, "work", "answers"), path.join(root, "work", "others")], sessionId }));
+    // The copies' folder is the runner's, beside the agent's, and gone once the session ended.
+    expect(existsSync(path.join(root, "work", "others"))).toBe(false);
     // The page of facts about its container comes before the ticket, checked as the run started.
     expect(claude.prompt.indexOf("\n\nThis container\n")).toBeGreaterThan(0);
     expect(claude.prompt.indexOf("\n\nThis container\n")).toBeLessThan(claude.prompt.indexOf("<ticket-"));
@@ -1826,6 +1829,78 @@ describe("a run that ends in a pull request", () => {
     expect(tries).toBe(1);
   });
 
+  describe("asks the control function to open its pull request", () => {
+    it("in the name of the run's person, with no token of anyone's in what it sends", async () => {
+      const asked: unknown[] = [];
+      const w = world("edit", {
+        openPull: async () => {
+          throw new Error("the run opens it itself only for an older control function");
+        },
+      });
+      w.ctx.control.openPull = async (pull) => {
+        asked.push(structuredClone(pull));
+        return { url: PR_URL, number: 7, as: "person" };
+      };
+      const result = await runWorker(w.ctx);
+      expect(result).toMatchObject({ status: "pr_opened", prUrl: PR_URL, prNumber: 7 });
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toMatchObject({ head: BRANCH, base: "main", title: "ENG-42: Replace manifest placeholders" });
+      expect(Object.keys(asked[0] as object).sort()).toEqual(["base", "body", "head", "title"]);
+      // The branch is pushed with the App's token, which stays on the worker: none goes to the control function.
+      expect(remoteBranches()).toEqual([BRANCH, "main"]);
+      for (const secret of [FIRST_GITHUB_TOKEN, FRESH_GITHUB_TOKEN, RUN_TOKEN, CLAUDE_TOKEN, CODEX_KEY]) expect(JSON.stringify(asked)).not.toContain(secret);
+      expect(w.pulls).toEqual([]);
+      expect(w.log.tail(100_000)).toContain("The pull request is in the name of the person whose run it is");
+      // The steps after go on as on any pull request: Codex's check is a comment on it.
+      expect(w.github.comments.length).toBeGreaterThan(0);
+    });
+
+    it("and opens it itself, with the App's token, when that control function opens none", async () => {
+      const w = world("edit");
+      let asked = 0;
+      w.ctx.control.openPull = async () => {
+        asked += 1;
+        return null;
+      };
+      expect((await runWorker(w.ctx)).status).toBe("pr_opened");
+      expect(asked).toBe(1);
+      expect(w.pulls).toHaveLength(1);
+      expect(w.pulls[0]).toMatchObject({ head: BRANCH, base: "main", owner: "acme", name: "site" });
+      expect(w.log.tail(100_000)).toContain("the run opens it itself");
+    });
+
+    it("tries again when it fails for a moment", async () => {
+      const w = world("edit");
+      let tries = 0;
+      w.ctx.control.openPull = async () => {
+        tries += 1;
+        if (tries === 1) throw new HttpError("The control function", 502, "Bad Gateway");
+        return { url: PR_URL, number: 7, as: "app" };
+      };
+      expect((await runWorker(w.ctx)).status).toBe("pr_opened");
+      expect(tries).toBe(2);
+      expect(w.log.tail(100_000)).toContain("Autopilot's own name");
+    });
+
+    it("and not when it is refused, nor takes a pull request on its branch for its own", async () => {
+      const refused = world("edit");
+      let looked = 0;
+      refused.ctx.findPull = async () => {
+        looked += 1;
+        return { url: PR_URL, number: 7 };
+      };
+      refused.ctx.control.openPull = async () => {
+        throw new HttpError("The control function", 409, "a pull request Autopilot did not open is open on this branch");
+      };
+      const stopped = await runWorker(refused.ctx);
+      expect(stopped.status).toBe("failed");
+      expect(stopped.summary).toContain("was pushed, but the pull request could not be opened");
+      // A pull request someone else opened on the branch is never taken for the run's own.
+      expect(looked).toBe(0);
+      expect(refused.pulls).toEqual([]);
+    });
+  });
+
   it("handles a report of any length, quickly, and keeps its end", async () => {
     const { ctx, pulls } = world("long-report");
     const before = Date.now();
@@ -1881,7 +1956,7 @@ describe("a web run's browser", () => {
     const claude = w.seen("claude");
     const sessionId = claude.args[claude.args.indexOf("--session-id") + 1]!;
     // And the run's answers folder, which Claude reads and cannot change: see long-text.ts.
-    expect(claude.args.slice(4)).toEqual(claudeArgs({ session: true, dirs: [folder], readOnlyDirs: [path.join(root, "work", "answers")], sessionId }));
+    expect(claude.args.slice(4)).toEqual(claudeArgs({ session: true, dirs: [folder], readOnlyDirs: [path.join(root, "work", "answers"), path.join(root, "work", "others")], sessionId }));
     expect(claude.env).toMatchObject({
       AUTOPILOT_SCREENSHOTS: folder,
       PLAYWRIGHT_BROWSERS_PATH: `${BROWSER}/browsers`,
@@ -1931,7 +2006,7 @@ describe("a web run's browser", () => {
     expect((await runWorker(w.ctx)).status).toBe("no_changes");
     const claude = w.seen("claude");
     // The one folder it is given is the run's answers folder, never a screenshots folder.
-    expect(claude.args.filter((arg, i) => claude.args[i - 1] === "--add-dir")).toEqual([path.join(root, "work", "answers")]);
+    expect(claude.args.filter((arg, i) => claude.args[i - 1] === "--add-dir")).toEqual([path.join(root, "work", "answers"), path.join(root, "work", "others")]);
     expect(claude.env).not.toHaveProperty("AUTOPILOT_SCREENSHOTS");
     expect(claude.env).not.toHaveProperty("NODE_PATH");
     expect(claude.prompt).toContain("the browser in this container cannot show it");
@@ -1943,10 +2018,82 @@ describe("a web run's browser", () => {
     expect((await runWorker(w.ctx)).status).toBe("no_changes");
     const claude = w.seen("claude");
     // The one folder it is given is the run's answers folder, never a screenshots folder.
-    expect(claude.args.filter((arg, i) => claude.args[i - 1] === "--add-dir")).toEqual([path.join(root, "work", "answers")]);
+    expect(claude.args.filter((arg, i) => claude.args[i - 1] === "--add-dir")).toEqual([path.join(root, "work", "answers"), path.join(root, "work", "others")]);
     expect(claude.env).not.toHaveProperty("AUTOPILOT_SCREENSHOTS");
     expect(claude.prompt).not.toContain("Seeing the page");
     expect(existsSync(path.join(root, "work", "agent", "screenshots"))).toBe(false);
+  });
+});
+
+describe("a ticket's pictures and files", () => {
+  const SIGNATURE = "eyJhbGciOiJIUzI1NiJ9.c2lnbmVkLWZvci10ZW4tbWludXRlcw.dGhlLXNpZ25hdHVyZQ";
+  const PICTURE = png(320, 200);
+  // They stay read-only to the run's end, which takes the container with them: here, the test does.
+  afterEach(() => {
+    const others = path.join(root, "work", "others");
+    if (existsSync(others)) execFileSync("chmod", ["-R", "u+w", others]);
+  });
+
+  function withFiles(answer: () => Promise<TicketFilesAnswer>) {
+    const w = world("none");
+    const lines: string[] = [];
+    const logged: string[] = [];
+    const asked: (string | undefined)[] = [];
+    const downloads: string[] = [];
+    w.ctx.log = new RunLog(Date.now, (line) => void logged.push(line));
+    for (const secret of [RUN_TOKEN, CLAUDE_TOKEN, CODEX_KEY]) w.ctx.log.addSecret(secret);
+    w.ctx.events = new RunEvents("0123456789ab", w.ctx.log, (line) => lines.push(line));
+    w.ctx.control = {
+      ...w.ctx.control,
+      ticketFiles: async (ticket) => {
+        asked.push(ticket);
+        return await answer();
+      },
+    };
+    w.ctx.fetchFiles = async (url, init) => {
+      downloads.push(url);
+      expect(init?.redirect).toBe("error");
+      return new Response(new Uint8Array(PICTURE), { status: 200 });
+    };
+    return { w, lines, logged, asked, downloads };
+  }
+
+  it("fetches the run's own ticket's files as the worker starts, lists them in the prompt, and keeps them past the session", async () => {
+    const { w, lines, logged, asked, downloads } = withFiles(async () => ({
+      key: "ENG-42",
+      files: [{ name: "Home screen.png", kind: "picture", from: "text", url: `https://uploads.linear.app/org-1/a1/a1?signature=${SIGNATURE}` }],
+      left: [],
+    }));
+    w.ctx.log.step(`a line that names ${SIGNATURE}`);
+    expect((await runWorker(w.ctx)).status).toBe("no_changes");
+    expect(asked).toEqual([undefined]);
+    expect(downloads).toHaveLength(1);
+    const folder = path.join(root, "work", "others", "tickets", "ENG-42");
+    const claude = w.seen("claude");
+    // In the copies' folder, which Claude Code reads and cannot change: no folder of its own.
+    expect(claude.args.filter((arg, i) => claude.args[i - 1] === "--add-dir")).toEqual([path.join(root, "work", "answers"), path.join(root, "work", "others")]);
+    expect(claude.prompt).toContain(`\n\nThe ticket's pictures and files\n\nAutopilot fetched 1 picture the ticket holds, in its text and attached to it, into ${folder}`);
+    expect(claude.prompt).toContain(`- "Home screen.png", a picture: ${folder}/Home-screen.png`);
+    // The session's end took the copies of other repositories, not the ticket's files.
+    expect(readdirSync(path.join(root, "work", "others"))).toEqual(["tickets"]);
+    expect(readFileSync(path.join(folder, "Home-screen.png"))).toEqual(PICTURE);
+    // The step on the ticket's page; and no signed address anywhere Claude or a person reads.
+    const read = lines.map((line) => parseRunEventLine(line)).filter((event) => event?.kind === "read");
+    expect(read).toMatchObject([{ title: "Fetched 1 picture from the ticket: Home screen.png" }]);
+    for (const text of [claude.prompt, lines.join("\n"), logged.join("\n")]) {
+      expect(text).not.toContain(SIGNATURE.slice(0, 24));
+      expect(text).not.toContain("uploads.linear.app/org-1/a1/a1?");
+    }
+  });
+
+  it("goes on with the ticket's text, and says so, when they cannot be had", async () => {
+    const { w, lines } = withFiles(async () => {
+      throw new HttpError("The control function", 503, "Service Unavailable");
+    });
+    expect((await runWorker(w.ctx)).status).toBe("no_changes");
+    expect(w.seen("claude").prompt).toContain("Autopilot could not fetch the pictures and files the ticket may hold");
+    const read = lines.map((line) => parseRunEventLine(line)).filter((event) => event?.kind === "read");
+    expect(read).toMatchObject([{ title: "Could not fetch the ticket's pictures and files", bad: true }]);
   });
 });
 
@@ -2393,6 +2540,31 @@ describe("a planning run", () => {
     expect(own.plan?.parts).toEqual([{ repo: "mobile", task: expect.stringContaining("The person picked this repository") }]);
   });
 
+  it("goes by an answer in the person's own words, and does not ask the same question again", async () => {
+    const w = planWorld("plan");
+    w.planInput.chosen = { repos: [], words: "The one people use on their phones.", by: "octo-cat" };
+    const result = await runWorker(w.ctx);
+    // Claude decides by the words and its reading: its plan stands as it named it.
+    expect(result.status).toBe("planned");
+    expect(result.plan?.parts.map((part) => part.repo)).toEqual(["backend", "web"]);
+    const claude = w.seen("claude");
+    expect(claude.args).toEqual(claudeArgs({ schema: planSchema(NAMES, true), tools: PLAN_TOOLS }));
+    expect(claude.prompt).toContain("Their answer decides: name the repositories their words below point to. Where their words leave it open, decide from the code yourself: they are not asked again.");
+    expect(claude.prompt).toContain("The one people use on their phones.");
+    expect(claude.prompt).not.toContain("report needs_repository");
+  });
+
+  it("says the repository could not be picked, rather than ask again, when it still cannot tell after an answer in words", async () => {
+    const unsure = planWorld("plan-repo");
+    unsure.planInput.chosen = { repos: [], words: "Not sure.", by: "octo-cat" };
+    const stopped = await runWorker(unsure.ctx);
+    expect(stopped.status).toBe("blocked");
+    expect(stopped.candidates).toBeUndefined();
+    expect(stopped.summary).toMatch(/^Claude Code could not tell which repository this ticket needs, even with your answer\.\n\n/);
+    expect(stopped.summary).not.toContain("Claude Code needs answers");
+    unsure.nothingLeft();
+  });
+
   it("says so when nothing in these repositories has to change", async () => {
     const w = planWorld("plan-nothing");
     const result = await runWorker(w.ctx);
@@ -2784,7 +2956,7 @@ describe("the pipeline's steps", () => {
       expect(state.closes).toEqual([]);
 
       const said = saidBack("ask.json");
-      expect(said.tools).toEqual(["ask", "plan"]);
+      expect(said.tools).toEqual(["ask", "plan", "ticket", "repository"]);
       expect(said.type).toContain("text/event-stream");
       expect(said.result).toEqual({
         content: [
@@ -2878,6 +3050,34 @@ describe("the pipeline's steps", () => {
         [3, "run", "Already on the newest main"],
         [3, "run", "Collected the change: 2 files"],
       ]);
+    });
+
+    it("reviews the plan and the change of a run on a model added in Settings, Models after this build, by the repository's settings, read whole", async () => {
+      // As the worker's entry point does for every task (main.ts): this build has never heard of the model.
+      trustHandedClaudeModels();
+      const added = "claude-opus-9-1";
+      const skills: RunSkills = {
+        ...defaultRunSkills(null),
+        bindings: { author: { model: added, effort: "high" }, planReviewer: { model: "default", effort: "xhigh" }, codeReviewer: { model: "default", effort: "low" } },
+      };
+      const w = asSent(world("send-plan", { claudeModel: added, claudeEffort: "high" }, { skills }));
+      const heard = listen(w);
+      const state = person(w, { answer: (ask) => (ask.kind === "plan" ? { kind: "plan", approved: true } : null) });
+      const result = await runWorker(w.ctx);
+      expect(result.status).toBe("pr_opened");
+      expect(w.seen("claude").args.join(" ")).toContain(`--model ${added}`);
+
+      // Both reviews ran, as on a model that comes with Autopilot, each at the effort the
+      // repository's settings give its reviewer: the settings were not dropped for their author.
+      const calls = read<{ plan: boolean; args: string[] }[]>("codex-calls.json", []);
+      expect(calls.filter((call) => call.plan)).toHaveLength(1);
+      expect(calls.find((call) => call.plan)!.args).toContain('model_reasoning_effort="xhigh"');
+      expect(calls.filter((call) => !call.plan).length).toBeGreaterThan(0);
+      expect(calls.find((call) => !call.plan)!.args).toContain('model_reasoning_effort="low"');
+      expect(state.asks[0]).toMatchObject({ kind: "plan", plan: { review: { verdict: "approved" } } });
+      expect(heard().some((event) => event.title === "Codex approved the plan")).toBe(true);
+      expect(result.steps!.some((step) => step.k === "codex" && step.role === "code" && step.verdict !== undefined)).toBe(true);
+      expect(w.log.tail(200_000)).not.toContain("The author must be a Claude model.");
     });
 
     it("sends Codex's notes back to Claude at most twice, then the last plan to the person with Codex's verdict", async () => {
@@ -3122,7 +3322,7 @@ describe("the pipeline's steps", () => {
       expect(prompt).toContain("The repository's skills you may use: `team-task`, `team-ticket`.");
       expect(heard().find((event) => event.title === "Claude Code uses the skill team-task")).toMatchObject({
         phase: 0,
-        note: "Uses the repository's skill team-task. Written by Opus 5.5 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
+        note: "Uses the repository's skill team-task. Written by Opus 5.6 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
         skillLine: { skill: "team-task", owner: "repository", why: "picked", missed: null, rubric: "ap-feature" },
       });
 
@@ -3276,7 +3476,7 @@ describe("the pipeline's steps", () => {
         expect(r.line).toMatchObject({ skill: "ap-feature", owner: "autopilot", why: "default", rubric: "ap-feature", missed: null });
         expect(r.event).toMatchObject({
           title: "Claude Code uses Autopilot's skill ap-feature",
-          note: "Uses Autopilot's skill ap-feature. Written by Opus 5.5 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
+          note: "Uses Autopilot's skill ap-feature. Written by Opus 5.6 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
         });
         expect(r.prompt).toContain("Use Autopilot's `ap-feature` skill for this ticket: load it with the Skill tool before anything else, and follow it.");
         expect(r.prompt).not.toContain("If one of the repository's skills fits");
@@ -3414,6 +3614,22 @@ describe("the pipeline's steps", () => {
           const r = await importRun({ defaultImport: "safe-migrations" }, null);
           expect(r.line).toMatchObject({ skill: "ap-feature", owner: "autopilot", why: "default", missed: null, importsLeftOut: [{ name: "safe-migrations", why: "copy" }] });
           expect(importSentences(r.line!, [])).toHaveLength(1);
+        });
+
+        it("says a default import the run could not be given as it started as left out, with why, and goes on Autopilot's default", async () => {
+          // Removed from the library before the run started: the input names it as missing, and gives no copy.
+          const r = await importRun({ defaultImport: "safe-migrations", runImports: undefined, importsMissing: [{ name: "safe-migrations", why: "removed" }] });
+          expect(r.given).not.toContain("safe-migrations");
+          expect(r.line).toMatchObject({ skill: "ap-feature", owner: "autopilot", why: "default", missed: null, importsLeftOut: [{ name: "safe-migrations", why: "removed" }] });
+          expect(importSentences(r.line!, [])).toEqual(["The imported skill safe-migrations was left out: it was removed from the library before the run started."]);
+          expect(r.w.log.tail(20_000)).not.toContain("safe-migrations");
+        });
+
+        it("says a picked import once, as the missed pick, when the library could not be read as the run started", async () => {
+          const unread = await importRun({ picked: "safe-migrations", runImports: undefined, importsMissing: [{ name: "safe-migrations", why: "unread" }] });
+          expect(unread.line).toMatchObject({ skill: "ap-feature", missed: { skill: "safe-migrations", why: "unread" } });
+          expect(unread.line).not.toHaveProperty("importsLeftOut");
+          expect(unread.event?.note).toMatch(/^The imported skill safe-migrations picked for this ticket was left out: Autopilot could not read its library of imported skills when the run started\./);
         });
       });
 
@@ -6113,6 +6329,20 @@ describe("the pipeline's steps", () => {
       expect(w.reviewsKept[0]!.sha).toBe(git(remote, "rev-parse", BRANCH));
     });
 
+    it("keeps the review as Autopilot's record of Codex's word before it leaves its comment on the pull request", async () => {
+      const w = world("edit");
+      // How many comments were on the pull request when the review was kept.
+      const before: number[] = [];
+      const reviewed = w.ctx.control.reviewed!;
+      w.ctx.control.reviewed = async (kept) => {
+        before.push(w.github.comments.length);
+        await reviewed(kept);
+      };
+      expect((await runWorker(w.ctx)).status).toBe("pr_opened");
+      expect(before).toEqual([0]);
+      expect(w.github.comments).toHaveLength(1);
+    });
+
     it("sends critical and high findings back to the run's session, tests and pushes the answer, and reviews it again", async () => {
       const w = world("edit");
       const events = eventsOf(w);
@@ -6144,7 +6374,8 @@ describe("the pipeline's steps", () => {
       expect(body).toContain("| F2 | Low | Bugs | `public/manifest.json:2` | The short name could be shorter | Left |");
       expect(body).toContain("Verdict: approve");
       expect(body).toContain(`sha=${head}`);
-      expect(w.reviewsKept[0]).toMatchObject({ rounds: 2, sha: head });
+      // Codex's word as the comment's mark says it, of the same commit: the API keeps it as its own record.
+      expect(w.reviewsKept[0]).toMatchObject({ rounds: 2, sha: head, verdict: "approve" });
       expect(result.summary.trim().split("\n").at(-1)).toBe("Codex check: approve.");
       // The run page: a card per review, the answer, and what became of the findings.
       const shown = events();
@@ -6393,7 +6624,7 @@ describe("the pipeline's steps", () => {
       expect(result.summary.trim().split("\n").at(-1)).toBe("Codex check did not run: No Codex API key is set.");
       expect(fixes()).toEqual([]);
       expect(w.github.comments[0]!.body).toContain("Did not run: No Codex API key is set.");
-      expect(w.reviewsKept[0]).toMatchObject({ rounds: 0, didNotRun: "No Codex API key is set.", findings: [] });
+      expect(w.reviewsKept[0]).toMatchObject({ rounds: 0, didNotRun: "No Codex API key is set.", findings: [], verdict: "did_not_run" });
     });
   });
 
@@ -7006,15 +7237,17 @@ describe("a session that stops with Claude's questions, picked up by the next ru
       expect(w.log.tail(50_000)).toContain(`Took run ${SHARED_RUN}'s last save from the shared disk`);
     });
 
-    it("goes on from a save on the shared disk by the settings and the author its run went by", async () => {
+    it("goes on from a save on the shared disk by the settings and the author its run went by, on the model that took the place of one no longer offered", async () => {
       const then: RunSkills = { ...defaultRunSkills(), invariants: "docs/invariants.md", reviewersReadRepository: true };
       mkdirSync(shared(), { recursive: true });
-      await stopToAsk({
+      // That run was given Sonnet 5.5, before the upgrade, and worked on it as it was.
+      const first = await stopToAsk({
         save: false,
         mode: "slow-and-keep",
         ctx: { deadlineAt: Number.POSITIVE_INFINITY, quietMs: 3_000, sharedDir: shared(), saveEveryMs: { session: 100, changes: 200 }, claudeModel: "claude-sonnet-5-5", claudeEffort: "high" },
         input: { runId: SHARED_RUN, skills: then },
       });
+      expect(first.w.seen("claude").args).toEqual(expect.arrayContaining(["--model", "claude-sonnet-5-5"]));
       expect(savedNow()).toMatchObject({ skills: then, claude: { model: "claude-sonnet-5-5", effort: "high" } });
 
       // The bucket could not say: the input has today's settings, not that run's.
@@ -7026,7 +7259,8 @@ describe("a session that stops with Claude's questions, picked up by the next ru
       const w = take({});
       expect((await runWorker(asSent(w).ctx)).status).toBe("pr_opened");
       const args = w.seen("claude").args;
-      expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 2)).toEqual(["--model", "claude-sonnet-5-5"]);
+      // A new run: Sonnet 5.6, which took Sonnet 5.5's place, at the effort that run went by.
+      expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 2)).toEqual(["--model", "claude-sonnet-5-6"]);
       expect(args.slice(args.indexOf("--effort"), args.indexOf("--effort") + 2)).toEqual(["--effort", "high"]);
       expect(w.log.tail(50_000)).toContain(`Going by the settings run ${SHARED_RUN} went by, as its save on the shared disk holds them`);
     });

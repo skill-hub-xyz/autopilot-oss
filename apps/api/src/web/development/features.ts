@@ -14,6 +14,7 @@ import {
   type FeatureRow,
   type FeatureRun,
   type Gate,
+  type GitHubNeeds,
   type MergeRequest,
   type NextKind,
   type PartStage,
@@ -34,10 +35,12 @@ import {
   readUsageNote,
   usageTotal,
   repoWord,
+  MERGE_AS_WORDS,
+  type ActAsWhy,
 } from "@autopilot/core";
 import { keepDropped } from "../../insights-rows";
 import { createHash } from "node:crypto";
-import type { OpenPull, PullDetail } from "@autopilot/connectors/github-pulls";
+import type { MergeMethod, OpenPull, PullDetail } from "@autopilot/connectors/github-pulls";
 import type { PullState } from "@autopilot/connectors/github";
 import type { BoardIssue } from "@autopilot/connectors/linear";
 import { keepMerge } from "../../insights-days";
@@ -56,15 +59,16 @@ import {
   pullsToAsk,
   questionsIn,
   readPullLink,
+  sinceStartedOver,
   standing,
   type PullAsk,
   type Seen,
 } from "../../home";
 import { json, type HttpResponse } from "../../http";
-import { NOTE_MARKER, addsToIn, mergedByIn, readNote, type NoteKind } from "../../messages";
+import { NOTE_MARKER, WEB_POST_HEAD, addsToIn, mergedByIn, readNote, startOverComment, startedOverBy, type NoteKind } from "../../messages";
 import { REPO_LINE } from "../runs/notes";
 import type { Deps } from "../../ports";
-import { checkRepos, runsWorkflowsOnChanges } from "../../repo-checks";
+import { checkRepos, runsWorkflowsNow, runsWorkflowsOnChanges } from "../../repo-checks";
 import { readPause } from "../../store";
 import {
   appLoginOf,
@@ -77,7 +81,6 @@ import {
   freshState,
   itemsOf,
   mergeBlock,
-  mergeToken,
   openPullsOf,
   pullDetailOf,
   pullsIn,
@@ -87,20 +90,27 @@ import {
   sectionOf,
   stateOf,
   targetOf,
+  type FreshPull,
   type OpenPullFacts,
+  type Own,
   type PullDetailFacts,
 } from "./facts";
+import { MergeStopped, howActs, mergeHand, type MergeHand, type Presser } from "./as-person";
+import { openedAsOf, ownOf as ownPullsOf } from "./own-pulls";
 import type { ConditionalObjects } from "../settings/lease";
 import { CONFLICTS_BLOCK, CONFLICTS_NO_BUCKET, conflictsPick, fixAtWork, fixBlock, startFix, ticketFor } from "./conflict-fixes";
 import { diffBudgetFor, pullChanges } from "./diff";
+import { githubRead } from "./gates";
 import { pageExplanations } from "./explanations";
 import { readFixes, rowWith, working } from "./fixing";
 import { blockerMerged, heldWords, readHeld } from "../../held";
-import { readShownPending } from "../runs/sessions";
+import { readWaitsOrNone, readWaitsRecordOrUnknown } from "../../waits";
+import { closeParked, readShownPending } from "../runs/sessions";
 import { stopTicketRuns } from "../runs/stop";
 import { TicketClosed, type FeatureIssue } from "./linear";
 import { requestedFromReviews, withFindings } from "./review-findings";
 import {
+  POST_MARGIN_MS,
   PostLeaseLost,
   STARTUP_MS,
   holdPostLease,
@@ -113,12 +123,15 @@ import {
   type PostRecord,
 } from "./posts";
 import { viewWord, type View } from "../team/mine";
+import { runAutoKeptNow } from "../settings/run-auto";
+import { autoMergeLine, autoMergedIndex, autoMergedOf, autoMergedWords, pagePart, type AutoMergeEntry } from "./auto-merge";
+import { asReviewed, withReviewEntries } from "../reviews/detail";
 import { homeFor } from "../team/shown";
 
 /**
  * Development's Features tab and Feature detail. A feature is one of Autopilot's tickets: its
- * share in each repository, read from Autopilot's notes in Linear and the pull requests on
- * GitHub. A merge, an answer and a request for changes are made here too.
+ * share in each repository, read from Autopilot's notes (its own record of them, own-notes.ts)
+ * and the pull requests on GitHub. A merge, an answer and a request for changes are made here too.
  */
 
 /**
@@ -133,7 +146,7 @@ const labelOf = (issue: FeatureIssue) => issue.labels.find((each) => each.name.t
 const hasLabel = (issue: FeatureIssue) => labelOf(issue) !== undefined;
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const isTeamKey = (deps: Deps, key: string) =>
+export const isTeamKey = (deps: Deps, key: string) =>
   new RegExp(`^${escaped(deps.env.teamKey)}-[1-9]\\d{0,6}$`).test(key);
 
 const time = (iso: string | null | undefined) => Date.parse(iso ?? "") || 0;
@@ -148,7 +161,7 @@ export function stageOf(
   index: number,
   row: Pick<TicketRow, "status" | "repo" | "held">,
   open: OpenPull | null | undefined,
-  login: string | null,
+  own: Own,
 ): PartStage {
   const part = parts[index]!;
   const current = parts.findIndex((each) => each.repo === row.repo);
@@ -159,7 +172,7 @@ export function stageOf(
     if (row.status === "agent_working" && index === current) return "implementing";
     if (!open) return "open";
     if (open.checks === "failed") return "checks_failed";
-    if (reviewOf(open, login).review === "changes") return "changes_asked";
+    if (reviewOf(open, own).review === "changes") return "changes_asked";
     if (open.checks === "running") return "checks_running";
     return "ready_to_merge";
   }
@@ -250,12 +263,12 @@ function featureRow(
   gate: Gate | undefined,
   questions: number,
   lists: ReadonlyMap<string, OpenPullFacts[]>,
-  login: string | null,
+  own: Own,
 ): FeatureRow {
   const parts = row.parts ?? [];
   const shown: FeaturePart[] = parts.map((part, index) => ({
     repo: part.repo,
-    stage: fixStage(part, row.conflicts) ?? stageOf(parts, index, beforeFix(row), openPullFor(lists, part), login),
+    stage: fixStage(part, row.conflicts) ?? stageOf(parts, index, beforeFix(row), openPullFor(lists, part), own),
     pull: part.pull ? { repo: part.pull.repo, number: part.pull.number, url: part.pull.url, state: part.pull.state } : null,
   }));
   return {
@@ -294,14 +307,44 @@ const beforeFix = <T extends Pick<TicketRow, "status" | "repo" | "conflicts">>(r
 export async function featuresPage(deps: Deps, view: View): Promise<HttpResponse> {
   // Cut to whose tickets the call asks for (web/team/shown.ts).
   const home = await homeFor(deps, await loadHome(deps), view);
-  const [{ lists, at }, login] = await Promise.all([openListsFor(deps, home.tickets), appLoginOf(deps)]);
+  const { lists, at } = await openListsFor(deps, home.tickets);
+  const own = await ownPullsOf(deps, [...lists.values()].flat());
+  // The merges Autopilot made by itself (auto-merge.ts): a merged part says so.
+  const auto = await autoMergedIndex(deps);
   const features = home.tickets.map((row) => {
     const gate = home.gates.find((each) => each.ticketKey === row.key);
     const questions = gate ? (home.cards?.[gate.id]?.questions.length ?? 0) : 0;
-    return featureRow(row, gate, questions, lists, login);
+    const feature = withAutoMerged(featureRow(row, gate, questions, lists, own), auto);
+    // One the person reviews, not theirs (reviews/lists.ts): what it leads to is the review, not its person's merge or answer.
+    return view.reviews?.has(row.key) ? asReviewed(feature) : feature;
   });
   const oldest = Math.min(Date.parse(home.generatedAt) || deps.now(), at);
   return json(200, { features, generatedAt: new Date(oldest).toISOString(), view: viewWord(view) });
+}
+
+/** A row whose merged parts Autopilot merged by itself says so, part by part. */
+function withAutoMerged<T extends { parts: FeaturePart[] }>(row: T, auto: ReadonlyMap<string, AutoMergeEntry>): T {
+  if (auto.size === 0) return row;
+  const parts = row.parts.map((part) => {
+    const merged = part.pull?.state === "merged" ? autoMergedOf(auto, part.pull.repo, part.pull.number) : undefined;
+    return merged ? { ...part, autoMerged: merged } : part;
+  });
+  return { ...row, parts };
+}
+
+/** The thread's entries for the ticket's pull requests Autopilot merged by itself. */
+function autoMergedEntries(key: string, auto: ReadonlyMap<string, AutoMergeEntry>): ThreadEntry[] {
+  return [...auto.values()]
+    .filter((entry) => entry.ticket === key)
+    .map((entry) => ({
+      id: `auto-merge:${entry.repo}#${entry.number}`.toLowerCase(),
+      kind: "merged" as const,
+      who: { kind: "agent" as const, name: "Autopilot", avatarUrl: null },
+      text: autoMergedWords(entry.as),
+      items: [],
+      at: entry.at,
+      merged: { repo: entry.repo, number: entry.number, as: entry.as },
+    }));
 }
 
 /** The ticket as the board would give it: only Autopilot's own notes count as notes. */
@@ -411,7 +454,7 @@ function repoRow(
   index: number,
   row: TicketRow,
   details: ReadonlyMap<string, PullDetailFacts | null>,
-  login: string | null,
+  own: Own,
   repos: readonly RepoReadiness[] | null,
 ): FeatureRepoRow {
   const part = parts[index]!;
@@ -421,7 +464,7 @@ function repoRow(
   const deploy = repos?.find((repo) => repo.repo === part.repo)?.checks?.find((check) => check.key === "deploy");
   const base: FeatureRepoRow = {
     repo: part.repo,
-    stage: fixStage(part, row.conflicts) ?? stageOf(parts, index, beforeFix(row), part.pull?.state === "open" ? open : undefined, login),
+    stage: fixStage(part, row.conflicts) ?? stageOf(parts, index, beforeFix(row), part.pull?.state === "open" ? open : undefined, own),
     pull: null,
     checks: null,
     checksStale: false,
@@ -434,8 +477,9 @@ function repoRow(
   if (!detail || !part.pull) return base;
   const passed = detail.checkList.filter((check) => check.state === "passed").length;
   const running = detail.checkList.filter((check) => check.state === "running").length;
-  const auto = byAutopilot(detail, login);
-  const review = detail.state === "open" ? reviewOf(detail, login) : null;
+  const auto = byAutopilot(detail, own);
+  const review = detail.state === "open" ? reviewOf(detail, own) : null;
+  const openedAs = openedAsOf(detail, own);
   return {
     ...base,
     pull: {
@@ -462,13 +506,14 @@ function repoRow(
           : `${passed} of ${detail.checkList.length} passed`,
     review: review?.review ?? null,
     reviewBy: review?.by ?? null,
+    ...(openedAs ? { openedAs } : {}),
     evidence: {
       checksStale: detail.checksStale === true,
       summary: auto ? said(sectionOf(detail.body, "Summary")) : null,
       ran: auto ? said(sectionOf(detail.body, "Checks")) : null,
       checks: detail.checkList.map((check) => ({ name: check.name, state: check.state, url: check.url })),
       screens: screensIn(detail.body),
-      codex: codexOf(detail, login),
+      codex: codexOf(detail, own),
       notDone: auto ? itemsOf(sectionOf(detail.body, "Not done by Autopilot")) : [],
     },
   };
@@ -504,12 +549,6 @@ export function planOf(body: string): { summary: string; parts: string[] } {
 }
 
 
-/**
- * How a person's answer and request for changes begin, as the web app posts them. Never as
- * Autopilot's notes begin: a run that carries on reads people's comments and skips its notes.
- */
-const POSTED = /^\*\*(Answer|Changes requested|Try again)\*\* by ([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?) from the web app[:.]$/;
-
 /** The comment for a person's words: who, from where, then the words as they wrote them. */
 export function postComment(kind: PostKind, login: string, text: string): string {
   const head = `**${POST_HEADS[kind]}** by ${login} from the web app`;
@@ -520,12 +559,15 @@ export function postComment(kind: PostKind, login: string, text: string): string
 /** What a person sends from the page: an answer, changes, or a ticket that stopped to try again. */
 export type PostKind = "answer" | "changes" | "retry";
 
+/** What a press on the page sends through the post's steps: a post, or a ticket to start over. */
+export type SendKind = PostKind | "start_over";
+
 const POST_HEADS: Record<PostKind, string> = { answer: "Answer", changes: "Changes requested", retry: "Try again" };
 
 /** What a person posted from the web app, read back from the comment Autopilot's key wrote. */
 export function readPost(body: string): { kind: PostKind; login: string; text: string } | null {
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
-  const head = POSTED.exec(lines[0]?.trim() ?? "");
+  const head = WEB_POST_HEAD.exec(lines[0]?.trim() ?? "");
   if (!head) return null;
   const text = lines.slice(1).join("\n").trim();
   const kind = (Object.keys(POST_HEADS) as PostKind[]).find((each) => POST_HEADS[each] === head[1])!;
@@ -550,6 +592,11 @@ function threadOf(issue: FeatureIssue, seen: readonly Seen[]): ThreadEntry[] {
     if (notes.has(comment.id)) continue;
     if (comment.user?.me) {
       // Autopilot's own account: a person's post from the web app, or one of its notes.
+      const over = startedOverBy(comment.body);
+      if (over !== null) {
+        entries.push({ id: comment.id, kind: "start_over", who: { kind: "person", name: over, avatarUrl: null }, text: "", items: [], at: comment.createdAt });
+        continue;
+      }
       const post = readPost(comment.body);
       if (post) {
         entries.push({
@@ -573,6 +620,22 @@ function threadOf(issue: FeatureIssue, seen: readonly Seen[]): ThreadEntry[] {
     });
   }
   return joinParts(entries.sort((a, b) => time(a.at) - time(b.at)));
+}
+
+/**
+ * Whether `comment` is a later part of a request for changes posted as several, joining
+ * `before`, the comment just before it, as the thread joins them (joinParts): both the web app's
+ * "Changes requested" posts for the same person, written with Autopilot's own key, and this one
+ * opening with the "More findings" line. A person's own comment joins nothing, whatever its
+ * words. A run that adds to the pull request is given such a request whole (requestedChanges in
+ * runs.ts).
+ */
+export function continuesRequest(comment: { mine: boolean; body: string }, before: { mine: boolean; body: string }): boolean {
+  if (!comment.mine || !before.mine) return false;
+  const part = readPost(comment.body);
+  if (part?.kind !== "changes" || !REQUESTED_MORE.test(part.text)) return false;
+  const first = readPost(before.body);
+  return first?.kind === "changes" && first.login === part.login;
 }
 
 /**
@@ -629,6 +692,7 @@ export function runsOf(
         kind: note.kind === "plan_started" ? "plan" : "code",
         repo:
           note.kind === "part_started" ? (plan?.[(note.part ?? 1) - 1] ?? null) : note.kind === "started" ? pinned : null,
+        ...(note.kind === "part_started" ? { part: note.part ?? 1 } : {}),
         startedAt: at,
         endedAt: null,
         outcome: "running",
@@ -728,6 +792,19 @@ export interface MergeGate {
   own: string[];
   /** The ticket's key and its own words, as Linear has them: what a fix of a part's conflicts is told. */
   ticket: { key: string; title: string; description: string };
+  /**
+   * It may be merged only as a ticket whose last run, adding to one of its open pull requests,
+   * stopped or failed (stoppedOnPull): a person decides on that, Autopilot never by itself.
+   */
+  afterStop?: boolean;
+  /**
+   * The ticket's last run was adding to one of its open pull requests and stopped or failed
+   * (stoppedOnPull), whatever its row says: a person's Stop returns the ticket to ready to merge.
+   * Autopilot never merges such a ticket by itself (auto-merge.ts); a person may.
+   */
+  lastRunStopped?: boolean;
+  /** The ticket's runs since its newest start over, newest first, as gateFor read them. Left out by a page's gate. */
+  runs?: FeatureRun[];
 }
 
 const ticketWords = (issue: FeatureIssue): MergeGate["ticket"] => ({
@@ -736,7 +813,7 @@ const ticketWords = (issue: FeatureIssue): MergeGate["ticket"] => ({
   description: issue.description,
 });
 
-const partName = (part: MergePart) => (part.number === null ? part.repo : `${part.repo} #${part.number}`);
+export const partName = (part: Pick<MergePart, "repo" | "number">) => (part.number === null ? part.repo : `${part.repo} #${part.number}`);
 
 /** Every comment this app wrote on the ticket: Autopilot's notes and the posts from the web app. */
 const ownOf = (issue: FeatureIssue) => issue.comments.filter((comment) => comment.user?.me === true).map((comment) => comment.id);
@@ -777,8 +854,10 @@ function mergeGateOf(issue: FeatureIssue, row: TicketRow, gate: Gate | undefined
   if (closed && open.length > 0) return refuse(closedWords(closed));
   // The last run that was adding to an open pull request stopped or failed: the pull request stands
   // as it was, and may be merged as it stands, under every other rule.
-  const afterStop = (row.status === "failed" || row.status === "blocked") && stoppedOnPull(seen, parts) !== null;
-  if ((row.status !== "needs_you" || gate?.kind !== "ready_to_merge") && !afterStop) return refuse(notWaitingWords(row));
+  const stopped = stoppedOnPull(seen, parts) !== null;
+  const afterStop = (row.status === "failed" || row.status === "blocked") && stopped;
+  const waits = row.status === "needs_you" && gate?.kind === "ready_to_merge";
+  if (!waits && !afterStop) return refuse(notWaitingWords(row));
   if (parts.length === 0) return refuse("Autopilot cannot tell which repositories the ticket is in.");
   for (const [index, part] of parts.entries()) {
     if (part.state === "merged") continue;
@@ -791,7 +870,7 @@ function mergeGateOf(issue: FeatureIssue, row: TicketRow, gate: Gate | undefined
       return refuse(`Part ${index + 1} of ${parts.length} (${part.repo}) has no pull request Autopilot can find.`);
     }
   }
-  return { refused: null, parts, open, own, ticket };
+  return { refused: null, parts, open, own, ticket, ...(waits ? {} : { afterStop: true }), ...(stopped ? { lastRunStopped: true } : {}) };
 }
 
 /**
@@ -901,23 +980,37 @@ export async function gateFor(deps: Deps, key: string, where: string): Promise<M
     deps.recent.note(where, `GitHub could not be asked about ${key}'s pull requests: ${safeReason(error)}`);
     return { refused: GATE_UNREAD, parts: [], open: [], own: [], ticket: ticketWords(issue) };
   }
-  const { row, gate } = whereItStands(asMerging(board), pulls, deps.now(), await liveNow(deps));
+  const live = await liveNow(deps);
+  const { row, gate } = whereItStands(asMerging(board), pulls, deps.now(), live);
   if (!row) return null;
-  return mergeGateOf(issue, row, gate, notesOf(board));
+  const seen = notesOf(sinceStartedOver(board));
+  return { ...mergeGateOf(issue, row, gate, seen), runs: runsOf(seen, issue.title, deps.now(), live) };
 }
 
-/** The lease on the ticket's posts as a merge first saw it: its version. Undefined without a bucket. */
-type PostsSeen = { etag: string | null } | undefined;
+/**
+ * The lease on the ticket's posts as a merge first saw it: its version, and the lease itself when
+ * the merge holds it (Autopilot's own merge, auto-merge.ts). Undefined without a bucket.
+ */
+type PostsSeen = { etag: string | null; holding?: PostLease } | undefined;
+
+/** What a press of Merge, or a post, is told while Autopilot merges the ticket by itself. */
+export const AUTO_MERGING = "Autopilot is merging this ticket by itself. Look again in a moment.";
 
 /**
  * The lease on the ticket's posts, read before the merge gate: a post on its way refuses the
- * merge, and its version is kept, to be read again just before each merge call.
+ * merge, and its version is kept, to be read again just before each merge call. A merge that
+ * holds the lease itself (`holding`) goes on it.
  */
-async function postsBefore(deps: Deps, key: string, where: string): Promise<{ refused: string } | { seen: PostsSeen }> {
+async function postsBefore(deps: Deps, key: string, where: string, holding?: PostLease): Promise<{ refused: string } | { seen: PostsSeen }> {
   const writes = deps.ui.development.writes;
   if (!writes) return { seen: undefined };
   try {
     const lock = await readPostLock(deps, writes, key);
+    if (holding) {
+      if (lock?.etag !== holding.etag) return { refused: "Another post or merge took the ticket meanwhile." };
+      return { seen: { etag: holding.etag, holding } };
+    }
+    if (lock?.merging) return { refused: AUTO_MERGING };
     if (lock?.held) return { refused: "A post to the ticket is on its way. Try again in a moment." };
     return { seen: { etag: lock?.etag ?? null } };
   } catch (error) {
@@ -968,6 +1061,8 @@ async function linearAllows(
   if (written) return written;
   const writes = deps.ui.development.writes;
   if (posts && writes) {
+    // A merge that holds the lease must have enough of it left for the merge call.
+    if (posts.holding && deps.now() > posts.holding.until - POST_MARGIN_MS) return "Autopilot's hold on the ticket ran short before the merge.";
     try {
       const lock = await readPostLock(deps, writes, key);
       if ((lock?.etag ?? null) !== posts.etag) return "A post was sent to the ticket since the merge was checked.";
@@ -1030,21 +1125,32 @@ async function mergeWaitOf(
   deps: Deps,
   gate: MergeGate,
   details: ReadonlyMap<string, PullDetailFacts | null>,
-  login: string | null,
+  own: Own,
   fixing: ReadonlySet<string>,
+  needs: ReadonlyMap<string, GitHubNeeds>,
 ): Promise<string | null> {
   if (gate.refused) return gate.refused;
+  // GitHub's rules come before Autopilot's own, for every part. A part whose conflicts are being
+  // fixed gets a new commit, merged with the base branch: its checks and how far behind it is are
+  // that commit's to say.
+  for (const part of gate.open) {
+    const github = needs.get(detailKey(part));
+    const holds = fixing.has(detailKey(part))
+      ? github?.needs.find((need) => need.state === "missing" && need.kind !== "checks" && need.kind !== "behind")
+      : github?.needs.find((need) => need.state === "missing");
+    if (holds) return `${partName(part)}: ${holds.text}.`;
+  }
   for (const part of gate.open) {
     const detail = details.get(detailKey(part)) ?? null;
     // Its conflicts are being fixed: a press joins the fix, and the merge after looks at the fix's commit.
     if (fixing.has(detailKey(part))) {
-      const block = fixBlock(detail, login);
+      const block = fixBlock(detail, own);
       if (block) return `${partName(part)}: ${block}`;
       continue;
     }
     // A check that failed does not hold the offer back: the person is told, and merges past it.
     const failedCheckIds = detail ? failedIds(detail) : [];
-    const block = mergeBlock(detail, login, await runsWorkflowsOnChanges(deps, part.target.key), { noChecks: true, failedCheckIds });
+    const block = mergeBlock(detail, own, await runsWorkflowsOnChanges(deps, part.target.key), { noChecks: true, failedCheckIds });
     if (block) return `${partName(part)}: ${block}`;
   }
   return null;
@@ -1053,20 +1159,65 @@ async function mergeWaitOf(
 const detailKey = (part: { target: RepoTarget; number: number }) =>
   `${part.target.owner}/${part.target.name}#${part.number}`.toLowerCase();
 
+/**
+ * What GitHub's merge rules need of each of the feature's open pull requests, by detailKey, as a
+ * page reads them: kept a few seconds. One that could not be read at all is left out.
+ */
+async function openNeeds(
+  deps: Deps,
+  open: MergeGate["open"],
+  details: ReadonlyMap<string, PullDetailFacts | null>,
+  sure?: Set<string>,
+): Promise<Map<string, GitHubNeeds>> {
+  const found = new Map<string, GitHubNeeds>();
+  await Promise.all(
+    open.map(async (part) => {
+      const detail = details.get(detailKey(part));
+      if (!detail || detail.state !== "open") return;
+      const read = await githubRead(deps, part.target, detail, false, "GET /api/features/:key").catch(() => undefined);
+      if (!read) return;
+      found.set(detailKey(part), read.needs);
+      // Whether that is sure, for what the page says of Merge automatically.
+      if (read.sure) sure?.add(detailKey(part));
+    }),
+  );
+  return found;
+}
+
 const iso = (ms: number) => new Date(ms).toISOString();
+
+/**
+ * How a merge from the page goes for its reader in each repository of the feature's open pull
+ * requests, by the repository's key (as-person.ts). One that cannot be read now is left out: the
+ * page offers what it would, and the press asks again.
+ */
+async function actsOf(deps: Deps, reader: { id: number; login: string }, open: MergeGate["open"]): Promise<Map<string, "person" | "app" | ActAsWhy>> {
+  const acts = new Map<string, "person" | "app" | ActAsWhy>();
+  const targets = new Map(open.map((part) => [part.target.key, part.target] as const));
+  for (const [repo, target] of targets) {
+    try {
+      acts.set(repo, await howActs(deps, reader, target));
+    } catch (error) {
+      deps.recent.note("GET /api/features/:key", `whether ${reader.login} may merge in ${target.name} could not be read: ${safeReason(error)}`);
+    }
+  }
+  return acts;
+}
 
 /**
  * The question or plan the ticket's newest run waits on, read as its run page reads it (runs/
  * events.ts): while the run goes, or once it left the ask for later, when any answer starts the
  * ticket's next run with it, with the answer kept for it when that run did not start (`kept`).
  * Null when it waits on none, when the ask is another ticket's, and
- * when it cannot be read: that fails nothing, and the page goes without the card.
+ * when it cannot be read: that fails nothing, and the page goes without the card. `strict`: a read
+ * that failed throws instead.
  */
-async function pendingOf(deps: Deps, key: string, runs: readonly FeatureRun[]): Promise<PendingAsk | null> {
+export async function pendingOf(deps: Deps, key: string, runs: readonly FeatureRun[], strict = false): Promise<PendingAsk | null> {
   const sessions = deps.ui.runs.sessions ?? null;
   const newest = runs[0];
   if (!sessions || !newest) return null;
-  const pending = await readShownPending(sessions, newest.runId).catch(() => null);
+  // A page takes a read that failed as none; a merge nobody presses (`strict`, auto-merge.ts) is told it failed.
+  const pending = strict ? await readShownPending(sessions, newest.runId) : await readShownPending(sessions, newest.runId).catch(() => null);
   if (pending === null || (pending.ticket !== undefined && pending.ticket !== key)) return null;
   return newest.outcome === "running" || pending.parkedAt !== undefined ? pending : null;
 }
@@ -1104,15 +1255,34 @@ async function withEarlier(deps: Deps, rows: FeatureRepoRow[], seen: readonly Se
  * GET /api/features/:key. The ticket's page: with `baseUrl`, where the function is called back,
  * reading it also starts the explanation of each pull request that has none (pageExplanations).
  */
-export async function featureDetail(key: string, deps: Deps, baseUrl: string | null = null): Promise<HttpResponse> {
-  if (!isTeamKey(deps, key)) return json(404, { error: "no such ticket" });
+export async function featureDetail(
+  key: string,
+  deps: Deps,
+  baseUrl: string | null = null,
+  reader?: { id: number; login: string },
+): Promise<HttpResponse> {
+  const read = await readFeatureDetail(key, deps, baseUrl, reader);
+  return read.detail === null ? json(404, { error: "no such ticket" }) : json(200, read.detail);
+}
+
+/**
+ * The ticket's page as featureDetail reads it, and the ticket as Linear gave it: a run's lookup of
+ * another ticket reads the same (run-context.ts). `detail` is null for a ticket that is not
+ * Autopilot's; `issue` too when the team has no such ticket. Without `baseUrl` nothing is started.
+ */
+export async function readFeatureDetail(
+  key: string,
+  deps: Deps,
+  baseUrl: string | null = null,
+  reader?: { id: number; login: string },
+): Promise<{ issue: FeatureIssue | null; detail: FeatureDetail | null }> {
+  if (!isTeamKey(deps, key)) return { issue: null, detail: null };
   const linearAt = deps.now();
   const issue = await featureIssue(deps, key);
-  if (!issue) return json(404, { error: "no such ticket" });
+  if (!issue) return { issue: null, detail: null };
   const board = boardIssueOf(issue);
-  const [{ details, at: githubAt, found }, login, repos, tasks, fixes] = await Promise.all([
+  const [{ details, at: githubAt, found }, repos, tasks, fixes] = await Promise.all([
     detailsOf(deps, board, true),
-    appLoginOf(deps),
     checkRepos(deps).catch(() => null),
     // Whether a run with no ending still goes: its worker task, as ECS has it (live.ts).
     deps.launcher.recentTasks().catch(() => null),
@@ -1123,18 +1293,27 @@ export async function featureDetail(key: string, deps: Deps, baseUrl: string | n
   const states = statesOf(details);
   const stands = whereItStands(board, states, deps.now(), live, found);
   const { gate, questions } = stands;
-  if (!stands.row) return json(404, { error: "no such ticket" });
+  if (!stands.row) return { issue, detail: null };
   // Held for the tickets that block it (held.ts): it waits, and a person may start it anyway.
-  const heldWord = stands.row.status !== "agent_working" ? heldWords(await readHeld(deps)).get(stands.row.key) : undefined;
+  // With the blocks in Linear a person told it not to wait for (waits.ts).
+  const heldWord =
+    stands.row.status !== "agent_working"
+      ? await Promise.all([readHeld(deps), readWaitsRecordOrUnknown(deps)]).then(([entries, kept]) => heldWords(entries, kept.tickets, kept.batches).get(stands.row!.key))
+      : undefined;
   const fixedRow = rowWith(stands.row, fixes.get(stands.row.key));
   // A held ticket's parts say Held, as the rest of the page does.
   const row: TicketRow = heldWord ? { ...fixedRow, status: "queued", held: heldWord } : fixedRow;
   const parts = [...(row.parts ?? [])];
-  const seen = notesOf(board);
+  // Every note, for the runs and pull requests the ticket ever had; where it stands now reads
+  // those since its newest start over (sinceStartedOver), as Home does.
+  const every = notesOf(board);
+  const seen = notesOf(sinceStartedOver(board));
+  // Autopilot's own pull requests, by their records (own-pulls.ts).
+  const own = await ownPullsOf(deps, [...details.values()].filter((detail) => detail !== null));
   const rows = await withFindings(
     deps,
-    parts.map((_, index) => repoRow(parts, index, row, details, login, repos)),
-    (made) => withEarlier(deps, made, seen),
+    parts.map((_, index) => repoRow(parts, index, row, details, own, repos)),
+    (made) => withEarlier(deps, made, every),
   );
 
   // Every open pull request, in the plan's order, and only when each of them may be merged now.
@@ -1145,7 +1324,30 @@ export async function featureDetail(key: string, deps: Deps, baseUrl: string | n
   const fixing = new Set(
     (fixes.get(stands.row.key) ?? []).filter((word) => word.state === "fixing").map((word) => `${word.repo}#${word.number}`.toLowerCase()),
   );
-  const wait = merging.open.length === 0 ? null : await mergeWaitOf(deps, merging, details, login, fixing);
+  // What GitHub's merge rules need of each open pull request: its reasons come first.
+  const sureNeeds = new Set<string>();
+  const needs = await openNeeds(deps, merging.open, details, sureNeeds);
+  // How a merge from here goes for whoever reads the page: in their name, or why it cannot.
+  const acts = reader ? await actsOf(deps, reader, merging.open) : new Map<string, "person" | "app" | ActAsWhy>();
+  // Update branch, where GitHub needs one of Autopilot's own up to date: offered to a reader it acts as.
+  const updatable = new Set(
+    merging.open
+      .filter((part) => {
+        const detail = details.get(detailKey(part));
+        const behind = needs.get(detailKey(part))?.needs.some((need) => need.kind === "behind" && need.state === "missing");
+        return behind && detail && byAutopilot(detail, own) && detail.mergeable !== false && !fixing.has(detailKey(part)) && acts.get(part.target.key) === "person";
+      })
+      .map(detailKey),
+  );
+  for (const at of updatable) {
+    const github = needs.get(at)!;
+    // The button beside it says what to do: the line says only where it stands.
+    needs.set(at, { ...github, needs: github.needs.map((need) => (need.kind === "behind" ? { ...need, text: need.text.replace(/: update the branch on GitHub$/, "") } : need)) });
+  }
+  const waitOf = merging.open.length === 0 ? null : await mergeWaitOf(deps, merging, details, own, fixing, needs);
+  // Merge goes out in the reader's name: one Autopilot cannot act as is not offered it, and told why.
+  const cannot = waitOf === null ? merging.open.map((part) => acts.get(part.target.key)).find((how) => how !== undefined && how !== "person" && how !== "app") : undefined;
+  const wait = cannot ? MERGE_AS_WORDS[cannot] : waitOf;
   const stopped = gate && gate.kind === "blocked" && !heldWord ? gate.detail : null;
   // The last run was adding to a pull request that is still open, and stopped: Merge is on offer
   // all the same, and its confirm says what that run was asked and whether it pushed anything.
@@ -1165,11 +1367,17 @@ export async function featureDetail(key: string, deps: Deps, baseUrl: string | n
       : null;
   const last = standing(seen);
   const account = stopped !== null && last ? accountIn(last) || null : null;
-  const runs = runsOf(seen, issue.title, deps.now(), live);
+  // Earlier runs stay listed after a start over; a question one of them left is not asked again.
+  const runs = runsOf(every, issue.title, deps.now(), live);
+  const sinceRuns = new Set(seen.map(({ note }) => note.runId));
   // The repositories a coding run of the ticket is at work in: it writes its own explanation.
   const atWork = new Set(runs.flatMap((run) => (run.kind === "code" && run.outcome === "running" && run.repo !== null ? [run.repo] : [])));
   const [pending, explanations] = await Promise.all([
-    pendingOf(deps, row.key, runs),
+    pendingOf(
+      deps,
+      row.key,
+      runs.filter((run) => sinceRuns.has(run.runId)),
+    ),
     pageExplanations({ key: row.key, issue }, pullsOf(parts, details), deps, { baseUrl, atWork }).catch((error: unknown) => {
       // The page goes without them, and says so.
       deps.recent.note("GET /api/features/:key", `the explanations could not be read: ${safeReason(error instanceof UpstreamError ? error.cause : error)}`);
@@ -1183,6 +1391,11 @@ export async function featureDetail(key: string, deps: Deps, baseUrl: string | n
     hasLabel(issue) &&
     !DROPPED.includes(issue.stateType) &&
     issue.stateType !== "completed";
+  // Start over is not for a ticket with a pull request open, its own or an earlier one: the page
+  // says why in its place.
+  const openOne = rows
+    .flatMap((each) => [each.pull, ...(each.earlier ?? [])].flatMap((pull) => (pull?.state === "open" ? [`${each.repo} #${pull.number}`] : [])))
+    .at(0);
   // A part being fixed is named at the commit read, without the checks of the commit the fix
   // replaces: the merge after looks at the fix's own, and joining the fix needs no commit.
   const unchecked = new Map(
@@ -1201,15 +1414,59 @@ export async function featureDetail(key: string, deps: Deps, baseUrl: string | n
             return unchecked.get(detailKey(part)) ? { ...named, noChecks: true } : named;
           }
           const failedChecks = failedNames(detail);
+          const method = needs.get(detailKey(part))?.method;
           return {
             repo: `${part.target.owner}/${part.target.name}`,
             number: part.number,
             sha: detail.headSha,
             ...(detail.checks === "none" ? { noChecks: true } : {}),
             ...(failedChecks.length > 0 ? { failedChecks, failedCheckIds: failedIds(detail) } : {}),
+            ...(method && method !== "merge" ? { method } : {}),
           };
         })
       : [];
+
+  // Settings, Runs' "Merge automatically", while it is on and Merge feature may be pressed (by
+  // whoever may merge here): whether Autopilot merges it by itself at its next look, or the one
+  // thing that holds it (auto-merge.ts).
+  const since = runs.filter((run) => sinceRuns.has(run.runId));
+  const switched = merging.open.length > 0 && waitOf === null ? (await runAutoKeptNow(deps, "GET /api/features/:key")).autoMerge : null;
+  const turnedOn = switched?.at ? Date.parse(switched.at) : Number.NaN;
+  const autoMerge =
+    switched?.on === true
+      ? await autoMergeLine(
+          deps,
+          row.key,
+          {
+            refused: merging.refused,
+            lastRunStopped: merging.lastRunStopped === true,
+            // As the look reads it: a question that cannot be read is not taken as none.
+            pending: await pendingOf(deps, row.key, since, true).then(
+              (ask) => ask !== null,
+              () => null,
+            ),
+            since: Number.isFinite(turnedOn) ? turnedOn : null,
+            parts: await Promise.all(
+              merging.open.map((part) =>
+                pagePart(
+                  deps,
+                  { name: partName(part), target: part.target, number: part.number },
+                  details.get(detailKey(part)) ?? null,
+                  own,
+                  needs.get(detailKey(part)),
+                  sureNeeds.has(detailKey(part)),
+                  fixing.has(detailKey(part)),
+                  since,
+                ),
+              ),
+            ),
+          },
+          merging.open,
+          since,
+        )
+      : undefined;
+  // The merges Autopilot made by itself: each merged row, and the thread, say so.
+  const auto = await autoMergedIndex(deps);
 
   // Each region's time is the oldest read behind it: Linear's, GitHub's, Repo readiness's.
   const readiness = repos
@@ -1232,8 +1489,14 @@ export async function featureDetail(key: string, deps: Deps, baseUrl: string | n
     // Only when the gate lets them be merged: otherwise its refusal says why not.
     doneEarly: issue.stateType === "completed" && merging.open.length > 0 && merging.refused === null,
     longThread: issue.moreComments,
-    repos: rows,
-    thread: threadOf(issue, seen),
+    // Each open pull request's row with what GitHub's merge rules need of it.
+    repos: withAutoMerged({ parts: rows }, auto).parts.map((each) => {
+      const at = each.pull?.state === "open" ? `${each.pull.repo}#${each.pull.number}`.toLowerCase() : null;
+      const github = at === null ? undefined : needs.get(at);
+      return { ...each, ...(github ? { github } : {}), ...(at !== null && updatable.has(at) ? { update: true as const } : {}) };
+    }),
+    // The reviews of its pull requests, made here or on GitHub alike, and the merges Autopilot made by itself.
+    thread: [...withReviewEntries(threadOf(issue, every), details), ...autoMergedEntries(row.key, auto)].sort((a, b) => time(a.at) - time(b.at)),
     runs,
     questions,
     stopped,
@@ -1241,6 +1504,7 @@ export async function featureDetail(key: string, deps: Deps, baseUrl: string | n
     pending,
     explanations,
     afterStop,
+    ...(autoMerge ? { autoMerge } : {}),
     can: {
       merge,
       // A ticket that stopped says why already, unless its pull request may be merged as it stands.
@@ -1258,6 +1522,10 @@ export async function featureDetail(key: string, deps: Deps, baseUrl: string | n
       // than were read takes no post.
       retry: halted && !heldWord && questions.length === 0 && !issue.moreComments,
       drop: halted,
+      // Questions waiting do not hold it: the ticket starts afresh without their answers.
+      startOver: halted && !heldWord && !issue.moreComments && openOne === undefined,
+      startOverWait: halted && !heldWord && !issue.moreComments && openOne !== undefined ? `${openOne} is open: merge or close it first.` : null,
+      ...(cannot && cannot !== "no_access" ? { asYou: cannot } : {}),
     },
     ages: {
       linear: iso(linearAt),
@@ -1266,7 +1534,7 @@ export async function featureDetail(key: string, deps: Deps, baseUrl: string | n
     },
     generatedAt: iso(oldest),
   };
-  return json(200, detail);
+  return { issue, detail };
 }
 
 /** One of a ticket's pull requests, as Feature detail's row shows it, read in full. */
@@ -1295,6 +1563,20 @@ export async function featurePulls(
   const { row } = whereItStands(board, statesOf(details), deps.now(), null, found);
   if (!row) return null;
   return { key: row.key, title: row.title, issue, pulls: pullsOf(row.parts ?? [], details) };
+}
+
+/**
+ * Every pull request of a ticket, as its page reads them: the ones its notes name, earlier ones
+ * too, and the ones GitHub has under its key, each in full, by `owner/name#number`. Null when the
+ * team has no such ticket of Autopilot's. Who reviews a ticket is read from these (team/reviewers.ts).
+ * Throws UpstreamError when Linear or GitHub cannot be asked.
+ */
+export async function ticketPulls(key: string, deps: Deps): Promise<{ title: string; details: Map<string, PullDetailFacts | null> } | null> {
+  if (!isTeamKey(deps, key)) return null;
+  const issue = await featureIssue(deps, key);
+  if (!issue) return null;
+  const { details } = await detailsOf(deps, boardIssueOf(issue), true);
+  return { title: issue.title, details };
 }
 
 /** The ticket's parts' pull requests, read in full, in the parts' order. One GitHub does not have is left out. */
@@ -1395,7 +1677,46 @@ export interface MergeOptions {
    * who merged (insights-days.ts). Left out: `login` pressed it now.
    */
   pressedBy?: string;
+  /**
+   * Who pressed Merge, now or before the fix: it is merged in their name (as-person.ts). Left out:
+   * `pressedBy`, or else `login`, with their number looked up.
+   */
+  presser?: Presser;
+  /**
+   * Autopilot merges by itself (Settings, Runs' "Merge automatically", auto-merge.ts), holding the
+   * lease on the ticket's posts: nothing is pressed, `presser` is the person the run is for, and
+   * the merge is kept as automatic. Never with `fix`: a conflict is a person's to look at.
+   */
+  auto?: {
+    lease: PostLease;
+    /**
+     * The strict rule's own look at one part (auto-merge.ts), on what the merge has just read of
+     * it, after a person's press would have found nothing in the way: why it waits, or null. So the
+     * rule is met at the merge's moment, not only at the look's.
+     */
+    check(
+      part: { target: RepoTarget; number: number },
+      pull: FreshPull | null,
+      own: Own,
+      github: { needs: GitHubNeeds | undefined; sure: boolean },
+      workflows: boolean | null,
+      /** The ticket's runs, as the merge's own gate read them (MergeGate.runs). Null: not read. */
+      runs: readonly FeatureRun[] | null,
+    ): Promise<string | null>;
+    /**
+     * The last look, right before each merge request to GitHub, the token in hand (as-person.ts,
+     * MergeHand): before each attempt, the one after a renewed token too. Why not to send it
+     * after all, or null; then that part and the rest wait.
+     */
+    last(part: { target: RepoTarget; number: number }): Promise<string | null>;
+  };
 }
+
+/** Why Autopilot does not merge by itself a ticket whose last run, adding to it, stopped (MergeGate.lastRunStopped). */
+export const AFTER_STOP_WORDS = "The last run that was adding to it stopped: a person decides on it.";
+
+/** Said when what tells whether Autopilot may merge in the person's name could not be read: tried again. */
+export const PERMISSION_UNREAD = "Autopilot could not read your GitHub permission just now. Try again.";
 
 /** What a merge GitHub refused means, in a few words. */
 export function refusedWords(why: "moved" | "not_mergeable" | "not_found" | "refused", message: string): string {
@@ -1468,8 +1789,9 @@ export async function mergeFeature(
   if (!wanted) return json(400, { error: "name the pull requests to merge" });
   const claude = conflictsPick(body);
   if (options.fix && claude === null) return json(400, { error: "pick a model and an effort from the list" });
+  if (options.fix && options.auto) return json(400, { error: "a merge by itself fixes no conflicts" });
   // Before the gate: a post sent after this read shows in the lease's version.
-  const posts = await postsBefore(deps, key, where);
+  const posts = await postsBefore(deps, key, where, options.auto?.lease);
   const gate = await gateFor(deps, key, where);
   if (!gate) return json(404, { error: "no such ticket" });
   const said = async (result: FeatureMergeResult) => {
@@ -1488,7 +1810,8 @@ export async function mergeFeature(
     if (result.merged.length > 0) await blockerMerged(deps, key);
     return json(200, result);
   };
-  const refused = "refused" in posts ? posts.refused : gate.refused;
+  // Autopilot by itself merges no ticket whose last run stopped while adding to it: a person decides.
+  const refused = "refused" in posts ? posts.refused : (gate.refused ?? (options.auto && gate.lastRunStopped ? AFTER_STOP_WORDS : null));
   if (refused) {
     const untried = wanted.map((pull) => ({ repo: pull.repo, number: pull.number }));
     return said({ merged: [], failed: null, untried, refused });
@@ -1500,13 +1823,16 @@ export async function mergeFeature(
     wanted.every((pull, index) => targetOf(pull.repo) === gate.open[index]!.target && pull.number === gate.open[index]!.number);
   if (!named) return json(409, { error: "name every open pull request of the feature, in the plan's order" });
 
-  const app = await appLoginOf(deps);
+  const presser: Presser = options.presser ?? { id: null, login: options.pressedBy ?? login };
+  /** Autopilot's own, for one pull request as GitHub has it now: a record written a moment ago counts. */
+  const ownFor = (pull: FreshPull | null) => ownPullsOf(deps, pull ? [pull] : [], true);
   const parts = await Promise.all(
     gate.open.map(async (part, index) => ({
       ...part,
       asked: { sha: wanted[index]!.sha, noChecks: wanted[index]!.noChecks, failedCheckIds: wanted[index]!.failedCheckIds },
-      // The repository the pull request is in, whatever the plan says of it.
-      workflows: await runsWorkflowsOnChanges(deps, part.target.key),
+      // The repository the pull request is in, whatever the plan says of it. Autopilot's own merge
+      // takes only an answer read within its keep time.
+      workflows: options.auto ? await runsWorkflowsNow(deps, part.target.key) : await runsWorkflowsOnChanges(deps, part.target.key),
       named: { repo: `${part.target.owner}/${part.target.name}`, number: part.number },
     })),
   );
@@ -1520,23 +1846,33 @@ export async function mergeFeature(
       return false;
     });
   };
-  /** Why a part may not be merged now, and whether that is its conflicts with its base branch. */
-  const lookAt = async (part: Part): Promise<{ block: string | null; conflict: boolean }> => {
+  /**
+   * Why a part may not be merged now, and whether that is its conflicts with its base branch; and
+   * how GitHub lets it be merged.
+   */
+  const lookAt = async (part: Part): Promise<{ block: string | null; conflict: boolean; method?: MergeMethod }> => {
     try {
       const pull = await freshPull(deps, part.target.owner, part.target.name, part.number, part.workflows !== false);
+      const own = await ownFor(pull);
       // Said before its checks are: they are of a commit that the fix puts another on top of.
-      if (pull?.mergeable === false && fixBlock(pull, app, part.asked.sha) === null) {
+      if (pull?.mergeable === false && fixBlock(pull, own, part.asked.sha) === null) {
         return { block: CONFLICTS_BLOCK, conflict: true };
       }
       // A fix at work joins the press, whatever commit the page read: it may have pushed its own
       // already, and GitHub may not yet say whether the pull request merges.
-      if (options.fix && pull && fixBlock(pull, app) === null && (await fixingNow(part))) {
+      if (options.fix && pull && fixBlock(pull, own) === null && (await fixingNow(part))) {
         return { block: CONFLICTS_BLOCK, conflict: true };
       }
+      // GitHub's rules, read afresh, before Autopilot's own: a failed required check is not merged
+      // past, whatever the page showed. Autopilot's own merge asks for the branch's rules afresh too.
+      const read = pull?.state === "open" ? await githubRead(deps, part.target, pull, true, where, options.auto !== undefined) : undefined;
+      const github = read?.needs;
       const block =
-        mergeBlock(pull, app, part.workflows, part.asked) ??
-        (pull && reportedBlock(pull, part.workflows, deps.now(), part.asked.failedCheckIds.length));
-      return { block, conflict: false };
+        github?.blocks ??
+        mergeBlock(pull, own, part.workflows, part.asked) ??
+        (pull && reportedBlock(pull, part.workflows, deps.now(), part.asked.failedCheckIds.length)) ??
+        (options.auto ? await options.auto.check(part, pull, own, { needs: github, sure: read?.sure === true }, part.workflows, gate.runs ?? null) : null);
+      return { block, conflict: false, ...(github ? { method: github.method } : {}) };
     } catch (error) {
       deps.recent.note(where, `GitHub could not be asked about ${part.target.name}#${part.number}: ${safeReason(error)}`);
       return { block: GITHUB_UNREACHED, conflict: false };
@@ -1574,7 +1910,7 @@ export async function mergeFeature(
                 by: login,
                 claude,
                 ticket: ticketFor(gate.ticket.key, gate.ticket),
-                merge: { by: login, pulls: pressed },
+                merge: { by: presser.login, ...(presser.id !== null ? { byId: presser.id } : {}), pulls: pressed },
                 baseUrl,
               });
       if (!start.started) {
@@ -1589,7 +1925,7 @@ export async function mergeFeature(
   const conflictsNow = async (part: Part, message: string): Promise<boolean> => {
     try {
       const pull = await freshPull(deps, part.target.owner, part.target.name, part.number);
-      if (!pull || fixBlock(pull, app, part.asked.sha) !== null) return false;
+      if (!pull || fixBlock(pull, await ownFor(pull), part.asked.sha) !== null) return false;
       return pull.mergeable === false || /merge conflict/i.test(message);
     } catch {
       return false;
@@ -1608,6 +1944,25 @@ export async function mergeFeature(
       result.untried = parts.filter((other) => other !== part).map((other) => other.named);
       return said(result);
     }
+  }
+  // In whose name each is merged: the person who pressed, never the App's for them (as-person.ts).
+  // Asked of every part before anything is fixed or merged, so that no feature is merged by halves.
+  const hands = new Map<Part, MergeHand>();
+  for (const part of parts) {
+    let hand: MergeHand | { why: ActAsWhy };
+    try {
+      hand = await mergeHand(deps, presser, part.target);
+    } catch (error) {
+      deps.recent.note(where, `whether ${presser.login} may merge ${part.target.name}#${part.number} could not be read: ${safeReason(error)}`);
+      hand = { why: "not_connected" };
+      result.failed = { ...part.named, reason: PERMISSION_UNREAD };
+    }
+    if ("why" in hand) {
+      result.failed ??= { ...part.named, reason: MERGE_AS_WORDS[hand.why] };
+      result.untried = parts.filter((other) => other !== part).map((other) => other.named);
+      return said(result);
+    }
+    hands.set(part, hand);
   }
   if (conflicted.length > 0) {
     // Conflicts are all that is in the way: they are fixed first, and nothing is merged now.
@@ -1641,46 +1996,57 @@ export async function mergeFeature(
       result.failed = { ...part.named, reason: look.block, ...(look.conflict ? { conflict: true } : {}) };
       continue;
     }
-    let token: string;
+    let merge: Awaited<ReturnType<MergeHand["ready"]>>;
     try {
-      // Only now is a token made that can merge.
-      token = await mergeToken(deps, part.target.owner, part.target.name);
+      // Only now is a token made that can merge, where the App's own merges.
+      merge = await hands.get(part)!.ready();
     } catch (error) {
       deps.recent.note(where, `GitHub failed: ${safeReason(error)}`);
       result.failed = { ...part.named, reason: GITHUB_UNREACHED };
       continue;
     }
-    // Linear last, just before the merge call: nothing is read after it.
+    // Linear last, just before the merge call: nothing is read after it but, for Autopilot's own
+    // merge, its last look, right before each request (auto-merge.ts).
     const late = await linearAllows(deps, key, where, gate.own, seen);
     if (late) {
       result.failed = { ...part.named, reason: late };
       continue;
     }
+    const auto = options.auto;
+    const guard = auto
+      ? async () => {
+          const why = await auto.last(part);
+          if (why) throw new MergeStopped(why);
+        }
+      : undefined;
     try {
       // At the commit the page showed: one pushed since is refused.
-      const outcome = await deps.ui.development
-        .githubToMerge(part.target.owner, part.target.name, token)
-        .merge(part.number, part.asked.sha);
+      // As GitHub allows it: a merge commit, as before, unless the repository allows none.
+      const outcome = await merge(part.number, part.asked.sha, look.method, guard);
       if (outcome.merged) {
         result.merged.push(part.named);
-        // GitHub will name the App's bot: who pressed Merge is kept for Insights.
+        // Who pressed Merge is kept for Insights: GitHub names them too, or the App's bot where it merged.
         await keepMerge(deps, {
           owner: part.target.owner,
           name: part.target.name,
           number: part.number,
           ticket: key,
-          by: options.pressedBy ?? login,
-          how: options.pressedBy === undefined ? "autopilot" : "after_fix",
+          by: presser.login,
+          how: options.auto ? "auto" : options.pressedBy === undefined ? "autopilot" : "after_fix",
+          sha: outcome.sha,
         });
       }
       else if (outcome.why === "not_mergeable" && (await conflictsNow(part, outcome.message))) {
         // GitHub found the conflict only at the merge: it is fixed first, as one seen before it.
         if (options.fix) await fixFirst([part]);
         else result.failed = { ...part.named, reason: CONFLICTS_BLOCK, conflict: true };
-      } else result.failed = { ...part.named, reason: refusedWords(outcome.why, outcome.message) };
+      } else result.failed = { ...part.named, reason: outcome.why === "as_you" ? outcome.message : refusedWords(outcome.why, outcome.message) };
     } catch (error) {
-      deps.recent.note(where, `GitHub failed: ${safeReason(error)}`);
-      result.failed = { ...part.named, reason: GITHUB_UNREACHED };
+      if (error instanceof MergeStopped) result.failed = { ...part.named, reason: error.reason };
+      else {
+        deps.recent.note(where, `GitHub failed: ${safeReason(error)}`);
+        result.failed = { ...part.named, reason: GITHUB_UNREACHED };
+      }
     }
     forgetPull(deps, part.target.owner, part.target.name, part.number);
   }
@@ -1696,7 +2062,7 @@ const POST_KEY = /^[A-Za-z0-9_-]{8,64}$/;
  * The id a post's comment has in Linear: a UUID (version 4, as Linear takes them) made from the
  * page's key. The same post sent again names the same comment, and Linear keeps one.
  */
-export function postId(kind: PostKind, issueId: string, key: string): string {
+export function postId(kind: SendKind, issueId: string, key: string): string {
   const bytes = createHash("sha256").update(`autopilot ${kind} ${issueId} ${key}`).digest().subarray(0, 16);
   bytes[6] = (bytes[6]! & 0x0f) | 0x40;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
@@ -1714,6 +2080,13 @@ export const POST_NOT_STOPPED = "the ticket has not stopped";
 /** Request changes named a finding that is not open on the ticket's open pull requests: the page is older than the review. */
 export const POST_REVIEW_CHANGED = "the code review has changed";
 export const POST_QUESTIONS_WAIT = "questions are waiting for an answer";
+/** Start over refused: it holds, for the tickets that block it, until a person starts it anyway. */
+export const POST_HELD = "the ticket is held";
+/**
+ * Start over is not offered while one of the ticket's pull requests is open: the page says this in
+ * its place, and the API refuses it in these words.
+ */
+export const START_OVER_PULL_OPEN = "a pull request of this ticket is open: merge or close it first";
 
 /** The heading of what a person said as they had a ticket that stopped tried again. */
 export const RETRY_HEADING = "## Before trying again";
@@ -1734,7 +2107,7 @@ function answeredAfter(seen: readonly Seen[], after: { note: string | null; at: 
 
 /** What a person sent, read and checked. */
 interface Posting {
-  kind: PostKind;
+  kind: SendKind;
   key: string;
   text: string;
   postKey: string;
@@ -1771,20 +2144,22 @@ interface Posting {
  * comments than Autopilot reads: where it stands is not known.
  */
 export async function postToTicket(
-  kind: PostKind,
+  kind: SendKind,
   key: string,
   body: unknown,
   login: string,
   deps: Deps,
 ): Promise<HttpResponse> {
-  const where = `POST /api/features/${key}/${kind === "answer" ? "answer" : kind === "changes" ? "request-changes" : "retry"}`;
+  const route = { answer: "answer", changes: "request-changes", retry: "retry", start_over: "start-over" } as const;
+  const where = `POST /api/features/${key}/${route[kind]}`;
   if (!isTeamKey(deps, key)) return json(404, { error: "no such ticket" });
-  const text = isRecord(body) && typeof body.text === "string" ? body.text.replace(/\r\n?/g, "\n").trim() : "";
+  // Start over takes no words: the run reads the ticket as it is.
+  const text = kind !== "start_over" && isRecord(body) && typeof body.text === "string" ? body.text.replace(/\r\n?/g, "\n").trim() : "";
   // Only a request for changes sends findings back: by their ids, never their words.
   const asked = kind === "changes" && isRecord(body) && body.findings !== undefined ? readRequestedFindings(body.findings) : [];
   if (asked === null) return json(400, { error: "send the findings by pull request and id" });
   // Trying again may say nothing, and so may changes that send findings.
-  if ((text === "" && kind !== "retry" && asked.length === 0) || text.length > THREAD_POST_MAX) {
+  if ((text === "" && kind !== "retry" && kind !== "start_over" && asked.length === 0) || text.length > THREAD_POST_MAX) {
     return json(400, { error: "say it in 1 to 4000 characters" });
   }
   const postKey = isRecord(body) && typeof body.key === "string" ? body.key : "";
@@ -1825,6 +2200,27 @@ const inLinear = <T>(work: () => Promise<T>): Promise<T> =>
     throw error instanceof UpstreamError || error instanceof PostLeaseLost ? error : new UpstreamError("Linear", error);
   });
 
+/** A step on GitHub: its failure is GitHub's. */
+const inGitHub = <T>(work: () => Promise<T>): Promise<T> =>
+  work().catch((error: unknown) => {
+    throw error instanceof UpstreamError || error instanceof PostLeaseLost ? error : new UpstreamError("GitHub", error);
+  });
+
+/**
+ * Whether a pull request the ticket's notes ever named is open: an earlier one too, from before
+ * a start over or in a repository its newest run did not work in.
+ */
+async function earlierOpen(deps: Deps, board: BoardIssue): Promise<boolean> {
+  const named = new Map<string, PullAsk>();
+  for (const { note } of notesOf(board)) {
+    const ask = note.kind === "pr_opened" ? readPullLink(note.prUrl) : null;
+    if (ask) named.set(pullKey(ask), ask);
+  }
+  if (named.size === 0) return false;
+  const states = await askGitHub([...named.values()], deps);
+  return [...states.values()].some((pull) => pull?.state === "open");
+}
+
 /** A step in the bucket: its failure is AWS's. */
 const inBucket = <T>(work: () => Promise<T>): Promise<T> =>
   work().catch((error: unknown) => {
@@ -1838,11 +2234,14 @@ async function post(sent: Posting, deps: Deps, writes: ConditionalObjects, lease
   const issue = await featureIssue(deps, key);
   if (!issue) return json(404, { error: "no such ticket" });
   const kept = await inBucket(() => readPostRecord(writes, issue.id, kind, postKey));
-  const posted = (starting: boolean, again: string, left = 0) => {
+  // A request for changes that left ticked findings behind says how many on every answer to the
+  // press, a send again's included: its record keeps the number with its texts.
+  const posted = (starting: boolean, again: string, left = kept.record?.left ?? 0) => {
     deps.webMemory.home = undefined;
-    const did = kind === "answer" ? "answered" : kind === "changes" ? "asked for changes on" : "had Autopilot try again on";
+    const did = { answer: "answered", changes: "asked for changes on", retry: "had Autopilot try again on", start_over: "started over" }[kind];
     deps.recent.note(where, `${login} ${did} ${key}${again}`);
-    return json(200, starting ? { ok: true, restarted: false, starting: true } : { ok: true, restarted: true, ...(left > 0 ? { left } : {}) });
+    const behind = left > 0 ? { left } : {};
+    return json(200, starting ? { ok: true, restarted: false, starting: true, ...behind } : { ok: true, restarted: true, ...behind });
   };
   // Every step went through when it was sent before: nothing is done again.
   if (kept.record?.cycled) return posted(false, " (sent again: done before)");
@@ -1856,13 +2255,21 @@ async function post(sent: Posting, deps: Deps, writes: ConditionalObjects, lease
   const label = labelOf(issue);
   const commentId = postId(kind, issue.id, postKey);
   // Looked up by its id: it may be past the comments Linear gives with the ticket.
-  const found = await inLinear(() => own.comment(commentId));
-  const commented = found !== null && found.issueId === issue.id;
+  const found = await inLinear(() => own.comment(commentId, issue.id));
+  // A start over whose note is there with nothing after it, from a press before this one whose
+  // label did not move: the note is not written twice.
+  const overAlready = kind === "start_over" && sinceStartedOver(board) !== board && sinceStartedOver(board).notes.length === 0;
+  // That newest start over is this very press's, written by it before.
+  const ownOver =
+    overAlready &&
+    [...board.notes].sort((a, b) => time(a.createdAt) - time(b.createdAt)).findLast((note) => startedOverBy(note.body) !== null)?.id === commentId;
+  const there = found !== null && found.issueId === issue.id;
+  const commented = there || overAlready;
 
   // An earlier send may have moved the label: it began to, by its record, or (a post sent before
   // records were kept) its comment is there. Autopilot answers the label within seconds.
   const cycling = kept.record?.cycling ?? null;
-  if (cycling || (kept.record === null && commented)) {
+  if (cycling || (kept.record === null && there)) {
     const answered = answeredAfter(seen, cycling ? { note: cycling.lastNote, at: cycling.at } : { note: null, at: found!.createdAt });
     if (answered) {
       const record = kept.record ?? { v: 1 as const, started: iso(deps.now()) };
@@ -1889,13 +2296,23 @@ async function post(sent: Posting, deps: Deps, writes: ConditionalObjects, lease
     await liveNow(deps),
   );
   if (!row) return json(404, { error: "no such ticket" });
-  if (row.status === "agent_working" || row.status === "queued") {
+  // Started over, and its label did not go back on: it reads as sent, and nothing is starting it.
+  // Pressed again, the label is moved, and its note is not written twice. The same press finds
+  // its own note the newest thing on the ticket, label on or off: it would not come off, or its
+  // record says when this press moved it and Autopilot has not answered since (above).
+  const relabel = overAlready && row.status === "queued" && (!label || ownOver);
+  if ((row.status === "agent_working" || row.status === "queued") && !relabel) {
     return json(409, { error: "Autopilot is working on this ticket" });
   }
   const open = (row.parts ?? []).some((part) => part.pull?.state === "open");
   if (kind === "answer" && questions.length === 0) return json(409, { error: "no questions are waiting" });
   if (kind === "retry" && row.status !== "blocked" && row.status !== "failed") return json(409, { error: POST_NOT_STOPPED });
   if (kind === "retry" && questions.length > 0) return json(409, { error: POST_QUESTIONS_WAIT });
+  if (kind === "start_over") {
+    if (row.status !== "blocked" && row.status !== "failed" && !relabel) return json(409, { error: POST_NOT_STOPPED });
+    if (heldWords(await inBucket(() => readHeld(deps))).has(row.key)) return json(409, { error: POST_HELD });
+    if (open || (await inGitHub(() => earlierOpen(deps, board)))) return json(409, { error: START_OVER_PULL_OPEN });
+  }
   if (kind === "changes" && (row.status !== "needs_you" || !open)) {
     // Open but not waiting on a merge: a part was closed without merging, so it cannot be
     // merged as a whole (see mergeGateOf).
@@ -1912,6 +2329,7 @@ async function post(sent: Posting, deps: Deps, writes: ConditionalObjects, lease
   if (asked.length > 0) {
     if (kept.record?.texts) {
       texts = kept.record.texts;
+      left = kept.record.left ?? 0;
     } else if (!commented) {
       const open = (row.parts ?? []).flatMap((part) => (part.pull ? [part.pull] : []));
       const wrote = await inBucket(() => requestedFromReviews(deps, open, text, asked));
@@ -1928,7 +2346,7 @@ async function post(sent: Posting, deps: Deps, writes: ConditionalObjects, lease
   };
   // The record is there before anything is written to Linear.
   if (kept.record === null) await step({});
-  if (asked.length > 0 && !record.texts && !commented) await step({ texts });
+  if (asked.length > 0 && !record.texts && !commented) await step({ texts, ...(left > 0 ? { left } : {}) });
   /** Before each write to Linear: this send still holds the lease, with enough of it left. */
   const hold = () => inBucket(() => holdPostLease(deps, writes, lease));
   /**
@@ -1989,7 +2407,8 @@ async function post(sent: Posting, deps: Deps, writes: ConditionalObjects, lease
   }
   if (!commented) {
     await hold();
-    await inLinear(() => own.postComment(issue.id, commentId, postComment(kind, login, texts[0]!)));
+    const said = kind === "start_over" ? startOverComment(login) : postComment(kind, login, texts[0]!);
+    await inLinear(() => own.postComment(issue.id, commentId, said));
   }
   // A request too long for one comment: the rest, in order, each with its own id and noted once
   // posted, all before the label moves, so the run that starts reads every one. Looked up by its
@@ -1997,14 +2416,21 @@ async function post(sent: Posting, deps: Deps, writes: ConditionalObjects, lease
   for (let part = 1; part < texts.length; part++) {
     if ((record.posted ?? 1) > part) continue;
     const id = postId(kind, issue.id, `${postKey}#${part + 1}`);
-    const there = await inLinear(() => own.comment(id));
+    const there = await inLinear(() => own.comment(id, issue.id));
     if (there === null || there.issueId !== issue.id) {
       await hold();
-      await inLinear(() => own.postComment(issue.id, id, postComment(kind, login, texts[part]!)));
+      // Only a request for changes runs to more than one comment.
+      await inLinear(() => own.postComment(issue.id, id, postComment(kind === "start_over" ? "changes" : kind, login, texts[part]!)));
     }
     await step({ posted: part + 1 });
   }
   if (!record.commented) await step({ commented: iso(deps.now()) });
+  // A question the newest run left for later is withdrawn: no page asks it any more.
+  if (kind === "start_over") {
+    const sessions = deps.ui.runs.sessions ?? null;
+    const newest = runsOf(seen, issue.title, deps.now())[0];
+    if (sessions && newest) await closeParked(sessions, newest.runId, deps.now());
+  }
 
   // The label: off and back on, as a person would move it. Noted only once it is off, with
   // Autopilot's newest note: a send again then knows a label that is on was put back, and a

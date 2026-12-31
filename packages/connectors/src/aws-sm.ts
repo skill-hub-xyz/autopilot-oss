@@ -392,6 +392,18 @@ export class KeyedSecret extends JsonSecret {
 const notFound = (error: unknown) => error instanceof Error && error.name === "ResourceNotFoundException";
 
 /**
+ * AWS deletes a secret in the background: for a short while after it is removed its name is
+ * neither free nor usable, and Secrets Manager refuses with InvalidRequestException, naming the
+ * deletion ("marked for deletion", "scheduled for deletion"). Its own advice for making a secret
+ * under a name just deleted is to back off and try again.
+ */
+const beingDeleted = (error: unknown) =>
+  error instanceof Error && error.name === "InvalidRequestException" && /deletion/i.test(error.message);
+
+/** The waits between tries of a name AWS is still deleting, in ms: five tries over about five seconds. */
+export const DELETING_WAITS_MS: readonly number[] = [300, 700, 1_500, 2_500];
+
+/**
  * Each person's own Claude token (Team, step 3): one secret per person, by name, under the
  * people's prefix of the install's secrets. The control function makes, changes, dates and deletes
  * them, and reads one only to answer a run of that person, which asks with its own run token. No
@@ -399,7 +411,11 @@ const notFound = (error: unknown) => error instanceof Error && error.name === "R
  * only that AWS refused, or why.
  */
 export class PersonSecrets {
-  constructor(private readonly client: SecretsLike = new SecretsManagerClient({})) {}
+  constructor(
+    private readonly client: SecretsLike = new SecretsManagerClient({}),
+    /** The wait between tries of a name AWS is still deleting. A test passes its own. */
+    private readonly pause: (ms: number) => Promise<void> = (ms) => wait(ms),
+  ) {}
 
   /** When it was made and last changed. Null: there is no such secret, or it is being deleted. */
   async describe(name: string): Promise<SecretDates | null> {
@@ -413,39 +429,57 @@ export class PersonSecrets {
     }
   }
 
-  /** Keeps `text` as the secret's value: a new version of it, or the secret made with it when there is none. */
+  /**
+   * Keeps `text` as the secret's value: a new version of it, or the secret made with it when there
+   * is none. A secret removed a moment ago may still be on its way out in AWS (a person who signs
+   * out and straight back in, a token taken out and put back): the name is tried again after a
+   * short wait, a few times, and only then is AWS's refusal thrown.
+   */
   async put(name: string, text: string, description: string): Promise<void> {
     if (Buffer.byteLength(text, "utf8") > MAX_TOKEN_SECRET_BYTES) throw new TokenSecretFull();
-    try {
-      await this.client.send(new PutSecretValueCommand({ SecretId: name, SecretString: text }));
-      return;
-    } catch (error) {
-      if (!notFound(error)) throw error;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.client.send(new PutSecretValueCommand({ SecretId: name, SecretString: text }));
+        return;
+      } catch (error) {
+        if (!notFound(error) && !beingDeleted(error)) throw error;
+      }
+      try {
+        await this.client.send(new CreateSecretCommand({ Name: name, SecretString: text, Description: description }));
+        return;
+      } catch (error) {
+        const waitMs = DELETING_WAITS_MS[attempt];
+        if (!beingDeleted(error) || waitMs === undefined) throw error;
+        await this.pause(waitMs);
+      }
     }
-    await this.client.send(new CreateSecretCommand({ Name: name, SecretString: text, Description: description }));
   }
 
-  /** The secret's text. Null: there is no such secret. Throws AWS's other errors, which never hold the value. */
+  /**
+   * The secret's text. Null: there is no such secret, or it is being deleted (as describe says of
+   * one). Throws AWS's other errors, which never hold the value.
+   */
   async read(name: string, signal?: AbortSignal): Promise<string | null> {
     try {
       const result = await this.client.send(new GetSecretValueCommand({ SecretId: name }), { abortSignal: signal });
       return typeof result.SecretString === "string" ? result.SecretString : null;
     } catch (error) {
-      if (notFound(error)) return null;
+      if (notFound(error) || beingDeleted(error)) return null;
       throw error;
     }
   }
 
   /**
-   * Deletes it at once, with no recovery window: a token taken out is gone, and the name is free
-   * for the person's next one. False when there was none.
+   * Deletes it with no recovery window: a token taken out is gone, and the name is free for the
+   * person's next one as soon as AWS has finished (put waits for that). False when there was none,
+   * or it is on its way out already (removed a moment ago, as read and describe say of one).
    */
   async remove(name: string): Promise<boolean> {
     try {
       await this.client.send(new DeleteSecretCommand({ SecretId: name, ForceDeleteWithoutRecovery: true }));
       return true;
     } catch (error) {
-      if (notFound(error)) return false;
+      if (notFound(error) || beingDeleted(error)) return false;
       throw error;
     }
   }

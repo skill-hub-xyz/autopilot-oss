@@ -473,6 +473,30 @@ describe("Development's tickets and commits", () => {
     expect(screen.getByRole("link", { name: "ENG-310" }).getAttribute("href")).toBe("/features/ENG-310");
   });
 
+  it("ticks every ticket that can be sent from the header's box, and unticks every one", async () => {
+    const unsent = (key: string, title: string) => ({ key, title, url: `https://example.com/linear/${key}`, state: "Todo", repo: null, labelled: false, updatedAt: ago(MINUTE) });
+    open({
+      "GET /api/development/tickets": {
+        status: 200,
+        body: { ...TICKETS, tickets: [...TICKETS.tickets, unsent("ENG-922", "Export invoices"), unsent("ENG-923", "Archive old invoices")] },
+      },
+    });
+    await table("Features");
+    fireEvent.click(tab(/^Tickets/));
+    await cells("Tickets");
+    const box = (name: string) => screen.getByRole("checkbox", { name }) as HTMLInputElement;
+    const each = ["ENG-921", "ENG-922", "ENG-923"].map((key) => `Tick ${key} to send`);
+    fireEvent.click(box("Tick every ticket shown that can be sent"));
+    expect(each.map((name) => box(name).checked)).toEqual([true, true, true]);
+    expect(box("Tick every ticket shown that can be sent").checked).toBe(true);
+    fireEvent.click(box("Tick every ticket shown that can be sent"));
+    expect(each.map((name) => box(name).checked)).toEqual([false, false, false]);
+    // One ticked by hand, then all: the header's box adds the other two.
+    fireEvent.click(box("Tick ENG-922 to send"));
+    fireEvent.click(box("Tick every ticket shown that can be sent"));
+    expect(each.map((name) => box(name).checked)).toEqual([true, true, true]);
+  });
+
   it("lists the newest commits, and says which repository could not be read", async () => {
     open();
     await table("Features");
@@ -504,5 +528,35 @@ describe("Development's tickets and commits", () => {
     open();
     expect(await table("Commits")).toBeTruthy();
     expect(tab(/^Commits/).getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("GitHub's merge rules in the pull requests' list", () => {
+  it("says why GitHub would not merge one of Autopilot's in Merge's place, and how one is merged where merge commits are off", async () => {
+    const calls = open({
+      "GET /api/development/pulls": {
+        status: 200,
+        body: pulls({
+          pulls: [
+            pull({ githubBlocks: "Waiting on a review from sample-teammate." }),
+            pull({ number: 13, method: "squash" }),
+            // A person's own is never Autopilot's to merge: nothing changes for it.
+            pull({ number: 14, author: { kind: "person", login: "sample-approver", you: true }, githubBlocks: "Behind main: update the branch on GitHub." }),
+          ],
+        }),
+      },
+      "POST /api/pulls/merge": { status: 200, body: { merged: true, sha: "b".repeat(40) } },
+    });
+    await table("Features");
+    fireEvent.click(tab(/^Pull requests/));
+    await cells("Open pull requests");
+    expect(screen.queryByRole("button", { name: "Merge backend #12" })).toBeNull();
+    expect(screen.getByText("Waiting on a review from sample-teammate.")).toBeTruthy();
+    expect(screen.queryByText("Behind main: update the branch on GitHub.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Merge backend #13" }));
+    expect(screen.getByText("Squashed: the repository allows no merge commits.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm merging backend #13" }));
+    expect(await screen.findByText("Merged backend #13.")).toBeTruthy();
+    expect(calls.find((call) => call.method === "POST")?.body).toBe(JSON.stringify({ repo: "example-org/backend", number: 13, sha: SHA }));
   });
 });

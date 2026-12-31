@@ -63,13 +63,63 @@ order and `CLAUDE_CODE_OAUTH_TOKEN` is fifth, and
 ## What we do about it
 
 - **Pin the version.** The worker image installs one exact Claude Code version, with
-  auto-update turned off. It started at 2.1.336 (the version whose flags were checked) and
-  is 2.1.346 since 2026-12-12: its changelog from 2.1.337 on was read against how the worker
-  starts it, and 2.1.346 is the version whose limit readings were seen (each plan window's
-  share in its `rate_limit_event`). Its long commands are no longer stopped early in
-  `claude -p`. Since 2.1.341 `claude -p` may stop before continuing a session another sign-in
-  started; a run only continues its own, so the worker sets
-  `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`.
+  auto-update turned off. It started at 2.1.336 (the version whose flags were checked), was
+  2.1.346 from 2026-12-12 (its changelog from 2.1.337 on was read against how the worker
+  starts it, and 2.1.346 is the version whose limit readings were seen: each plan window's
+  share in its `rate_limit_event`), and is 2.1.355 since 2026-12-22 (Opus 5.6 and Sonnet 5.6
+  came with 2.1.354; 2.1.355 is fixes). Since 2.1.341 `claude -p` may stop
+  before continuing a session another sign-in started; a run only continues its own, so the
+  worker sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`.
+- **What was read for 2.1.355** (2026-12-22): the changelog from 2.1.347 to 2.1.355, against
+  the worker's arguments (`claudeArgs`, the relay's check), its environment (`claudeEnv`), the
+  managed settings, the relay, how a session is resumed, the result and usage it reads, and
+  Autopilot's own skill. No live run was made with it, and its `claude --help` was not read:
+  CI's image build and the first real runs prove it. What bears on the worker:
+  - Every call on Opus or Sonnet passes `--model` and `--effort`, so the 5.6 models' new
+    starting effort (medium) never applies: runs, the repository check, a conflict fix, an
+    explanation, a draft, and the Test of Claude in Settings, which asks on the model runs
+    start on (Opus 5.6) at low effort. On Enterprise, Claude Code's own default stays Opus 5.5
+    until an admin turns the 5.6 models on; asking on Opus 5.6, the Test fails there with the
+    API's own reason rather than passing while runs are refused. The relay's check and the
+    read of the plan's limits run on Haiku 5.5, one word each.
+  - A full model id is passed, never `opus` or `sonnet`: the 5.5 models still run by their
+    ids, and a 5.5 pick saved to an account (moved to 5.6 by 2.1.354) is not read.
+  - A run that goes on from a session started on Opus 5.5 or Sonnet 5.5 resumes it with
+    `--resume` and the 5.6 model in `--model` (docs/sessions.md). The effort is passed again, so
+    the kept one holds. The prompt cache is the old model's, so its first turn reads the whole
+    session again at the new model's price. Thinking from the earlier model stays in the
+    session; whether Claude Code drops or keeps it is not said.
+  - The default Opus now requires data retention, unless the organization is confirmed for zero
+    data retention with it (2.1.354), and Anthropic's models page asks an organization with
+    zero data retention to check the requirements before it chooses Opus 5.6. Runs start on
+    Opus 5.6 by default, so the README and the install guide say so; the Test asks on it.
+  - Sonnet 5.6 refuses `CLAUDE_CODE_EXTRA_BODY` that turns thinking off: the worker never
+    sets it, and `claudeEnv` builds Claude Code's environment from nothing.
+  - `claude -p` stops before a plan's session continues on a Console API key (2.1.348). Through
+    the relay Claude Code always holds a made-up token given as a plan's, so it never sees the
+    switch. Only a run the old way (the relay's check failed) with an API key, going on from a
+    session that started on a plan, would stop; neither `--fork-session` nor
+    `--allow-account-switch` is passed.
+  - `!` lines in skills that take piped arguments are left to Claude (2.1.348): Autopilot's
+    skill has none, and the worker passes no arguments to a skill.
+  - Git reads ask first unless the folder Claude Code trusts is the repository's top (2.1.349):
+    a coding run starts in its copy's top folder, and the repository check in the folder that
+    holds the copies, so neither is the case that asks.
+  - A sandboxed command that sets a variable is refused in `claude -p` when the shell reads a
+    startup file for every command (2.1.349): the sandbox is off (the scrub is off) and the
+    shell is `/bin/bash` without `BASH_ENV`. A variable set early in a session no longer asks
+    or is refused (fixed in 2.1.352, a regression from 2.1.333 that 2.1.346 had).
+  - What `claude -p` returns: `earlier_results` is added to `--output-format json`, which the
+    worker does not read (it reads the last line of `stream-json`, and the relay's check reads
+    no output). Fixed: results holding only the last part of the answer (2.1.352), an empty
+    result after a switch to a fallback model and `structured_output` missing when a later turn
+    started (2.1.353), and an exit with "No messages returned from query" when a usage-limit
+    update came after the result (2.1.354), which the readings of the plan's limits come in.
+  - Some model requests of a plan's session with custom certificate settings now go to paths
+    under `/v1/messages/` (2.1.352), and from January 2027 every paid plan's "behind a proxy or
+    custom CA", and the changelog asks a proxy to match the `/v1/messages` prefix. The worker
+    sets no certificate setting, and whether Claude Code counts the relay as a proxy is not
+    said, so the relay passes the whole prefix but the batches (see "The relay" below).
 - **Never pass `--bare`** in the worker while it signs in with the subscription token.
 - **Upgrade on purpose.** Change the pin in a pull request. Before merging, run the worker
   container with only the token set and confirm a headless run still signs in. Re-read the
@@ -91,7 +141,7 @@ Checked against `claude --help` for 2.1.336 and the docs pages listed at the end
 | `--setting-sources user` | The repository's own Claude settings are not loaded, so its hooks do not run |
 | `--strict-mcp-config` | No MCP server from the repository is started |
 | `--no-session-persistence` | Nothing of the session is kept |
-| `--model <full name>` and `--effort <level>` | The model and effort the person picked when sending the ticket, kept per ticket (`config/claude/<key>.json`) and passed by the control function as `AUTOPILOT_CLAUDE_MODEL` and `AUTOPILOT_CLAUDE_EFFORT`. Nobody picked: `claude-opus-5-5` at `max`. Only the models and levels in `packages/core/src/claude.ts` are passed on. Before this, no model was named, and the subscription's default (Sonnet 5.5, at its default effort) ran every ticket. `--effort` takes `low`, `medium`, `high`, `xhigh` and `max` (`claude --help`, 2.1.337). A skill picked with them (`AUTOPILOT_CLAUDE_SKILL`) is not a flag: the prompt tells Claude to load it first |
+| `--model <full name>` and `--effort <level>` | The model and effort the person picked when sending the ticket, kept per ticket (`config/claude/<key>.json`) and passed by the control function as `AUTOPILOT_CLAUDE_MODEL` and `AUTOPILOT_CLAUDE_EFFORT`. Nobody picked: `claude-opus-5-6` at `max`. A new start goes by the models in `packages/core/src/claude.ts` and those an admin added in Settings, Models (`config/models.json`): a run already started on an earlier model there (`claude-opus-5-5`, `claude-sonnet-5-5`) goes on with it, a new run of a ticket kept with one starts on the model that took its place, and one kept with an added model since removed starts on the default. The worker passes on any id of a model's shape (core's `isModelId`), whether or not its own build knows it; anything else is the default. Before this, no model was named, and the subscription's default (Sonnet 5.5, at its default effort) ran every ticket. `--effort` takes `low`, `medium`, `high`, `xhigh` and `max` (`claude --help`, 2.1.337). A skill picked with them (`AUTOPILOT_CLAUDE_SKILL`) is not a flag: the prompt tells Claude to load it first |
 | `--add-dir /work/agent/screenshots`, in a web run only | Read may open the screenshots the agent takes, which are kept outside its copy. Every other folder outside the copy is still refused: see "A web run's browser" below |
 | `--add-dir /home/agent/.claude/skills` and `Edit(//home/agent/.claude/skills/**)` in `--disallowedTools`, when the repository has skills | Read, Grep and Glob may open a skill's own files, which its SKILL.md tells Claude to read, without asking; nothing may change them. The permissions page: files in an added directory "become readable without prompts", and an `Edit` rule covers every tool that edits a file. Before, fifteen such reads in twenty-six runs were refused in "don't ask" mode. Not yet tried in the image: the first real run with a skill shows it |
 | Never `--bare` | See above |
@@ -209,6 +259,15 @@ request to `https://api.anthropic.com`. Found against a stand-in for the API wit
 - The plan's limits still come through: the relay passes every response header, and Claude Code
   prints its `rate_limit_event` from the `anthropic-ratelimit-unified-*` ones.
 - Since `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, a resume with a different token is not stopped.
+
+**What the relay passes on.** Only `POST`, only to the Claude API's host, and only the Messages
+API: `/v1/messages`, or `/v1/messages/` and one to four segments of letters, digits, `_` and `-`
+(`count_tokens` among them), with any query string (`isRelayedPath`). Never a path whose first
+segment there is `batches`, in any case of its letters: their work outlives the task, and Claude Code does not use them.
+Nothing with a dot, a `%`, an empty segment or a slash at the end, so no path climbs out of the
+prefix. Every other path and method is answered 404 and counted in the run's log. The prefix
+passes whole because Claude Code's changelog asks a proxy to match it, so a request a newer
+version sends under it is not cut off by the relay.
 
 **An API key behind the relay.** Claude Code is given the same made-up token, as a plan's token,
 and sends what it sends for a plan: `Authorization: Bearer <made up>`, and `oauth-2025-04-20`

@@ -77,7 +77,8 @@ export interface BallTicket {
   /** ISO 8601: the Send, when a person pressed it; otherwise the start of its first run. */
   sentAt: string;
   /** Null: not merged yet, and its last stretch runs to now. `by` null: merged, by someone not recorded. */
-  merged: { at: string; by: string | null } | null;
+  /** `auto`: Autopilot merged it by itself (Settings, Runs), and `by` is null: nobody pressed Merge. */
+  merged: { at: string; by: string | null; auto?: true } | null;
   /** The model of its first coding run. */
   model: string;
   /**
@@ -136,10 +137,25 @@ export interface FlowStep {
   stage: FlowStage;
   /** "Open", "Ready", "Sent", "Plan approved", "Pull request open", "Merged". */
   label: string;
-  /** How many are in it now; for Merged, how many merged in the period. */
+  /** How many are in it now; for Merged, how many merged in the period. For Open and Ready, `board`'s count, or 0 when not counted. */
   now: number;
   /** Median hours a ticket spent in it, in the period. Null where it is not counted. */
   medianHours: number | null;
+  /** Open and Ready only: Home's count of the team's board, which nothing on this page cuts. Left out by a server from before. */
+  board?: FlowBoard;
+}
+
+/**
+ * Open and Ready are not counted from the tickets: they are Home's numbers, the team's whole
+ * board, from the newest daily line that counted them. No filter and no person's page cuts them.
+ */
+export interface FlowBoard {
+  /** Null: not counted (no line has it yet, or Home could not count it). */
+  count: number | null;
+  /** The UTC day (YYYY-MM-DD) of the line it came from. Null with no count. */
+  day: string | null;
+  /** The page is cut (one person's page, or a repository or model filter) and this is the whole team's. */
+  cut: boolean;
 }
 
 export interface Stuck {
@@ -154,8 +170,14 @@ export interface Stuck {
 }
 
 export interface QualityWeek {
-  /** ISO day the week starts. */
+  /** ISO day the week starts: its Monday. */
   week: string;
+  /**
+   * ISO days, inclusive: the days it really covers, cut to the period and to today. The first
+   * and the last are often part weeks. Left out by a server from before.
+   */
+  from?: string;
+  to?: string;
   reviewed: number;
   firstTime: number;
 }
@@ -247,6 +269,12 @@ export interface InsightsShown {
   login: string | null;
   /** An admin picked someone who is not in the team: nothing is shown in their place. */
   notInTeam?: true;
+  /**
+   * On a person's page: they are the only person in the team, so the page reads as one person's
+   * (People in one line). Left out: one of a team, or not known. A person's page says nothing of
+   * anyone else's tickets, so it cannot tell this from `senders`.
+   */
+  alone?: true;
 }
 
 export interface InsightsData {
@@ -262,9 +290,12 @@ export interface InsightsData {
   to: string;
   /** When the first ticket was sent to Autopilot, under these filters. Null: never. */
   firstSendAt: string | null;
-  /** How many people have tickets, by the one rule (whose.ts): with more than one, the page reads as a team's. */
+  /**
+   * How many people have tickets, by the one rule (whose.ts): on Everyone, with more than one, the
+   * page reads as a team's. On a person's page, theirs alone: 1, or 0 with none.
+   */
   senders: number;
-  /** For the filters: the repositories and models with a run in the period. */
+  /** For the filters: the repositories and models with a run in the period; on a person's page, of their own tickets. */
   repos: string[];
   modelNames: string[];
   headline: Headline;
@@ -278,12 +309,25 @@ export interface InsightsData {
   /**
    * Waits on the plan's usage limit: their hours, and the hour of the day (UTC) with most. The
    * most runs at once is kept live from 2026-12-13, not for days filled from the past: null, not known.
+   * It counts everyone's work: null on a person's page.
    */
   limit: { hours: number; peakHourUtc: number | null; busiest: number | null };
   /** The signed-in person's own row. Null: they have sent, approved and merged nothing. */
   you: PersonRow | null;
   /** Merges made by someone other than the sender, of the merges where both are recorded. */
   mergedByOther: { other: number; of: number };
+  /**
+   * Plans Autopilot approved by itself in the period, by Settings, Runs' "Approve plans
+   * automatically", of the tickets the page shows: their own count, never a person's. Left out
+   * by a server from before the switch.
+   */
+  autoApproved?: number;
+  /**
+   * Tickets Autopilot merged by itself in the period, by Settings, Runs' "Merge automatically", of
+   * the tickets the page shows: their own count, never a person's merge. Left out by a server from
+   * before the switch.
+   */
+  autoMerged?: number;
 }
 
 /** Checks an answer from the API: enough of its shape for the page to draw it. Null when it is not one. */

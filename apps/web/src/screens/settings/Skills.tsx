@@ -1,7 +1,6 @@
 import {
   CLAUDE_EFFORTS,
   CLAUDE_EFFORT_NAMES,
-  CLAUDE_MODELS,
   CODEX_EFFORTS,
   CODEX_EFFORT_NAMES,
   CODEX_MODELS,
@@ -10,7 +9,9 @@ import {
   SKILLS_STALE,
   SKILL_ROLE_NAMES,
   bindingsRefusal,
+  currentBindings,
   isInvariantsPath,
+  modelNameIn,
   type ImportedRow,
   type LibrarySkill,
   type RepoOwnSkillsData,
@@ -34,6 +35,7 @@ import { Notice } from "../../components/Notice";
 import { PillSelect, type PillOption } from "../../components/PillSelect";
 import { formatAgo } from "../../lib/format";
 import { useNow } from "../../lib/hooks";
+import { modelOptions, useModels } from "../../lib/models";
 import { repoNamer } from "../security/labels";
 import { AddSkillLink, ImportedRows, ImportedSwitches } from "../skill-import/Imported";
 import { SKILLS_SETTINGS_KEY, getRepoOwnSkills, getSkillsSettings, repoOwnAddress, saveSkillsSettings } from "./skills-api";
@@ -41,14 +43,16 @@ import "./skills.css";
 
 const SUIT_NAMES: Record<SkillSuit, string> = { feature: "Feature", bug: "Bug", chore: "Chore", security: "Security" };
 
-const AUTHOR_MODELS: PillOption[] = CLAUDE_MODELS.map((model) => ({ value: model.id, label: model.name }));
 const AUTHOR_EFFORTS: PillOption[] = CLAUDE_EFFORTS.map((effort) => ({ value: effort, label: CLAUDE_EFFORT_NAMES[effort] }));
 const REVIEWER_MODELS: PillOption[] = CODEX_MODELS.map((model) => ({ value: model.id, label: model.name }));
 const REVIEWER_EFFORTS: PillOption[] = CODEX_EFFORTS.map((effort) => ({ value: effort, label: CODEX_EFFORT_NAMES[effort] }));
 
 /** A pill's options, with the value kept first when it is one the list does not have, so a pill never shows another. */
-const withKept = (options: PillOption[], value: string): PillOption[] =>
-  options.some((option) => option.value === value) ? options : [{ value, label: value }, ...options];
+const withKept = (options: PillOption[], value: string, label = value): PillOption[] =>
+  options.some((option) => option.value === value) ? options : [{ value, label }, ...options];
+
+/** A form's starting values: an earlier model is shown, and saved, as the one that took its place (core's currentBindings). */
+const draftOf = (settings: RepoSkillSettings): RepoSkillSettings => ({ ...structuredClone(settings), bindings: currentBindings(settings.bindings) });
 
 /** A draft's invariants file: what the box holds, trimmed; empty is none. */
 const invariantsOf = (text: string): string | null => (text.trim() === "" ? null : text.trim());
@@ -60,12 +64,16 @@ function refusalOf(settings: RepoSkillSettings): string | null {
   return bindingsRefusal(settings.bindings, settings.sameKindAllowed);
 }
 
-/** Two settings alike, whatever order their lists and keys are in. */
+/**
+ * Two settings alike, whatever order their lists and keys are in. A model no longer offered is
+ * alike the one that took its place: the form shows that one, and nothing is there to save.
+ */
 const sameSettings = (a: RepoSkillSettings, b: RepoSkillSettings) => {
   const plain = (one: RepoSkillSettings) => {
-    const { imported, reviewersReadRepository, defaultImport, ...rest } = one;
+    const { imported, reviewersReadRepository, defaultImport, importedIds: _ids, importedUpTo: _upTo, ...rest } = one;
     return JSON.stringify({
       ...rest,
+      bindings: currentBindings(rest.bindings),
       off: [...one.off].sort(),
       read: reviewersReadRepository === true,
       imported: [...(imported ?? [])].sort(),
@@ -80,11 +88,14 @@ const sameSettings = (a: RepoSkillSettings, b: RepoSkillSettings) => {
  * default. The page does not list it, and the server refuses a switch on one that is not live.
  */
 function liveOnly(settings: RepoSkillSettings, rows: readonly ImportedRow[]): RepoSkillSettings {
-  const { imported, defaultImport, ...rest } = settings;
+  const { imported, defaultImport, importedIds: _ids, importedUpTo: _upTo, ...rest } = settings;
   const live = (imported ?? []).filter((name) => rows.some((row) => row.name === name));
+  // Each switch on is sent with the id of the row the page shows: the server turns it on for
+  // that very add, never for one added since under the same name.
+  const ids = Object.fromEntries(live.map((name) => rows.find((row) => row.name === name)!).map((row) => [row.name, row.id ?? row.addedAt]));
   return {
     ...rest,
-    ...(live.length > 0 ? { imported: live } : {}),
+    ...(live.length > 0 ? { imported: live, importedIds: ids } : {}),
     ...(defaultImport !== undefined && live.includes(defaultImport) ? { defaultImport } : {}),
   };
 }
@@ -446,6 +457,7 @@ function RoleFields({
   models,
   efforts,
   hint,
+  nameOf = (model) => model,
   onChange,
 }: {
   role: SkillRole;
@@ -453,6 +465,8 @@ function RoleFields({
   models: PillOption[];
   efforts: PillOption[];
   hint?: string;
+  /** A kept model the list does not have, as people name it. */
+  nameOf?(model: string): string;
   onChange(binding: RoleBinding): void;
 }) {
   const name = SKILL_ROLE_NAMES[role];
@@ -460,7 +474,7 @@ function RoleFields({
     <fieldset className="field">
       <legend className="field__label">{name}</legend>
       <span className="skills-role">
-        <PillSelect label={`${name}'s model`} value={binding.model} options={withKept(models, binding.model)} onChange={(model) => onChange({ ...binding, model })} />
+        <PillSelect label={`${name}'s model`} value={binding.model} options={withKept(models, binding.model, nameOf(binding.model))} onChange={(model) => onChange({ ...binding, model })} />
         <PillSelect label={`${name}'s effort`} value={binding.effort} options={withKept(efforts, binding.effort)} onChange={(effort) => onChange({ ...binding, effort })} />
       </span>
       {hint !== undefined && <span className="field__hint">{hint}</span>}
@@ -500,6 +514,8 @@ function RepoForm({
 }) {
   const now = useNow();
   const ids = useId();
+  // The author's models: the frame's, those that come with Autopilot and those added in Settings, Models.
+  const frameModels = useModels();
   // The repository's own skills, read from GitHub by the server as the Send sheet's are.
   const own = useResource(row.key === null ? null : repoOwnAddress(row.key), (signal) => getRepoOwnSkills(row.key!, signal));
   // A server from before this part has none to give: the part is left out, as it was.
@@ -507,7 +523,7 @@ function RepoForm({
   const ownCount = ownData?.read?.skills.length ?? null;
   // The row the form started from: its revision goes with a save, so a save over a newer one is refused.
   const [base, setBase] = useState(row);
-  const [draft, setDraft] = useState<RepoSkillSettings>(() => structuredClone(row.settings));
+  const [draft, setDraft] = useState<RepoSkillSettings>(() => draftOf(row.settings));
   const [invariants, setInvariants] = useState(row.settings.invariants ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -518,7 +534,7 @@ function RepoForm({
   const unchanged = sameSettings(settings, base.settings);
   const restart = (from: RepoSkillsRow) => {
     setBase(from);
-    setDraft(structuredClone(from.settings));
+    setDraft(draftOf(from.settings));
     setInvariants(from.settings.invariants ?? "");
     setError(null);
     setStale(false);
@@ -674,7 +690,8 @@ function RepoForm({
         <RoleFields
           role="author"
           binding={draft.bindings.author}
-          models={AUTHOR_MODELS}
+          models={modelOptions(frameModels)}
+          nameOf={(model) => modelNameIn(frameModels, model)}
           efforts={AUTHOR_EFFORTS}
           hint="What the Send sheet starts with. Each ticket can pick another."
           onChange={(binding) => setBinding("author", binding)}

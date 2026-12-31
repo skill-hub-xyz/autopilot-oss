@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NOT_YOURS } from "@autopilot/core/screens";
+import { NOT_YOURS, NOT_YOUR_RUN } from "@autopilot/core/screens";
 import { ApiError, SignedOutError } from "../src/api/client";
 import { ResourceProvider } from "../src/api/resource";
 import type { FeaturesPage, HomeScreen, TicketView, ViewWord } from "../src/api/types";
 import { DevelopmentPage } from "../src/screens/development/DevelopmentPage";
 import { getFeature } from "../src/screens/development/api";
 import { FeaturePage } from "../src/screens/feature/FeaturePage";
+import { getRunLog } from "../src/screens/run-log/api";
+import { RunLogPage } from "../src/screens/run-log/RunLogPage";
 import { Home } from "../src/screens/home/Home";
 import { SendSheet } from "../src/screens/send/SendSheet";
 import { SignedInProvider } from "../src/api/signed-in";
@@ -66,6 +68,30 @@ describe("another person's ticket", () => {
     expect(localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
   });
 
+  it("says who sent, or created, an unassigned one that is theirs; an older server's answer reads as before", async () => {
+    const answer = (by?: string) => ({ status: 403, body: { error: NOT_YOURS, ticket: "ENG-3", assignee: "qa-tester", ...(by ? { by } : {}) } });
+    serve({ "GET /api/features/ENG-3": answer("sent") });
+    await expect(getFeature("ENG-3")).rejects.toThrow("This ticket is qa-tester's: they sent it to Autopilot.");
+    serve({ "GET /api/features/ENG-3": answer("created") });
+    await expect(getFeature("ENG-3")).rejects.toThrow("This ticket is qa-tester's: they created it in Linear.");
+    // A word this page does not know: as assigned, still a refusal and never a sign-out.
+    serve({ "GET /api/features/ENG-3": answer("later") });
+    await expect(getFeature("ENG-3")).rejects.toThrow("This ticket is assigned to qa-tester.");
+    await expect(getFeature("ENG-3")).rejects.not.toBeInstanceOf(SignedOutError);
+  });
+
+  it("opens an unassigned one another person sent as the same plain page", async () => {
+    serve({ "GET /api/features/ENG-3": { status: 403, body: { error: NOT_YOURS, ticket: "ENG-3", assignee: "qa-tester", by: "sent" } } });
+    render(
+      <ResourceProvider>
+        <FeaturePage params={{ key: "ENG-3" }} />
+      </ResourceProvider>,
+    );
+    expect(await screen.findByText("This ticket is qa-tester's: they sent it to Autopilot.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Go to Home" }).getAttribute("href")).toBe("/");
+    expect(screen.queryByText("The request failed")).toBeNull();
+  });
+
   it("opens as a plain page that says whose it is, and nothing of it", async () => {
     serve({ "GET /api/features/ENG-2": NOT_YOURS_ANSWER });
     render(
@@ -77,6 +103,35 @@ describe("another person's ticket", () => {
     expect(screen.getByRole("link", { name: "Go to Home" }).getAttribute("href")).toBe("/");
     expect(screen.queryByText("The request failed")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+});
+
+describe("another person's run of no ticket", () => {
+  const ID = "agent-5e6f7a8b";
+  const REFUSED = { status: 403, body: { error: NOT_YOUR_RUN } };
+
+  it("is a refusal of that page that names nobody: the person stays signed in", async () => {
+    serve({ [`GET /api/runners/runs/${ID}/log`]: REFUSED });
+    const refused = getRunLog(ID, null);
+    await expect(refused).rejects.toBeInstanceOf(ApiError);
+    await expect(getRunLog(ID, null)).rejects.toThrow("This run is someone else's.");
+    await expect(getRunLog(ID, null)).rejects.not.toBeInstanceOf(SignedOutError);
+    expect(localStorage.getItem(TOKEN_KEY) ?? sessionStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  it("opens Run log as the same plain page, and nothing of the run", async () => {
+    serve({ [`GET /api/runners/runs/${ID}/log`]: REFUSED });
+    window.history.replaceState(null, "", `/runners/${ID}`);
+    render(
+      <ResourceProvider>
+        <RunLogPage params={{ id: ID }} />
+      </ResourceProvider>,
+    );
+    expect(await screen.findByText("This run is someone else's.")).toBeTruthy();
+    expect(screen.getByText(/^Only they and an admin can open it\./)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Go to Home" }).getAttribute("href")).toBe("/");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
   });
 });
 
@@ -274,9 +329,16 @@ describe("the sample's team", () => {
     // Everyone, or another person, is an admin's to pick: a member's list stays theirs. (Rows a few ms apart in age may swap places between two reads.)
     expect(keys((await ask<HomeScreen>("GET", "/api/home?view=everyone")).body).sort()).toEqual(keys(home).sort());
     expect(keys((await ask<HomeScreen>("GET", "/api/home?view=9100001")).body).sort()).toEqual(keys(home).sort());
-    const refused = await ask("GET", "/api/features/ENG-901");
-    expect(refused).toEqual({ status: 403, body: { error: NOT_YOURS, ticket: "ENG-901", assignee: "Sample Approver" } });
+    const refused = await ask("GET", "/api/features/ENG-904");
+    expect(refused).toEqual({ status: 403, body: { error: NOT_YOURS, ticket: "ENG-904", assignee: "Sample Approver" } });
+    // One they are asked to review opens, with nothing to steer (sample/reviewing.ts).
+    const reviewed = await ask<{ viewer?: string; can: { merge: unknown[] } }>("GET", "/api/features/ENG-901");
+    expect([reviewed.status, reviewed.body.viewer, reviewed.body.can.merge]).toEqual([200, "reviewer", []]);
+    expect((await ask("POST", "/api/features/ENG-901/retry", { text: "", key: "post-0001" })).status).toBe(403);
     expect((await ask("POST", "/api/send", { ticket: "ENG-933" })).status).toBe(403);
+    // Unassigned, and another person's: who sent it, or who created it.
+    expect(await ask("GET", "/api/features/ENG-930")).toEqual({ status: 403, body: { error: NOT_YOURS, ticket: "ENG-930", assignee: "web-dev", by: "sent" } });
+    expect(await ask("GET", "/api/features/ENG-908")).toEqual({ status: 403, body: { error: NOT_YOURS, ticket: "ENG-908", assignee: "Lead Sample", by: "created" } });
   });
 
   it("gives an admin everyone's tickets when asked", async () => {

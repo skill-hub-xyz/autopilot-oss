@@ -29,7 +29,8 @@ import type { LimitReading } from "./plan-limit";
  * 3. then, with the run out of the open list, every unclear piece that is not kept and that no
  *    open run started before becomes outside.
  * A run that stops without handing in (or ages out of the open list) is lost: the unclear pieces
- * of its time stay unclear for good.
+ * of its time stay unclear for good, unless it hands in after all (then they settle as above,
+ * unless another lost run's time keeps them).
  *
  * The day sums (RollupDay.limit) move with the pieces: a new piece adds its length to the day of
  * its `at` and its kind; a piece that changes kind moves its length on that same day.
@@ -391,9 +392,20 @@ export function accountRun(state: LedgerState, runId: string, readings: readonly
     for (const point of points) closeBy(state, w, point.share, point.at);
     tidy(w);
   }
-  // 4. Settle.
+  // 4. Settle. A run lost before it handed in holds nothing unclear any more: what its time kept
+  // stays kept only when another lost run's time, or the start before recording, keeps it.
   state.open = state.open.filter((one) => one.runId !== runId);
+  const was = state.lost.find((one) => one.runId === runId);
   state.lost = state.lost.filter((one) => one.runId !== runId);
+  if (was) {
+    for (const w of state.weekly) {
+      w.pieces.forEach((piece, index) => {
+        if (piece.kind !== "unclear" || !piece.kept || piece.early) return;
+        const time = timeOf(w, index);
+        if (overlaps(time, [was.from, was.to]) && !state.lost.some((one) => overlaps(time, [one.from, one.to]))) delete piece.kept;
+      });
+    }
+  }
   settle(state);
   return grouped.why;
 }

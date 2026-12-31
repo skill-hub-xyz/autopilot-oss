@@ -1,10 +1,12 @@
 import {
   LIBRARY_SKILLS,
+  MAX_REPO_SKILLS,
   SKILL_FILE,
+  currentBinding,
   repoByKey,
   repoFullName,
   skillHeader,
-  liveImport,
+  boundImport,
   skillOwnerOf,
   type ImportedDoc,
   type ImportedSkillOption,
@@ -20,12 +22,13 @@ import type { Deps } from "../../ports";
 import { keptRepoToken } from "../../repo-tokens";
 import { importedNow } from "../../skill-imports";
 import { skillsFor } from "../../skill-settings";
+import { mapLimit } from "../ops/actions";
 import type { WebCall } from "../route";
 
 /** How long a repository's skills are kept before GitHub is asked again. */
 export const SKILLS_TTL_MS = 5 * 60_000;
-/** The most skills read from one repository. */
-export const MAX_SKILLS = 30;
+/** How many of a repository's SKILL.md files are asked of GitHub at once. */
+export const SKILL_READS_AT_ONCE = 6;
 
 /**
  * One read of a repository's default branch: its own skills, and what else it gives a run or
@@ -83,8 +86,9 @@ export async function showSkills({ params, deps }: WebCall): Promise<HttpRespons
 /**
  * The repository's own skills on its default branch, read as the worker reads them, kept five
  * minutes. Settings → Skills checks an imported skill's name against them when it is switched on,
- * and lists them with what else the branch gives a run. Throws when GitHub fails: the last read
- * stays kept (keptOwnSkills).
+ * and lists them with what else the branch gives a run. Every folder a run looks at is read
+ * (MAX_REPO_SKILLS): one call for the tree and one for each SKILL.md, SKILL_READS_AT_ONCE at a
+ * time. Throws when GitHub fails: the last read stays kept (keptOwnSkills).
  */
 export async function repoOwnSkills(deps: Deps, target: RepoTarget): Promise<OwnSkillsRead> {
   let cache = kept.get(deps);
@@ -96,18 +100,18 @@ export async function repoOwnSkills(deps: Deps, target: RepoTarget): Promise<Own
   const repo = deps.repo(token, target.owner, target.name);
   const { defaultBranch } = await repo.info();
   const { paths } = await repo.tree(defaultBranch);
-  // In the worker's order: by folder, and the first folder to take a name keeps it.
+  // In the worker's order: by folder, and the first folder to take a name keeps it. Every folder
+  // a run looks at is read, a few at a time: a skill's name is its SKILL.md's, which may not be
+  // its folder's, so a name is known to be free only when every one of them has been read.
   const files = paths
     .map((path) => SKILL_FILE.exec(path))
     .filter((found): found is RegExpExecArray => found !== null)
     .sort((a, b) => (a[1]! < b[1]! ? -1 : 1))
-    .slice(0, MAX_SKILLS);
-  const read = await Promise.all(
-    files.map(async ([path, folder]) => {
-      const text = await repo.fileText(path, defaultBranch);
-      return text === null ? null : skillHeader(text, folder!);
-    }),
-  );
+    .slice(0, MAX_REPO_SKILLS);
+  const read = await mapLimit(files, SKILL_READS_AT_ONCE, async ([path, folder]) => {
+    const text = await repo.fileText(path, defaultBranch);
+    return text === null ? null : skillHeader(text, folder!);
+  });
   const byName = new Map<string, RepoSkill>();
   const skillPaths: Record<string, string> = {};
   read.forEach((skill, at) => {
@@ -134,10 +138,11 @@ export async function repoOwnSkills(deps: Deps, target: RepoTarget): Promise<Own
 export const keptOwnSkills = (deps: Deps, target: RepoTarget): OwnSkillsRead | null => kept.get(deps)?.get(target.key) ?? null;
 
 /** The imported skills on for the repository and live in the library, less any name its own skills have. */
-export function importedOffered(settings: Pick<RepoSkillSettings, "imported">, doc: ImportedDoc | null, own: readonly RepoSkill[]): ImportedSkillOption[] {
+export function importedOffered(settings: Pick<RepoSkillSettings, "imported" | "importedIds" | "importedUpTo">, doc: ImportedDoc | null, own: readonly RepoSkill[]): ImportedSkillOption[] {
   const out: ImportedSkillOption[] = [];
   for (const name of settings.imported ?? []) {
-    const record = liveImport(doc, name);
+    // The very record switched on here: a later add of the same name is not offered.
+    const record = boundImport(settings, doc, name);
     if (!record || own.some((skill) => skill.name === name)) continue;
     out.push({ name, summary: record.description, source: `${record.source.owner}/${record.source.repo}`, commit: record.commit });
   }
@@ -154,7 +159,10 @@ function skillsView(repo: RepoKey, skills: RepoSkill[], at: number, settings: Re
     ...(imported.length > 0 ? { imported } : {}),
     defaultSkill: settings.defaultSkill,
     ...(defaultImport !== undefined ? { defaultImport } : {}),
-    author: { ...settings.bindings.author },
+    // As a new start takes it (currentBinding): an earlier model is the one that took its place, and
+    // one added in Settings, Models and since removed is the default, at the effort kept. A
+    // repository nobody set has the default Settings, Models keeps (defaultBindings).
+    author: currentBinding(settings.bindings.author),
     generatedAt: new Date(at).toISOString(),
   };
 }

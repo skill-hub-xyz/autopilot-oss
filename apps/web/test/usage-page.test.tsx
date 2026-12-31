@@ -29,7 +29,7 @@ import {
   billingAsOf,
   othersWords,
 } from "../src/screens/usage/UsagePage";
-import { localHours, pctTogether } from "../src/screens/usage/format";
+import { localHours, localWaitHours, pctTogether } from "../src/screens/usage/format";
 import { dayTicks, dayTop } from "../src/screens/usage/usage-charts";
 import { sampleRollup, sampleUsageFor, sampleUsagePage } from "../src/sample/usage";
 
@@ -425,6 +425,25 @@ describe("the Usage page's other parts", () => {
     expect(localHours(utc, -330)[15]).toBe(5);
   });
 
+  it("puts each day's waits in that day's own hours across a clock change; an answer from before, by today's", () => {
+    // A clock 7 hours behind UTC until 1 Nov 2026 09:00 UTC, 8 after (as on the US west coast).
+    const change = Date.UTC(2026, 10, 1, 9);
+    const offsetAt = (ms: number) => (ms < change ? 420 : 480);
+    const at16 = Array.from({ length: 24 }, (_, h) => (h === 16 ? 5 : 0));
+    const byDay = [
+      { day: "2026-10-20", ms: 5, byHour: at16 },
+      { day: "2026-11-20", ms: 5, byHour: at16 },
+    ];
+    const now = Date.UTC(2026, 11, 1);
+    const hours = localWaitHours({ byHourUtc: at16.map((ms) => 2 * ms), byDay }, now, offsetAt);
+    // 16:00 UTC was 9 AM in October and 8 AM in November.
+    expect([hours[9], hours[8]]).toEqual([5, 5]);
+    expect(hours.reduce((sum, ms) => sum + ms, 0)).toBe(10);
+    // An older control function's answer has no hours by day: all by today's clock, as before.
+    const old = localWaitHours({ byHourUtc: at16.map((ms) => 2 * ms), byDay: byDay.map(({ day, ms }) => ({ day, ms })) }, now, offsetAt);
+    expect(old[8]).toBe(10);
+  });
+
   it("draws an empty period with its reason, not an empty chart", () => {
     const view = sample();
     show({ ...view, page: usagePage(null, NOW, 7) });
@@ -487,6 +506,20 @@ describe("what the real records brought", () => {
     expect(screen.queryByText("Left")).toBeNull();
     expect(screen.getAllByText("A week's limit").length).toBeGreaterThan(0);
     expect(document.querySelector(".chart-split__mark")).not.toBeNull();
+  });
+
+  it("says the week's total as one number, and more than a week's limit only when that number is", () => {
+    const page = sample("renewed", 7).page!;
+    expect(weekParts(page, NOW).count).toBe(7);
+    // 0.4%, 99.9% and 0.3%: 100.6% in all, said 101%, more than a week's limit.
+    const over = { ...page, limit: { autopilot: 0.004, outside: 0.999, unclear: 0.003 } };
+    expect(weekParts(over, NOW).over).toBe(true);
+    expect(splitSentence(over, NOW)).toMatch(/: 101% in all, more than one week's limit,/);
+    // 100.4% in all is said 100%: a week's limit, not more, and nothing left.
+    const full = { ...page, limit: { autopilot: 0.004, outside: 0.997, unclear: 0.003 } };
+    expect(weekParts(full, NOW).over).toBe(false);
+    expect(splitSentence(full, NOW)).not.toMatch(/more than/);
+    expect(splitSentence(full, NOW)).toMatch(/\. 0% was left\.$/);
   });
 
   it("says past runs in By step as a part not told apart, not a kind of work", () => {

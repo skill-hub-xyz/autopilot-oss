@@ -16,8 +16,8 @@ import {
   tokenExact,
   tokenTotal,
   tokenWords,
+  SHIPPED_MODELS,
   usageEffortWords,
-  usageModelWords,
   wantsFreshRead,
   type AgentSignIn,
   type AgentUse,
@@ -25,6 +25,7 @@ import {
   type ChargedModel,
   type ChargedMonth,
   type CodexCharged,
+  type ModelsFrame,
   type DayUse,
   type MonthUse,
   type PageCut,
@@ -55,11 +56,12 @@ import { PageHeader } from "../../components/PageHeader";
 import { PillSelect } from "../../components/PillSelect";
 import { plural } from "../../lib/format";
 import { useNow } from "../../lib/hooks";
+import { usageModelNameIn, useModels } from "../../lib/models";
 import { Link, pathTo, type Params } from "../../lib/router";
 import { PATHS } from "../../routes";
 import { whenWords } from "../runners/PlanLimitCard";
 import { Columns, Meterline, SplitBar, Swatch, niceScale } from "../../components/Charts";
-import { dayText, hourText, hoursText, localHours, pct, pctTogether, whenText } from "./format";
+import { dayText, hourText, hoursText, localWaitHours, pct, pctTogether, whenText } from "./format";
 import { DayParts, PART_NAMES, WeekChart } from "./usage-charts";
 import { ViewSwitch, useTicketsView, withView, type Shown } from "../mine";
 import { PeopleCard, PersonCard } from "./PeopleUse";
@@ -602,19 +604,21 @@ export function weekParts(page: Page, now: number) {
   const { autopilot, outside, unclear } = page.limit;
   const values = [autopilot / weeks, outside / weeks, unclear / weeks];
   const used = values[0]! + values[1]! + values[2]!;
-  // Past a week's limit (the plan renewed within the week): no part is left, and nothing is squeezed.
-  const over = used > 1.0005;
+  // The whole, in the points it is said in: worked out once, said as it is, and past a week's
+  // limit (the plan renewed within the week) only when it says more than 100. Then no part is
+  // left, and nothing is squeezed.
+  const all = Math.round(used * 100);
+  const over = all > 100;
   if (week && !over) values.push(Math.max(0, 1 - used));
   const texts = pctTogether(values);
-  return { count, week, values, texts, over, used };
+  return { count, week, values, texts, over, used, all };
 }
 
 /** The opening sentence: an average week when the period holds one, else what was used so far. */
 export function splitSentence(page: Page, now: number): string {
-  const { count, week, values, texts, over } = weekParts(page, now);
+  const { count, week, values, texts, over, all } = weekParts(page, now);
   const notApart = values[2]! > 0.0005 ? `, and ${texts[2]} was not told apart` : "";
   if (over) {
-    const all = texts.slice(0, 3).reduce((sum, one) => sum + (one === "under 1%" ? 0 : parseInt(one, 10)), 0);
     const lead = week ? "In an average week of the period" : `In the ${plural(count, "day")} recorded`;
     return `${lead}, Autopilot's runs used ${texts[0]} of a week's limit and use outside Autopilot ${texts[1]}${notApart}: ${all}% in all, more than one week's limit, as the plan renewed its allowance before the reset.`;
   }
@@ -667,11 +671,12 @@ function TicketRow({ ticket, under, amount }: { ticket: { key: string; title: st
 }
 
 const repoWords = (key: string) => (key === "" ? "No one repository (repository check)" : key.split("/").pop() ?? key);
-export function effortWords(key: string): string {
+/** A model and effort as Usage keys them ("claude-opus-5-6 max"), in words, by the frame's names. */
+export function effortWords(key: string, models: ModelsFrame = SHIPPED_MODELS): string {
   const at = key.lastIndexOf(" ");
   const model = at < 0 ? key : key.slice(0, at);
   const effort = at < 0 ? null : key.slice(at + 1);
-  return `${usageModelWords("anthropic", model === "?" ? null : model)}${effort && effort !== "?" ? ` · ${usageEffortWords("anthropic", effort) ?? effort}` : ""}`;
+  return `${usageModelNameIn(models, "anthropic", model === "?" ? null : model)}${effort && effort !== "?" ? ` · ${usageEffortWords("anthropic", effort) ?? effort}` : ""}`;
 }
 export const stepWords = (key: string) => ((USAGE_STEPS as readonly string[]).includes(key) ? upper(USAGE_STEP_NAMES[key as UsageStep]) : key);
 
@@ -722,6 +727,7 @@ function StepRanked({ rows }: { rows: readonly PageCut[] }) {
 }
 
 function UsedBy({ page, now }: { page: Page; now: number }) {
+  const models = useModels();
   const { count, values, texts, over } = weekParts(page, now);
   const { autopilot, outside, unclear } = page.limit;
   const from = new Date(now - (page.days - 1) * DAY_MS).toISOString().slice(0, 10);
@@ -830,7 +836,7 @@ function UsedBy({ page, now }: { page: Page; now: number }) {
           </div>
           <div>
             <h4 className="use-sub">By model and effort</h4>
-            <Ranked rows={page.efforts} name={effortWords} />
+            <Ranked rows={page.efforts} name={(key) => effortWords(key, models)} />
           </div>
           <div>
             <h4 className="use-sub">By step</h4>
@@ -861,7 +867,7 @@ function Waits({ page, now }: { page: Page; now: number }) {
       </Card>
     );
   }
-  const hours = localHours(waits.byHourUtc, new Date(now).getTimezoneOffset()).map((ms) => ms / 3_600_000);
+  const hours = localWaitHours(waits, now).map((ms) => ms / 3_600_000);
   const peak = hours.indexOf(Math.max(...hours));
   const from = now - (page.days - 1) * DAY_MS;
   const days = Array.from({ length: page.days }, (_, i) => new Date(from + i * DAY_MS).toISOString().slice(0, 10));
@@ -1054,6 +1060,7 @@ function UseCard({ kind, use, page, now, billing = null }: { kind: SignInKind | 
 }
 
 function ModelTable({ company, models, column }: { company: UsageCompany; models: readonly PageModel[]; column: string }) {
+  const frame = useModels();
   const kinds = { input: "Input", output: "Output", cacheRead: "Read from the cache", cacheWrite: "Written to the cache" } as const;
   return (
     <div className="use-table-box">
@@ -1073,7 +1080,7 @@ function ModelTable({ company, models, column }: { company: UsageCompany; models
         <tbody>
           {models.map((model) => (
             <tr key={model.model ?? ""}>
-              <th scope="row">{usageModelWords(company, model.model)}</th>
+              <th scope="row">{usageModelNameIn(frame, company, model.model)}</th>
               {(Object.keys(kinds) as (keyof typeof kinds)[]).map((kind) => (
                 <td key={kind} data-label={kinds[kind]} title={tokenExact(model.tokens[kind])}>
                   {tokensText(model.tokens[kind])}

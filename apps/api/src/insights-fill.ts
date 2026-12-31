@@ -526,6 +526,7 @@ async function logsSlice(deps: Deps, state: FillState, slice: Slice): Promise<vo
           ...(event.verdict ? { verdict: event.verdict } : {}),
           ...(event.round ? { round: event.round } : {}),
           ...(event.by ? { by: event.by } : {}),
+          ...(event.auto ? { auto: true } : {}),
           ...(event.askId ? { askId: event.askId } : {}),
           ...(event.ask ? { ask: { askId: event.ask.askId, kind: event.ask.kind } } : {}),
         });

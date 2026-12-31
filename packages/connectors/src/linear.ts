@@ -1,3 +1,4 @@
+import { ticketFilesOf, type TicketFile } from "@autopilot/core";
 import { HttpError, requestJson, type FetchLike } from "./http";
 
 const ENDPOINT = "https://api.linear.app/graphql";
@@ -69,9 +70,11 @@ const SAMPLE_QUERY = `query AutopilotSample($team: String!) {
 }`;
 
 /**
- * The comments the key's own account wrote on a ticket. Autopilot comments with this key,
- * and what it reads back steers it: which run has ended, what the plan is. So nobody else's
- * comment is ever returned here, whatever it says. The board query below has the same rule.
+ * The comments the key's own account wrote on a ticket. Autopilot comments with this key. With
+ * a bucket or a volume, the API reads its notes from its own record of them, and Linear's copy is
+ * a timeline (own-notes.ts in the API); without one, what it reads back here steers it: which
+ * run has ended, what the plan is. So nobody else's comment is ever returned here, whatever it
+ * says. The board query below has the same rule.
  *
  * 250 is the largest page Linear gives. A ticket with more comments than that is not expected.
  */
@@ -82,18 +85,39 @@ const COMMENTS_QUERY = `query AutopilotComments($id: String!) {
 }`;
 
 /**
- * Every comment on a ticket, whoever wrote it, and whether the key's own account did. Linear
- * lists comments newest first, so this is the newest 250. Only coding runs that add to their
- * pull request read it, for what people asked: never for how a run stands.
+ * Every comment on a ticket, whoever wrote it, with its id, and whether the key's own account
+ * did. Linear lists comments newest first, so this is the newest 250. Only coding runs that add
+ * to their pull request read it, for what people asked: never for how a run stands. The API puts
+ * its own record's notes in place of those it names by id (own-notes.ts).
  */
 const ALL_COMMENTS_QUERY = `query AutopilotAllComments($id: String!) {
   issue(id: $id) {
-    comments(first: 250) { nodes { body createdAt user { isMe } } }
+    comments(first: 250) { nodes { id body createdAt user { isMe } } }
   }
 }`;
 
 const COMMENT_MUTATION = `mutation AutopilotComment($input: CommentCreateInput!) {
   commentCreate(input: $input) { success }
+}`;
+
+/**
+ * The comments the key's own account wrote on a ticket, with their ids: what Autopilot's own copy
+ * of its notes is first made from (own-notes.ts in the API). The newest 250, as COMMENTS_QUERY.
+ */
+const OWN_COMMENTS_QUERY = `query AutopilotOwnComments($id: String!) {
+  issue(id: $id) {
+    comments(first: 250, filter: { user: { isMe: { eq: true } } }) { nodes { id body createdAt } }
+  }
+}`;
+
+/** A note, under the id Autopilot gives it, or under Linear's own when none is given: Linear names it. */
+const NOTE_MUTATION = `mutation AutopilotNote($input: CommentCreateInput!) {
+  commentCreate(input: $input) { success comment { id } }
+}`;
+
+/** One comment by its id, and the ticket it is on: whether a note sent under that id got there. */
+const COMMENT_BY_ID_QUERY = `query AutopilotCommentById($id: String!) {
+  comment(id: $id) { id issue { id } }
 }`;
 
 const VIEWER_QUERY = `query AutopilotViewer { viewer { id name } }`;
@@ -117,16 +141,20 @@ export interface LinearTeamPerson {
  * The tickets that carry a label, most recently changed first, each with the comments that
  * the key's own account wrote and that begin with a marker. Autopilot comments with this
  * key, so those are its own notes: nobody else's comment is ever returned here, whatever
- * it says.
+ * it says. With a bucket or a volume, the API reads the notes from its own record instead, and
+ * uses these only for a ticket whose record is not made yet (own-notes.ts).
  *
  * Linear lists comments newest first, so `first` asks for the newest ones. `last` would be
  * the oldest: tried against the real API on 2026-12-04.
  */
+/** Which tickets are Autopilot's board: the team's, with the label. The board and the light list of it both go by it. */
+const BOARD_FILTER = "{ team: { key: { eq: $team } }, labels: { name: { eqIgnoreCase: $label } } }";
+
 const BOARD_QUERY = `query AutopilotBoard($team: String!, $label: String!, $marker: String!, $first: Int!, $notes: Int!) {
   issues(
     first: $first
     orderBy: updatedAt
-    filter: { team: { key: { eq: $team } }, labels: { name: { eqIgnoreCase: $label } } }
+    filter: ${BOARD_FILTER}
   ) {
     nodes {
       id identifier title url updatedAt completedAt canceledAt
@@ -137,6 +165,27 @@ const BOARD_QUERY = `query AutopilotBoard($team: String!, $label: String!, $mark
         nodes { id body createdAt }
       }
     }
+  }
+}`;
+
+/**
+ * The same tickets as the board, every one of them, a page at a time: only which they are, their
+ * state's type, and when each was completed or cancelled. For Insights, to tell a ticket taken off
+ * Autopilot in Linear from one that is only older than the board shows.
+ *
+ * In the order they were created, not changed: a ticket's place in that order never moves, so one
+ * that changes while the pages are read is not carried from a page still to come onto one already
+ * read, and missed.
+ */
+const LABELLED_QUERY = `query AutopilotLabelled($team: String!, $label: String!, $first: Int!, $after: String) {
+  issues(
+    first: $first
+    after: $after
+    orderBy: createdAt
+    filter: ${BOARD_FILTER}
+  ) {
+    nodes { identifier completedAt canceledAt state { type } }
+    pageInfo { hasNextPage endCursor }
   }
 }`;
 
@@ -241,6 +290,37 @@ const BLOCKED_BY_QUERY = `query AutopilotBlockedBy($id: String!) {
   }
 }`;
 
+/**
+ * The tickets linked to one ticket: the one it is a part of (its parent), those that block it (the
+ * "blocks" relations it is the target of), and those related to it ("related" relations, kept on
+ * whichever ticket was their source, so read both ways). From Linear's schema (Issue.parent,
+ * Issue.relations, Issue.inverseRelations), as BLOCKED_BY_QUERY.
+ */
+const LINKED_QUERY = `query AutopilotLinked($id: String!) {
+  issue(id: $id) {
+    parent { id identifier title url team { key } state { type } }
+    relations(first: 50) {
+      nodes { type relatedIssue { id identifier title url team { key } state { type } } }
+    }
+    inverseRelations(first: 50) {
+      nodes { type issue { id identifier title url team { key } state { type } } }
+    }
+  }
+}`;
+
+/**
+ * A ticket's text and its attachments, for its pictures and files (core's ticket-files.ts). Sent
+ * with the header `public-file-urls-expire-in`, Linear answers the addresses of the uploads in the
+ * text and of the attachments signed: they open without the key, for that many seconds.
+ */
+const FILES_QUERY = `query AutopilotTicketFiles($id: String!) {
+  issue(id: $id) {
+    identifier
+    description
+    attachments(first: 50) { nodes { title url } }
+  }
+}`;
+
 /** One ticket's notes, as many as Linear gives in one answer: the newest 250. */
 const NOTES_QUERY = `query AutopilotNotes($id: String!, $marker: String!) {
   issue(id: $id) {
@@ -252,6 +332,8 @@ const NOTES_QUERY = `query AutopilotNotes($id: String!, $marker: String!) {
 
 /** A comment on a ticket, by anyone. */
 export interface LinearComment {
+  /** Linear's id for it: the id Autopilot gave its own notes (own-notes.ts in the API). */
+  id: string;
   body: string;
   /** ISO 8601 */
   createdAt: string;
@@ -272,6 +354,40 @@ export interface BlockingIssue {
   teamKey: string;
   /** Linear's kind of state: "backlog", "unstarted", "started", "completed", "canceled"… */
   stateType: string;
+}
+
+/** The tickets linked to one ticket in Linear: what it is a part of, what blocks it, and what is related to it. */
+export interface LinkedTickets {
+  /** The ticket this one is a part of: its parent. Left out when it has none. */
+  parent?: BlockingIssue;
+  blockedBy: BlockingIssue[];
+  related: BlockingIssue[];
+}
+
+/** A ticket as a relation names it, as Linear gives it. */
+type RelatedNode = {
+  id: string;
+  identifier: string;
+  title: string | null;
+  url: string;
+  team: { key: string } | null;
+  state: { type: string } | null;
+} | null;
+
+const blockingOf = (node: NonNullable<RelatedNode>): BlockingIssue => ({
+  id: node.id,
+  identifier: node.identifier,
+  title: node.title ?? "",
+  url: node.url,
+  teamKey: node.team?.key ?? "",
+  stateType: node.state?.type ?? "",
+});
+
+/** A ticket's pictures and files, as its text and its attachments have them (ticketFiles). */
+export interface TicketFilesRead {
+  /** Its key, such as ENG-12. */
+  identifier: string;
+  files: TicketFile[];
 }
 
 /** A ticket's state, its labels and the tickets that block it: what a held ticket is looked at for, in one request. */
@@ -302,6 +418,15 @@ export interface BoardIssue {
   creator?: string | null;
   /** Oldest first. */
   notes: BoardNote[];
+}
+
+/** One of the board's tickets, read lightly: which it is, and how it stands. */
+export interface LabelledTicket {
+  identifier: string;
+  /** Linear's kind of state, as on BoardIssue. */
+  stateType: string;
+  /** When it was completed or cancelled, ISO 8601. Null: not. */
+  overAt: string | null;
 }
 
 /** An open ticket, with what Home needs to judge whether Autopilot could take it. */
@@ -345,13 +470,13 @@ export class LinearClient {
     private readonly fetchImpl?: FetchLike,
   ) {}
 
-  private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+  private async graphql<T>(query: string, variables: Record<string, unknown>, extra: Record<string, string> = {}): Promise<T> {
     const response = await requestJson<GraphQlResponse<T>>(
       "Linear",
       ENDPOINT,
       {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: this.apiKey },
+        headers: { ...extra, "content-type": "application/json", authorization: this.apiKey },
         body: JSON.stringify({ query, variables }),
       },
       { fetchImpl: this.fetchImpl },
@@ -399,6 +524,18 @@ export class LinearClient {
       .map(({ comment }) => comment.body ?? "");
   }
 
+  /** The comments this key's account wrote on the ticket, with their ids, oldest first. Null when Linear has no such ticket. */
+  async ownComments(issueId: string): Promise<BoardNote[] | null> {
+    let raw: { issue: { comments: { nodes: { id: string; body: string | null; createdAt: string }[] } | null } | null };
+    try {
+      raw = await this.graphql(OWN_COMMENTS_QUERY, { id: issueId });
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+    return raw.issue ? oldestFirst(raw.issue.comments?.nodes ?? []) : null;
+  }
+
   /**
    * The ticket's newest 250 comments, whoever wrote them, oldest first, each saying whether
    * the key's own account wrote it. What anyone else wrote is untrusted and steers nothing:
@@ -408,7 +545,7 @@ export class LinearClient {
     const raw = await this.graphql<{
       issue: {
         comments: {
-          nodes: { body: string | null; createdAt?: string | null; user?: { isMe?: boolean | null } | null }[];
+          nodes: { id?: string | null; body: string | null; createdAt?: string | null; user?: { isMe?: boolean | null } | null }[];
         } | null;
       } | null;
     }>(ALL_COMMENTS_QUERY, { id: issueId });
@@ -417,6 +554,7 @@ export class LinearClient {
       .map((comment, index) => ({ comment, index }))
       .sort((a, b) => when(a.comment) - when(b.comment) || a.index - b.index)
       .map(({ comment }) => ({
+        id: comment.id ?? "",
         body: comment.body ?? "",
         createdAt: comment.createdAt ?? "",
         // A comment with no user (an integration's) is not the account's own.
@@ -430,6 +568,72 @@ export class LinearClient {
    */
   async blockedBy(issueId: string): Promise<BlockingIssue[]> {
     return (await this.ticketBlocks(issueId))?.blockers ?? [];
+  }
+
+  /**
+   * The tickets linked to this one: the one it is a part of, those that block it, and those
+   * related to it either way, each once. Null when Linear has no such ticket.
+   */
+  async linkedTickets(issueId: string): Promise<LinkedTickets | null> {
+    let raw: {
+      issue: {
+        parent?: RelatedNode;
+        relations: { nodes: { type: string | null; relatedIssue: RelatedNode }[] } | null;
+        inverseRelations: { nodes: { type: string | null; issue: RelatedNode }[] } | null;
+      } | null;
+    };
+    try {
+      raw = await this.graphql(LINKED_QUERY, { id: issueId });
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+    if (!raw.issue) return null;
+    const seen = new Set<string>([issueId]);
+    const blockedBy: BlockingIssue[] = [];
+    const related: BlockingIssue[] = [];
+    for (const relation of raw.issue.inverseRelations?.nodes ?? []) {
+      const other = relation.issue;
+      if (!other || seen.has(other.id)) continue;
+      if (relation.type === "blocks") blockedBy.push(blockingOf(other));
+      else if (relation.type === "related") related.push(blockingOf(other));
+      else continue;
+      seen.add(other.id);
+    }
+    for (const relation of raw.issue.relations?.nodes ?? []) {
+      const other = relation.relatedIssue;
+      if (!other || seen.has(other.id) || relation.type !== "related") continue;
+      seen.add(other.id);
+      related.push(blockingOf(other));
+    }
+    const parent = raw.issue.parent ?? null;
+    return { ...(parent ? { parent: blockingOf(parent) } : {}), blockedBy, related };
+  }
+
+  /**
+   * The ticket's pictures and files: every upload of Linear's that its text shows or links to, and
+   * every attachment that is one, in that order (core's ticketFilesOf). With `expiresInSeconds`,
+   * their addresses are signed for that long, and open without the key: secrets, for the runner
+   * that downloads them only. Without it, Linear's own, which open only with the key. Null when
+   * Linear has no such ticket.
+   */
+  async ticketFiles(issueId: string, expiresInSeconds?: number): Promise<TicketFilesRead | null> {
+    let raw: {
+      issue: {
+        identifier: string;
+        description: string | null;
+        attachments: { nodes: { title: string | null; url: string | null }[] } | null;
+      } | null;
+    };
+    const signed: Record<string, string> = expiresInSeconds === undefined ? {} : { "public-file-urls-expire-in": String(Math.max(1, Math.round(expiresInSeconds))) };
+    try {
+      raw = await this.graphql(FILES_QUERY, { id: issueId }, signed);
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+    if (!raw.issue) return null;
+    return { identifier: raw.issue.identifier, files: ticketFilesOf(raw.issue.description ?? "", raw.issue.attachments?.nodes ?? []) };
   }
 
   /** The ticket's state, its labels and what blocks it, in one request. Null when Linear has no such ticket. */
@@ -490,6 +694,66 @@ export class LinearClient {
   }
 
   /**
+   * Posts a note under the id given (a UUID Autopilot made), and answers the id Linear keeps it
+   * under. When the post fails, the comment is looked up by that id: found on this ticket, the
+   * note got there on a try whose answer was lost. When Linear answered no and has no comment
+   * with the id, it may be the id that it would not take: the note is posted once more without
+   * one, as notes were before, and Linear's own id for it is answered. Anything else is thrown
+   * as it came, as is a refusal of that second post.
+   *
+   * With `since`, when the note was kept: a post without the id may have got there before, its
+   * answer lost, and Linear keeps it under its own id. So before posting without one, the
+   * account's own comments on the ticket are looked at: one in the same words, made since, is the
+   * note, and its id is answered. When they cannot be read, Linear's no is thrown: whether the note
+   * got there is not known.
+   */
+  async postNote(issueId: string, id: string, body: string, since?: string): Promise<string> {
+    try {
+      return await this.createNote({ id, issueId, body });
+    } catch (error) {
+      const there = await this.commentIssue(id).catch(() => undefined);
+      if (there === issueId) return id;
+      if (there !== null || !refusedByLinear(error)) throw error;
+      if (since !== undefined) {
+        const posted = await this.ownSince(issueId, body, since).catch(() => undefined);
+        if (posted === undefined) throw error;
+        if (posted !== null) return posted;
+      }
+      return await this.createNote({ issueId, body });
+    }
+  }
+
+  /** The id of the account's own comment on the ticket in these words, made at `since` or after. Null when there is none. */
+  private async ownSince(issueId: string, body: string, since: string): Promise<string | null> {
+    const from = Date.parse(since);
+    // Linear may give the words back with their spacing changed.
+    const words = (text: string) => text.replace(/\s+/g, " ").trim();
+    const own = (await this.ownComments(issueId)) ?? [];
+    return own.find((comment) => words(comment.body) === words(body) && Date.parse(comment.createdAt) >= from)?.id ?? null;
+  }
+
+  private async createNote(input: { id?: string; issueId: string; body: string }): Promise<string> {
+    const result = await this.graphql<{ commentCreate: { success: boolean; comment: { id: string } | null } | null }>(
+      NOTE_MUTATION,
+      { input },
+    );
+    if (!result.commentCreate?.success) throw new Error("Linear: the comment was not created");
+    return result.commentCreate.comment?.id ?? input.id ?? "";
+  }
+
+  /** The ticket a comment is on, by the comment's id. Null when Linear has no such comment. Throws when Linear cannot be asked. */
+  private async commentIssue(id: string): Promise<string | null> {
+    let found: { comment: { id: string; issue: { id: string } | null } | null };
+    try {
+      found = await this.graphql(COMMENT_BY_ID_QUERY, { id });
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+    return found.comment?.id === id ? (found.comment.issue?.id ?? "") : null;
+  }
+
+  /**
    * Every note on one ticket, oldest first: for a ticket that has more than the board
    * brings along. Past 250 notes the oldest are left out.
    */
@@ -545,6 +809,26 @@ export class LinearClient {
       ...(issue.creator !== undefined ? { creator: creatorOf(issue.creator) } : {}),
       notes: oldestFirst(issue.comments?.nodes ?? []),
     }));
+  }
+
+  /**
+   * One page of the board's tickets (the team's, with the label), newest made first, with only
+   * which each is and how it stands, and the cursor of the next page (null: none).
+   */
+  async labelledTickets(input: { teamKey: string; label: string; first: number; after: string | null }): Promise<{ tickets: LabelledTicket[]; next: string | null }> {
+    const raw = await this.graphql<{
+      issues: {
+        nodes: { identifier: string; completedAt?: string | null; canceledAt?: string | null; state: { type: string } | null }[];
+        pageInfo: { hasNextPage: boolean; endCursor: string | null } | null;
+      } | null;
+    }>(LABELLED_QUERY, { team: input.teamKey, label: input.label, first: input.first, after: input.after });
+    const tickets = (raw.issues?.nodes ?? []).map((issue) => ({
+      identifier: issue.identifier,
+      stateType: issue.state?.type ?? "",
+      overAt: issue.completedAt ?? issue.canceledAt ?? null,
+    }));
+    const page = raw.issues?.pageInfo;
+    return { tickets, next: page?.hasNextPage && page.endCursor ? page.endCursor : null };
   }
 
   /**
@@ -742,6 +1026,14 @@ function toIssue(issue: RawIssue): LinearIssue {
     ...(issue.assignee !== undefined ? { assignee: assigneeOf(issue.assignee) } : {}),
     ...(issue.creator !== undefined ? { creator: creatorOf(issue.creator) } : {}),
   };
+}
+
+/** True when Linear answered and said no. False for a failure that may pass: a timeout, a 5xx, a 429. */
+export function refusedByLinear(error: unknown): boolean {
+  if (error instanceof HttpError) {
+    return error.status >= 400 && error.status < 500 && error.status !== 429;
+  }
+  return error instanceof Error && error.message.startsWith("Linear: ");
 }
 
 function isNotFound(error: unknown): boolean {

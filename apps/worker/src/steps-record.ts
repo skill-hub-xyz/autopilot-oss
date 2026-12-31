@@ -49,6 +49,8 @@ export class StepRecorder implements Events {
         ...(event.verdict !== undefined ? { verdict: event.verdict } : {}),
         ...(event.round !== undefined ? { round: event.round } : {}),
         ...(event.by !== undefined ? { by: event.by } : {}),
+        // Autopilot answered by itself: no person's turn (insights-steps.ts).
+        ...(event.auto === true ? { auto: true } : {}),
         ...(event.askId !== undefined ? { askId: event.askId } : {}),
         ...(event.ask !== undefined ? { ask: { askId: event.ask.askId, kind: event.ask.kind } } : {}),
       });

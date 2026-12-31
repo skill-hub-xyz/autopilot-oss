@@ -1,6 +1,6 @@
 import { chmod, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { CLAUDE_ANSWERED, isRecord } from "@autopilot/core";
+import { CLAUDE_ANSWERED, DEFAULT_CLAUDE, isRecord } from "@autopilot/core";
 import { READ_TOOLS, claudeEnv, runClaude } from "../claude";
 import { runCodex } from "../codex";
 import { UsageTally, withUsage } from "../usage";
@@ -39,14 +39,21 @@ export interface Tried {
 
 const answerSchema = { type: "object", properties: { word: { type: "string" } }, required: ["word"], additionalProperties: false };
 
-/** How Claude is asked: the test's way (the task's model, step connector_test), or the read of the plan's. */
+/** How Claude is asked: on which model and effort, and as which step of the usage it hands in. */
 export interface AskClaude {
   step: UsageStep;
-  model?: string;
-  effort?: string;
+  model: string;
+  effort: string;
 }
 
-export async function tryClaude(ctx: TaskContext, folder: string, usage: UsageTally, ask: AskClaude = { step: "connector_test" }): Promise<Tried> {
+/**
+ * The test's way: on the model a run starts on by default, at low effort, so a pass means this
+ * sign-in can use it, and a plan that cannot (an Enterprise plan with the model not turned on)
+ * fails with the API's own reason. The read of the plan's limits asks on Haiku (plan-read.ts).
+ */
+const TEST_ASK: AskClaude = { step: "connector_test", model: DEFAULT_CLAUDE.model, effort: "low" };
+
+export async function tryClaude(ctx: TaskContext, folder: string, usage: UsageTally, ask: AskClaude = TEST_ASK): Promise<Tried> {
   if (!ctx.claude.hasToken) return { ok: false, detail: "No Claude token is saved yet." };
   const timeoutMs = budget(ctx, 2);
   if (timeoutMs < LEAST_MS) return { ok: false, detail: "No time was left to ask Claude." };
@@ -64,8 +71,8 @@ export async function tryClaude(ctx: TaskContext, folder: string, usage: UsageTa
         prompt: PROMPT,
         timeoutMs,
         log: ctx.log,
-        ...(ask.model ? { model: ask.model } : {}),
-        ...(ask.effort ? { effort: ask.effort } : {}),
+        model: ask.model,
+        effort: ask.effort,
       },
       {
         schema: answerSchema,

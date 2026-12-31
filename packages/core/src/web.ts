@@ -83,9 +83,10 @@ export interface ConflictWord {
 }
 
 /**
- * A ticket Autopilot holds: Linear has it as blocked by other tickets whose change is not in yet,
- * so no run starts on it (docs/how-it-works.md, Blocked tickets). It starts by itself once they
- * are, or when a person starts it anyway.
+ * A ticket Autopilot holds: it waits for other tickets whose change is not in yet, blocked in
+ * Linear or set in Autopilot to start after them, so no run starts on it (docs/how-it-works.md,
+ * Blocked tickets, and tickets that start after others). It starts by itself once they are, or
+ * when a person starts it anyway.
  */
 export interface HeldWord {
   /** What it waits for, each ticket that blocks it. */
@@ -105,6 +106,14 @@ export interface HeldWord {
   token?: { login: string | null };
   /** ISO 8601: since when it is held. */
   since: string;
+  /** Blocks in Linear it does not wait for, as a person said in Autopilot. Left out when there are none. */
+  setAside?: SetAsideWait[];
+  /**
+   * It was sent with others to "Let Autopilot decide", and waits for their order: "working" while
+   * Autopilot works it out, "failed" when it could not (nothing starts it by itself then). Left out
+   * once the order is known, and for a ticket sent any other way.
+   */
+  ordering?: "working" | "failed";
 }
 
 /** One ticket that blocks a held one, and what it waits for of it. */
@@ -114,6 +123,25 @@ export interface HeldBlocker {
   url: string;
   /** "merge": its pull requests are to merge. "done": Linear is to have it as done (Autopilot has no pull request of it). */
   waits: "merge" | "done";
+  /** Where the wait was set: a block in Linear, or in Autopilot by a person. Left out by a server from before (Linear's). */
+  from?: WaitFrom;
+}
+
+/**
+ * Where a wait was set, so a person knows where it is changed: a block in Linear (Autopilot only
+ * reads it, and may be told not to wait for it); in Autopilot by a person, by whom and when (ISO
+ * 8601); or by Autopilot itself, when it worked out the order of tickets sent together, when, and
+ * why in a few words. Autopilot's is changed as a person's is.
+ */
+export type WaitFrom = { where: "linear" } | { where: "autopilot"; by: string; at: string } | { where: "ordered"; why: string; at: string };
+
+/** A block in Linear that a person told Autopilot not to wait for: by whom and when (ISO 8601). Linear still shows it. */
+export interface SetAsideWait {
+  key: string;
+  title: string;
+  url: string;
+  by: string;
+  at: string;
 }
 
 /** One repository's share of a ticket: the repository, and its pull request once it has one. */
@@ -312,14 +340,21 @@ export interface HomeData {
    * and by a server from before it.
    */
   security?: HomeSecurity;
+  /**
+   * Home's "Needs your review": the pull requests a review is asked of the person on (by name, or
+   * as a member of an asked team), and that they have not reviewed at the commit there now.
+   * Left out when there are none, and by a server from before it.
+   */
+  reviews?: ReviewAsk[];
 }
 
 /**
  * How many things wait on the person: each of Home's cards, the Security card as one however
- * many findings it holds. Home's "Needs you" and the top bar's count both say this number.
+ * many findings it holds, and each review asked of them. Home's "Needs you" and the top bar's
+ * count both say this number.
  */
-export const needsYouCount = (home: Pick<HomeData, "gates" | "security">): number =>
-  home.gates.length + (home.security ? 1 : 0);
+export const needsYouCount = (home: Pick<HomeData, "gates" | "security" | "reviews">): number =>
+  home.gates.length + (home.security ? 1 : 0) + (home.reviews?.length ?? 0);
 
 /**
  * What Home's Security card counts: the findings that wait on a person's decision (critical, or
@@ -344,3 +379,23 @@ export const STATUS_ORDER: readonly Status[] = [
   "done",
   "cancelled",
 ];
+
+/** One ticket on Home's "Needs your review": a review asked of the person, not given on the commit there now. */
+export interface ReviewAsk {
+  /** `review:<owner/name>#<number>`: one per pull request. */
+  id: string;
+  ticketKey: string;
+  ticketTitle: string;
+  /** owner/name */
+  repo: string;
+  number: number;
+  url: string;
+  /** Who opened it, or whose ticket it is, by login. Null when not known. */
+  from: string | null;
+  /** Asked of them as a member of a team: the team's name. Null when asked by name. */
+  team: string | null;
+  /** They reviewed an earlier commit, and the pull request moved on since. */
+  again: boolean;
+  /** ISO 8601: when the pull request last changed. */
+  since: string;
+}

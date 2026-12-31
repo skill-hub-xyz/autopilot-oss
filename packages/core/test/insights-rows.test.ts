@@ -72,6 +72,30 @@ describe("a run's summary in its ticket's row", () => {
     expect(run).toMatchObject({ repo: "example-org/web", reason: "pr_opened", sentBy: "dev-one", steps: true });
   });
 
+  it("keeps a plan Autopilot approved apart, counts no question it answered, and gives their time to Claude", () => {
+    let record = runEnded(started(), RUN, T0 + 60 * MIN, {
+      used: [],
+      waits: [],
+      ending: { note: "pr_opened", reason: "pr_opened" },
+      pr: null,
+      // As a worker from before the mark folds them: a person's turns.
+      steps: [
+        { k: "claude", from: T0, to: T0 + 5 * MIN },
+        { k: "person", from: T0 + 5 * MIN, to: T0 + 5 * MIN, turn: "questions", askId: "q1" },
+        { k: "claude", from: T0 + 5 * MIN, to: T0 + 9 * MIN },
+        { k: "person", from: T0 + 9 * MIN, to: T0 + 10 * MIN, turn: "plan", askId: "p1" },
+        { k: "claude", from: T0 + 10 * MIN, to: T0 + 60 * MIN },
+      ],
+      stepsCut: 0,
+    })!;
+    record = runAnswered(record, RUN, { askId: "q1", turn: "questions", at: T0 + 5 * MIN, by: "Autopilot", auto: true })!;
+    record = runAnswered(record, RUN, { askId: "p1", turn: "plan", at: T0 + 10 * MIN, by: "Autopilot", verdict: "approved", auto: true })!;
+    const run = rowRunOf(record);
+    expect(run.stretches.every((one) => one.k === "claude")).toBe(true);
+    expect(run.asked).toEqual({ questions: 0, sentBack: 0 });
+    expect(run.approvals).toEqual([{ by: "Autopilot", at: T0 + 10 * MIN, auto: true }]);
+  });
+
   it("is one plain working stretch for a run with no steps, never all Claude", () => {
     const record = runEnded(started(), RUN, T0 + 30 * MIN, { used: [], waits: [] })!;
     expect(rowRunOf({ ...record, stepsFrom: null, steps: [] }).stretches).toEqual([{ k: "working", from: T0, to: T0 + 30 * MIN }]);

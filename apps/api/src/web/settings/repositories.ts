@@ -10,6 +10,7 @@ import { safeReason } from "../../errors";
 import { json, type HttpResponse } from "../../http";
 import type { Deps } from "../../ports";
 import { skillsObjects } from "../../skill-settings";
+import type { ConfigStore } from "../../store";
 import { moveStamp, sinceChange } from "../../stamp";
 import type { WebCall } from "../route";
 import { TEAM_FIRST_WAIT_MS, TEAM_WAIT_MS, withinWait } from "./connector-config";
@@ -169,9 +170,25 @@ export async function getRepositories({ deps }: WebCall): Promise<HttpResponse> 
 }
 
 /**
+ * Writes the list over exactly the version whose revision the page read, with the bucket's
+ * condition: false, and nothing written, when another save landed first, between the read and the
+ * write. A store without conditional writes (a test's stand-in) is written as it is.
+ */
+async function writeOver(store: ConfigStore, doc: RepositoriesDoc, revision: string | null): Promise<boolean> {
+  if (!store.getTagged || !store.putIf) {
+    await store.put("repositories", doc);
+    return true;
+  }
+  const there = await store.getTagged("repositories");
+  if (revisionOf(there === null ? null : repositoriesDocOf(there.value)) !== revision) return false;
+  return (await store.putIf("repositories", doc, there === null ? { ifNoneMatch: "*" } : { ifMatch: there.etag })) !== null;
+}
+
+/**
  * PUT /api/settings/repositories: the whole list, with the revision the page read. It answers the
  * list as kept now. A list that fails a check is refused with its sentence (400); one changed
- * since the page read it is refused (409, REPOS_STALE), and nothing is written.
+ * since the page read it is refused (409, REPOS_STALE), and nothing is written. Of two saves at
+ * the same moment over the same revision, one is written and the other is refused so.
  */
 export async function saveRepositories({ body, who, deps }: WebCall): Promise<HttpResponse> {
   if (!isRecord(body) || !("revision" in body) || (body.revision !== null && typeof body.revision !== "string")) {
@@ -189,7 +206,10 @@ export async function saveRepositories({ body, who, deps }: WebCall): Promise<Ht
       return json(409, { error: REPOS_STALE });
     }
     const doc: RepositoriesDoc = { v: 1, repositories: checked.value, by: who.login, at: new Date(deps.now()).toISOString() };
-    await store.put("repositories", doc);
+    if (!(await writeOver(store, doc, body.revision))) {
+      deps.recent.note(SAVE, `${who.login}'s save was refused: another save landed first`);
+      return json(409, { error: REPOS_STALE });
+    }
     // In force on this copy at once; every other copy reads it within seconds, at once when told by the stamp.
     setRepositories(doc.repositories);
     deps.recent.note(SAVE, `${who.login} saved ${doc.repositories.length} repositories: ${doc.repositories.map((one) => one.key).join(", ") || "none"}`);

@@ -4,6 +4,7 @@
  */
 import type { PendingAsk } from "../ask";
 import type { ClaudeEffort, ClaudeModel } from "../claude";
+import type { ActAsWhy, OpenedAs } from "../github-person";
 import type { UsageTotal } from "../usage";
 import type { PullFindings, RequestedFindings } from "../review-findings";
 import type { ConflictWord, HeldWord, RepoKey, Status } from "../web";
@@ -60,6 +61,34 @@ export interface FeaturePart {
   repo: RepoKey;
   stage: PartStage;
   pull: FeaturePull | null;
+  /**
+   * Its pull request was merged by Autopilot itself (Settings, Runs' "Merge automatically"), with
+   * nobody pressing Merge: in whose name (a GitHub login; null for the App's own account) and when.
+   * Left out for any other merge, and by an older API.
+   */
+  autoMerged?: AutoMerged;
+}
+
+/** A merge Autopilot made by itself, by Settings, Runs' "Merge automatically". */
+export interface AutoMerged {
+  /** The GitHub login it went out in the name of; null: the App's own account. */
+  as: string | null;
+  /** ISO 8601 */
+  at: string;
+}
+
+/**
+ * "Merge automatically" (Settings, Runs) for one ticket ready to merge, while the switch is on:
+ * whether Autopilot merges it by itself at its next look, or what holds it. A person can always
+ * press Merge as before.
+ */
+export interface AutoMergeLine {
+  /** Why Autopilot does not merge it by itself now, in a sentence. Null: it merges it at its next look. */
+  waits: string | null;
+  /** The pull request that holds it, as "web #48", when the ticket has more than one. Null otherwise. */
+  on: string | null;
+  /** In whose name it merges: the GitHub login of the person the run is for; null for the App's own account, or nobody. */
+  as: string | null;
 }
 
 /**
@@ -84,6 +113,8 @@ export interface FeatureRow {
   conflicts?: ConflictWord;
   /** Held: blocked in Linear by tickets not merged yet, so no run starts. Left out when it is not. */
   held?: HeldWord;
+  /** The person reviews it: it is not theirs (docs/how-it-works.md, "Reviewers"). Left out otherwise. */
+  reviewing?: true;
 }
 
 /** GET /api/development/features */
@@ -118,6 +149,41 @@ export interface OpenPullRow {
   openedAt: string;
   /** The head commit. A merge names it, so a pull request that moved since is not merged blind. */
   headSha: string;
+  /**
+   * Why GitHub's merge rules would not let it merge now, in a few words, read only where Merge
+   * would be offered: the row says this in Merge's place. Left out when nothing is in the way, when
+   * it was not read, and by an older API.
+   */
+  githubBlocks?: string;
+  /** How it is merged where the repository allows no merge commits. Left out for a merge commit. */
+  method?: "squash" | "rebase";
+  /** The person is asked to review it, or reviewed it, and its ticket is not theirs. Left out otherwise. */
+  reviewing?: true;
+}
+
+/** One thing GitHub's merge rules need of a pull request, and whether it is met. */
+export interface GitHubNeed {
+  /** What it is about. */
+  kind: "queue" | "changes" | "approvals" | "code_owners" | "checks" | "behind" | "conversations" | "method" | "other";
+  /** "unknown": GitHub did not say, and it holds nothing back. */
+  state: "met" | "missing" | "unknown";
+  /** In a few words, with who it waits on: "Waiting on a review from sample-teammate". */
+  text: string;
+}
+
+/** What GitHub's merge rules need of one open pull request, as GitHub has it now. */
+export interface GitHubNeeds {
+  /**
+   * "none": the branch has no merge rules on GitHub, and the list is empty. "unknown": GitHub did
+   * not say what they are just now; they hold nothing back.
+   */
+  rules: "some" | "none" | "unknown";
+  /** In the order they hold a merge back, the first first. */
+  needs: GitHubNeed[];
+  /** Why GitHub would not allow the merge now, in a sentence; null when it would, or that is not known. */
+  blocks: string | null;
+  /** How Autopilot merges it: with a merge commit, or as GitHub allows where it allows none. */
+  method: "merge" | "squash" | "rebase";
 }
 
 /** GET /api/development/pulls */
@@ -158,6 +224,8 @@ export interface TeamTicketRow {
   labelled: boolean;
   /** ISO 8601 */
   updatedAt: string;
+  /** The person reviews it: it is not theirs. Left out otherwise. */
+  reviewing?: true;
 }
 
 /** GET /api/development/tickets */
@@ -249,6 +317,23 @@ export interface FeatureRepoRow extends FeaturePart {
   reviewBy: Reviewer | null;
   /** How the repository deploys, as its files say: "deploy.yml". Null when not known. */
   deploy: string | null;
+  /**
+   * What GitHub's merge rules need of its pull request while it is open. Left out for one that is
+   * not open, where they were not read, and by an older API.
+   */
+  github?: GitHubNeeds;
+  /**
+   * Whose name its pull request carries on GitHub, when it is one of Autopilot's own: the person
+   * whose run opened it, or Autopilot's own account. Left out for one Autopilot did not open, and by
+   * an older API.
+   */
+  openedAs?: OpenedAs;
+  /**
+   * Update branch is offered: its pull request is open, behind its base branch where GitHub needs
+   * it up to date, does not conflict, is Autopilot's own, and the base is merged into it in the
+   * name of the person reading the page. It names the head commit the row shows. Left out when not.
+   */
+  update?: true;
   evidence: {
     /** The checks below are GitHub's last answer, from before: it did not answer just now. */
     checksStale: boolean;
@@ -273,7 +358,11 @@ export interface FeatureRepoRow extends FeaturePart {
 
 export interface ThreadEntry {
   id: string;
-  kind: "question" | "answer" | "changes" | "plan" | "comment" | "retry";
+  /**
+   * "review": a review of one of its pull requests, made in Autopilot or on GitHub alike. "merged":
+   * Autopilot merged one of them by itself (Settings, Runs' "Merge automatically").
+   */
+  kind: "question" | "answer" | "changes" | "plan" | "comment" | "retry" | "review" | "start_over" | "merged";
   /** "Claude" for the agent's questions and plans, else a person's name or login. */
   who: { kind: "agent" | "person"; name: string; avatarUrl: string | null };
   /** Plain text. */
@@ -282,6 +371,18 @@ export interface ThreadEntry {
   items: string[];
   /** ISO 8601 */
   at: string;
+  /** A review entry's word, the pull request and the commit it was given on. Left out for other entries. */
+  review?: {
+    state: "approved" | "changes" | "commented" | "dismissed";
+    /** owner/name */
+    repo: string;
+    number: number;
+    /** The first 12 characters of the commit. Null when GitHub did not say. */
+    commit: string | null;
+    url: string | null;
+  };
+  /** A "merged" entry's pull request, and in whose name it went out (null: the App's own account). Left out for other entries. */
+  merged?: { repo: string; number: number; as: string | null };
 }
 
 /** One run on the ticket, as Autopilot's notes tell it. */
@@ -289,6 +390,12 @@ export interface FeatureRun {
   runId: string;
   kind: "plan" | "code";
   repo: RepoKey | null;
+  /**
+   * The part of the plan it worked, counted from 1, when it was started as one of several: its
+   * repository is then the plan's own. Left out for a run of the whole ticket, whose repository
+   * is read from the ticket's title as it is now.
+   */
+  part?: number;
   /** ISO 8601 */
   startedAt: string | null;
   /** ISO 8601. Null while it runs. */
@@ -372,6 +479,12 @@ export interface FeatureDetail {
    * failed: the page offers Merge all the same, and its confirm says so. Null or left out otherwise.
    */
   afterStop?: StoppedOnPull | null;
+  /**
+   * Settings, Runs' "Merge automatically", while it is on and the page offers Merge feature: whether
+   * Autopilot merges the ticket by itself, or what holds it. Left out while the switch is off, when
+   * nothing is offered to merge, and by an older API.
+   */
+  autoMerge?: AutoMergeLine;
   can: {
     /**
      * Every open pull request of the feature, in the plan's order, with the head commit each was read
@@ -390,6 +503,24 @@ export interface FeatureDetail {
     retry?: boolean;
     /** The ticket stopped, and may be taken off Autopilot from here: its label comes off. Left out by an older API. */
     drop?: boolean;
+    /**
+     * The ticket stopped, and may be started over from here: its next run begins from the ticket
+     * as it is now, on a new branch, and is handed nothing from the runs before. Offered with
+     * questions waiting too. Left out by an older API.
+     */
+    startOver?: boolean;
+    /**
+     * Why Start over is not offered on a ticket that stopped: one of its pull requests is open.
+     * The page shows it where the button would be. Null or left out otherwise.
+     */
+    startOverWait?: string | null;
+    /**
+     * Merge goes out in the name of the person who presses it. Set when Autopilot does not hold the
+     * reader's GitHub permission now: Merge is not offered to them, and the page says "Sign in again
+     * to merge" in its place. Left out when it does, on an install that keeps no one's permission
+     * (it merges in its own name there), and by an older API.
+     */
+    asYou?: Exclude<ActAsWhy, "no_access">;
   };
   /** ISO 8601: when each source behind the page was read, the oldest where several are. */
   ages: {
@@ -402,6 +533,11 @@ export interface FeatureDetail {
   };
   /** ISO 8601: the oldest of them. */
   generatedAt: string;
+  /**
+   * The caller reviews the ticket and it is not theirs: they read all of it, and steering (merge,
+   * answers, the plan, stop, drop, try again) is its person's. `can` is then empty. Left out otherwise.
+   */
+  viewer?: "reviewer";
 }
 
 /**
@@ -680,6 +816,11 @@ export interface MergeRequest {
    * may share a name, and one run again is a new check, so a name alone allows nothing.
    */
   failedCheckIds?: string[];
+  /**
+   * In Feature detail's list, how it is merged where the repository allows no merge commits: for
+   * the confirm to say. The server decides it again at the merge. Left out for a merge commit.
+   */
+  method?: "squash" | "rebase";
 }
 
 /** POST /api/pulls/merge answers this. A merge GitHub refused says why, in a few words. */
@@ -690,7 +831,7 @@ export interface FeatureMergeRequest {
   pulls: MergeRequest[];
   /**
    * What fixes the conflicts, should one of them conflict with its base branch (screens/
-   * conflicts.ts). Left out: Sonnet 5.5 at high effort.
+   * conflicts.ts). Left out: CONFLICTS_CLAUDE, Sonnet 5.6 at high effort.
    */
   model?: ClaudeModel;
   effort?: ClaudeEffort;
@@ -718,6 +859,24 @@ export interface FeatureMergeResult {
    * conflicts, and by an older API.
    */
   fixing?: { repo: string; number: number }[];
+}
+
+/**
+ * POST /api/features/:key/update-branch: the base branch merged into one of the ticket's open
+ * pull requests, in the name of the person who presses, only while its head is still `sha`, the
+ * commit the page showed. Its checks then run again on the new commit.
+ */
+export interface UpdateBranchRequest {
+  /** owner/name */
+  repo: string;
+  number: number;
+  sha: string;
+}
+
+/** What Update branch did: `updated`, or not and why, in a sentence either way. */
+export interface UpdateBranchResult {
+  updated: boolean;
+  said: string;
 }
 
 /** POST /api/features/:key/answer and /request-changes */

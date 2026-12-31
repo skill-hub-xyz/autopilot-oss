@@ -101,7 +101,7 @@ describe("holding a blocked ticket", () => {
         url: ISSUE.url,
         since: new Date(NOW).toISOString(),
         start: { kind: "start", baseUrl: BASE },
-        blockers: [{ id: BLOCKER_ID, key: "ENG-633", title: BLOCKER.title, url: BLOCKER.url, waits: "merge" }],
+        blockers: [{ id: BLOCKER_ID, key: "ENG-633", title: BLOCKER.title, url: BLOCKER.url, waits: "merge", from: { where: "linear" } }],
         turn: null,
         looked: new Date(NOW).toISOString(),
       },
@@ -767,13 +767,13 @@ describe("asking Linear sparingly", () => {
 
     later(scene.deps);
     await tick(scene.deps);
-    // Five tickets, one request each, and ENG-633's notes once for all of them.
-    expect(scene.world.linearCalls).toBe(6);
+    // Five tickets, one request each. ENG-633's notes are read from Autopilot's own record of them.
+    expect(scene.world.linearCalls).toBe(5);
     scene.world.linearCalls = 0;
     later(scene.deps, 60_000);
     await tick(scene.deps);
     // The other three, then nothing until their five minutes are up.
-    expect(scene.world.linearCalls).toBe(4);
+    expect(scene.world.linearCalls).toBe(3);
     scene.world.linearCalls = 0;
     later(scene.deps, 60_000);
     await tick(scene.deps);
@@ -795,8 +795,8 @@ describe("asking Linear sparingly", () => {
     };
     later(scene.deps);
     await tick(scene.deps);
-    // 6 s, 12 s: two looks, the second begun before ten seconds were up.
-    expect(scene.world.linearCalls).toBe(3);
+    // 6 s, 12 s: two looks, the second begun before ten seconds were up. The blocker's notes are Autopilot's record's.
+    expect(scene.world.linearCalls).toBe(2);
   });
 
   it("a copy of the function that just started goes by the record's times, not all at once", async () => {
@@ -864,7 +864,7 @@ describe("the run page of a held ticket", () => {
     const runs = await runsOf(scene.deps);
     expect(runs.current).toBeNull();
     expect(runs.held).toEqual({
-      blockers: [{ key: "ENG-633", title: BLOCKER.title, url: BLOCKER.url, waits: "merge" }],
+      blockers: [{ key: "ENG-633", title: BLOCKER.title, url: BLOCKER.url, waits: "merge", from: { where: "linear" } }],
       circle: null,
       turn: null,
       since: new Date(NOW).toISOString(),

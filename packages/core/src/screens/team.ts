@@ -6,6 +6,7 @@
  * Browser-safe: types only.
  */
 import type { OwnClaudeToken } from "../claude-plan";
+import type { PersonGitHub } from "../github-person";
 import type { Role } from "../web";
 import type { PlanWindow } from "../usage-plans";
 import type { SignInKind } from "../usage-view";
@@ -177,6 +178,8 @@ export interface AccountData {
   admins: { login: string; name: string | null }[];
   /** Their own Claude token (Team, step 3). Left out by a server from before it. */
   claude?: OwnClaudeToken;
+  /** Whether Autopilot acts as them on GitHub. Left out by a server from before it. */
+  github?: PersonGitHub;
   /** ISO 8601 */
   generatedAt: string;
 }
@@ -253,15 +256,52 @@ export interface PeopleList {
 /** A member who opens, or acts on, another person's ticket or run: the 403's error. */
 export const NOT_YOURS = "assigned to someone else";
 
-/** The body of that 403: the ticket, and who it is assigned to, by the name Linear gives. */
+/**
+ * Why an unassigned ticket is another person's (core's whose.ts): they sent it to Autopilot, or
+ * nobody did and they created it in Linear.
+ */
+export type NotYoursBy = "sent" | "created";
+
+/**
+ * The body of that 403: the ticket, and whose it is. Assigned: by the name Linear gives its
+ * assignee. Unassigned, and another person's by the one rule: by their name in Autopilot, with
+ * `by`; a page from before `by` reads it as assigned to them, and still refuses.
+ */
 export interface NotYoursAnswer {
   error: typeof NOT_YOURS;
   ticket: string;
   assignee: string;
+  /** Left out: it is assigned to them. A server from before leaves it out. */
+  by?: NotYoursBy;
 }
 
 /** The plain page a member is shown in place of another person's ticket. */
-export const notYoursWords = (assignee: string): string => `This ticket is assigned to ${assignee}.`;
+export const notYoursWords = (assignee: string, by?: NotYoursBy): string =>
+  by === "sent"
+    ? `This ticket is ${assignee}'s: they sent it to Autopilot.`
+    : by === "created"
+      ? `This ticket is ${assignee}'s: they created it in Linear.`
+      : `This ticket is assigned to ${assignee}.`;
+
+/** Every form of those words, for a page that tells them from other failures. */
+export const NOT_YOURS_FORMS: readonly (NotYoursBy | undefined)[] = [undefined, "sent", "created"];
+
+/**
+ * A member who opens, or acts on, another person's own run of no ticket (a draft), or the draft
+ * itself (GET /api/drafts/:id, saving it): the 403's error.
+ */
+export const NOT_YOUR_RUN = "another person's run";
+
+/** The body of that 403: it names nobody, as the run has no ticket. */
+export interface NotYourRunAnswer {
+  error: typeof NOT_YOUR_RUN;
+}
+
+/** The plain page a member is shown in place of another person's run of no ticket. */
+export const NOT_YOUR_RUN_WORDS = "This run is someone else's.";
+
+/** The same, on New task, for another person's draft. */
+export const NOT_YOUR_DRAFT_WORDS = "This draft is someone else's.";
 
 /**
  * Whose a run is: the ticket's assignee in Linear as the run started, and the person in

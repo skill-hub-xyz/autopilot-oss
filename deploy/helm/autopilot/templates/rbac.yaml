@@ -1,7 +1,9 @@
 {{- /*
-The API's own account, and only what its runner needs: each run is a Job it makes, reads, lists
-and deletes in this namespace, and it reads the Job's pod and its log. Nothing else, and nothing
-outside the namespace. Worker pods get no token at all.
+The API's own account, and only what its runner needs: each run is a Job it makes, reads, lists,
+lets go and deletes in this namespace, and it reads the Job's pod and its log. A run's keys are
+in a Secret of its own, which the API makes, owned by the Job, and Kubernetes removes with it:
+the API may create a Secret, and may not read, list, change or delete one. Nothing else, and
+nothing outside the namespace. Worker pods get no token at all.
 */ -}}
 apiVersion: v1
 kind: ServiceAccount
@@ -19,13 +21,16 @@ metadata:
 rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
-    verbs: ["create", "get", "list", "watch", "delete"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

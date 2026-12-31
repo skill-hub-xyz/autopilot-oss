@@ -25,7 +25,7 @@ infrastructure, the check says so in words, and Autopilot does the code.
 ## How a checked ticket goes
 
 1. The label starts a **repository check**: a worker like any other, with no time limit, on
-   Sonnet 5.5 at medium effort whatever the ticket's own pick (the pick rules the coding
+   Sonnet 5.6 at medium effort whatever the ticket's own pick (the pick rules the coding
    runs). It gets a copy of the newest commit of each repository and a GitHub token that can
    only read them. Claude Code decides from each repository's guides (README, AGENTS.md,
    CLAUDE.md), its layout and a few searches, not by reading the feature end to end. It hands
@@ -38,8 +38,11 @@ infrastructure, the check says so in words, and Autopilot does the code.
    each, in which order, what each session will ask about, and what the ticket needs that
    Autopilot does not do.
 4. **Part 1 starts at once.** It is a coding run like one with a prefix: one repository, one
-   branch, one pull request, and a token for that repository only. It is given its line, the
-   points to ask about, and the other parts' lines to know what they will do.
+   branch, one pull request, and a token that writes to that repository only. It is given its
+   line, the points to ask about, and the other parts' lines to know what they will do. Like any
+   coding run, it may also look up another ticket, and be handed a read-only copy of another
+   repository in Settings, to find out how something there behaves before it asks
+   ([how-it-works.md](how-it-works.md#what-a-run-can-look-up-and-read)).
 5. When part 1 has its pull request, **part 2 starts**. It is also given what part 1's pull
    request changes, so it builds on the route or the field as it was really named.
 6. After the last part the ticket holds every pull request. **Merge them in that order.**
@@ -53,7 +56,10 @@ this ticket need?", with the repositories it may be as choices (2 to 4, each wit
 why; more than one may be picked). The question is kept the way a session keeps a question
 left for later, so the ticket's page shows it in the same card, and Home under Needs you.
 The answer starts the check again with the answer in hand, and the pick decides: the check
-names only the picked repositories. Nobody is told to edit the description or move the label.
+names only the picked repositories. An answer in the person's own words, with nothing ticked,
+decides too: the check goes by the words and its own reading of the code, and is not offered to
+ask again; should it still say it cannot tell, the ticket says the repository could not be
+picked, with Try again. Nobody is told to edit the description or move the label.
 A worker from before the check that asked about the task as text is still read, and answered
 on the ticket's page as any run's questions are.
 
@@ -93,7 +99,10 @@ started while its notes cannot be read: the ticket says so, and the label starts
   and nothing else, and the control function gives it no other. Whatever it writes in its
   copies stays in the container.
 - **A coding run still writes to one repository.** The other parts reach it as text: the
-  plan's words, and a diff the control function fetched with a token that can only read.
+  plan's words, and a diff the control function fetched with a token that can only read. A
+  read-only copy of another repository it asks for is made by the runner, with a token that
+  reads that repository alone and that Claude Code never sees; the copy has no remote and
+  cannot be changed.
 - **The plan is Autopilot's own.** It is kept in Autopilot's comment, once in words for
   people and once as a signed copy that Autopilot reads back. Changing the words changes
   nothing. A copy that was changed, or that came from another ticket, is refused. Comments
@@ -178,7 +187,7 @@ own prompt and schema have not met the real Claude Code yet.
 
 The first real ticket without a prefix has to show the rest:
 
-- Sonnet 5.5 at medium effort picks the repository quickly from the guides and the layout,
+- Sonnet 5.6 at medium effort picks the repository quickly from the guides and the layout,
   and passes open points on rather than stopping for them.
 - A ticket that could be one of two repositories gets the question with choices on its page,
   and the answer starts a check that names the picked repository.

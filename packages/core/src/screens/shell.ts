@@ -4,6 +4,7 @@
  */
 
 import type { Role } from "../web";
+import type { ModelsFrame } from "./models";
 
 /** The places the sidebar links to, in its order. "new" is the New task button above them. */
 export type DestinationKey =
@@ -51,6 +52,18 @@ export interface ShellData {
    * by, and what New task offers. Left out by an older API.
    */
   repos?: ShellRepo[];
+  /**
+   * The Claude models a person may pick, the default, and every known model's name (./models.ts):
+   * what comes with Autopilot plus what an admin added in Settings, Models. Left out by an older
+   * API: the page then goes by SHIPPED_MODELS.
+   */
+  models?: ModelsFrame;
+  /**
+   * Settings, Runs' switches (ask.ts's RunAuto, and "Merge automatically"), for what the Send sheet
+   * and the run page say happens next. All false when they could not be read: what a run then does
+   * too. Left out by an older API; `autoMerge` left out by one from before that switch.
+   */
+  runAuto?: { approvePlans: boolean; takeRecommended: boolean; autoMerge?: boolean };
 }
 
 /** A repository as every page may name it. */

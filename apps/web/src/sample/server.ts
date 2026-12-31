@@ -5,7 +5,8 @@
  *
  * Each area's answers are in its own file; this one answers signing in and the frame, and
  * hands every other call to the area whose route fits it. `?sample=` in the address picks a
- * case: `empty`, `error`, `slow` or `paused`; Security has `old` too, a server from before it; first-run
+ * case: `empty`, `error`, `slow` or `paused`; Security has `old` too, a server from before it;
+ * Settings, Models has `model-running` and `model-failed` (models.ts); first-run
  * setup's are in setup.ts. Who
  * signs in, and the team's cases (`member`, `pick`, `refused` and more), are in team.ts.
  */
@@ -14,22 +15,26 @@ import { matchRoute } from "../lib/router";
 import { DEVELOPMENT_SAMPLES } from "./development";
 import { HOME_SAMPLES, holdSampleNow, sampleNeedsYou } from "./home";
 import { INSIGHTS_SAMPLES } from "./insights";
+import { MODELS_SAMPLES, sampleModelsFrame } from "./models";
 import { OPS_SAMPLES } from "./ops";
 import { PLAN_LIMIT_SAMPLES } from "./plan-limit";
+import { QUEUE_SAMPLES } from "./queue";
+import { QUEUE_AUTO_SAMPLES } from "./queue-auto";
 import { RUNNER_CHECK_SAMPLES } from "./runner-check";
 import { sampleCut, sampleOwnHome, sampleRefusal } from "./mine";
 import type { SampleAnswer, SampleRoute } from "./registry";
 import { RUN_LOG_SAMPLES } from "./run-log";
 import { REPOSITORIES_SAMPLES, sampleShellRepos } from "./repositories";
 import { REVIEWS_SAMPLES, withSampleReviews } from "./reviews";
+import { REVIEWING_SAMPLES } from "./reviewing";
 import { RUNS_SAMPLES } from "./runs";
 import { SECURITY_SAMPLES, sampleUrgentFindings } from "./security";
-import { SETTINGS_SAMPLES, sampleRunLimit } from "./settings";
+import { SETTINGS_SAMPLES, sampleRunAuto, sampleRunLimit } from "./settings";
 import { SETUP_SAMPLES, noteSetupSignIn } from "./setup";
 import { SKILL_IMPORT_SAMPLES } from "./skill-import";
 import { SKILL_LINE_SAMPLES } from "./skill-line";
 import { SKILLS_SETTINGS_SAMPLES } from "./skills-settings";
-import { TEAM_SAMPLES, sampleRole, sampleSession } from "./team";
+import { TEAM_SAMPLES, sampleActsAsKept, sampleRole, sampleSession } from "./team";
 import { TICKETS_SAMPLES } from "./tickets";
 import { USAGE_SAMPLES } from "./usage";
 
@@ -52,6 +57,8 @@ function shell(scenario: string | null): ShellData {
     attention: [],
     repos: sampleShellRepos(scenario),
     role: sampleRole(scenario),
+    models: sampleModelsFrame(scenario),
+    runAuto: sampleRunAuto(scenario),
   };
 }
 
@@ -64,10 +71,18 @@ const FRAME_SAMPLES: readonly SampleRoute[] = [
     answer({ scenario, body }) {
       noteSetupSignIn(scenario, body);
       const session = sampleSession(scenario);
+      if (session.status === 200) sampleActsAsKept(scenario, true);
       return session.status === 200 ? { status: 200, body: { token: SAMPLE_TOKEN, session: session.body } } : session;
     },
   },
-  { method: "POST", path: "/auth/sign-out", answer: () => ({ status: 204, body: null }) },
+  {
+    method: "POST",
+    path: "/auth/sign-out",
+    answer: ({ scenario }) => {
+      sampleActsAsKept(scenario, false);
+      return { status: 204, body: null };
+    },
+  },
   { method: "GET", path: "/api/shell", answer: ({ scenario }) => ({ status: 200, body: shell(scenario) }) },
   {
     method: "POST",
@@ -88,13 +103,19 @@ const ALL: readonly SampleRoute[] = [
   ...FRAME_SAMPLES,
   ...SETUP_SAMPLES,
   ...REPOSITORIES_SAMPLES,
+  ...REVIEWING_SAMPLES,
   ...REVIEWS_SAMPLES,
+  // The Queue's: before the skill line's, as a Send with Start after keeps its waits first.
+  // Let Autopilot decide's come first: they hand the Queue's own whatever is not theirs.
+  ...QUEUE_AUTO_SAMPLES,
+  ...QUEUE_SAMPLES,
   ...SKILL_LINE_SAMPLES,
   ...HOME_SAMPLES,
   ...withSampleReviews(DEVELOPMENT_SAMPLES),
   ...RUNS_SAMPLES,
   ...TICKETS_SAMPLES,
   ...SETTINGS_SAMPLES,
+  ...MODELS_SAMPLES,
   ...SKILLS_SETTINGS_SAMPLES,
   ...TEAM_SAMPLES,
   ...SKILL_IMPORT_SAMPLES,

@@ -32,6 +32,7 @@ import {
   leaseSignal,
   type ConditionalObjects,
 } from "../src/web/settings/lease";
+import { RUN_AUTO_WRONG } from "../src/web/settings/run-auto";
 import { LIMIT_WRONG } from "../src/web/settings/runs-at-once";
 import { NO_BUCKET, SERVERS_KEY } from "../src/web/settings/tools";
 import { listWebhooks, type LinearWebhook, type SettingsPort } from "../src/web/settings/port";
@@ -1259,6 +1260,100 @@ describe("runs at once", () => {
     expect(noted(world.deps)).toContain(
       `task | runs at once could not be read, so nothing limits the runs: Error: S3 refused ${KEY}`,
     );
+  });
+});
+
+describe("Settings, Runs' switches that let Autopilot act by itself", () => {
+  const KEY = "config/run-auto.json";
+  const at = new Date(NOW).toISOString();
+  const OFF = { on: false, changedBy: null, changedAt: null };
+  const get = async (world: Ready) => {
+    const response = await http(asApp("GET", "/api/settings/run-auto"), world.deps);
+    return { status: response.statusCode, body: bodyOf(response) };
+  };
+  const set = async (world: Ready, body: unknown) => {
+    const response = await http(asApp("POST", "/api/settings/run-auto", body), world.deps);
+    return { status: response.statusCode, body: bodyOf(response) };
+  };
+
+  it("are all off until an admin turns one on, and keep who turned each and when", async () => {
+    const world = ready();
+    expect(await get(world)).toEqual({ status: 200, body: { approvePlans: OFF, takeRecommended: OFF, autoMerge: OFF, canSave: true, generatedAt: at } });
+
+    expect(await set(world, { approvePlans: true })).toEqual({
+      status: 200,
+      body: { approvePlans: { on: true, changedBy: "octo-cat", changedAt: at }, takeRecommended: OFF, autoMerge: OFF, canSave: true, generatedAt: at },
+    });
+    expect(world.s3.kept.get(KEY)).toEqual({
+      v: 1,
+      approvePlans: { on: true, by: "octo-cat", at },
+      takeRecommended: { on: false, by: null, at: null },
+      autoMerge: { on: false, by: null, at: null },
+    });
+    // One switch at a time: the other stays as it is.
+    expect((await set(world, { takeRecommended: true })).body).toMatchObject({ approvePlans: { on: true }, takeRecommended: { on: true, changedBy: "octo-cat" } });
+    expect((await set(world, { approvePlans: false })).body).toMatchObject({ approvePlans: { on: false, changedBy: "octo-cat" }, takeRecommended: { on: true } });
+    expect((await get(world)).body).toMatchObject({ approvePlans: { on: false }, takeRecommended: { on: true } });
+    // The third, Merge automatically, the same way.
+    expect((await set(world, { autoMerge: true })).body).toMatchObject({ approvePlans: { on: false }, takeRecommended: { on: true }, autoMerge: { on: true, changedBy: "octo-cat", changedAt: at } });
+    expect(world.s3.kept.get(KEY)).toMatchObject({ autoMerge: { on: true, by: "octo-cat", at } });
+    expect((await set(world, { autoMerge: false })).body).toMatchObject({ autoMerge: { on: false, changedBy: "octo-cat" } });
+    expect(noted(world.deps)).toEqual(
+      expect.arrayContaining([
+        "POST /api/settings/run-auto | octo-cat turned approvePlans on",
+        "POST /api/settings/run-auto | octo-cat turned takeRecommended on",
+        "POST /api/settings/run-auto | octo-cat turned approvePlans off",
+        "POST /api/settings/run-auto | octo-cat turned autoMerge on",
+        "POST /api/settings/run-auto | octo-cat turned autoMerge off",
+      ]),
+    );
+  });
+
+  it("take true or false for a switch named, and nothing else", async () => {
+    const world = ready();
+    for (const body of [{}, { approvePlans: "true" }, { takeRecommended: 1 }, { approvePlans: true, takeRecommended: null }, { autoMerge: "on" }, { merge: true }, [true], "on"]) {
+      expect(await set(world, body)).toEqual({ status: 400, body: { error: RUN_AUTO_WRONG } });
+    }
+    expect(world.s3.kept.has(KEY)).toBe(false);
+  });
+
+  it("are all off when the document is missing, broken, or from another version, and each on only when it says true", async () => {
+    const world = ready();
+    for (const kept of [{ v: 2, approvePlans: { on: true }, autoMerge: { on: true } }, { v: 1, approvePlans: true, takeRecommended: "yes", autoMerge: true }, "on", [1]]) {
+      world.s3.kept.set(KEY, kept);
+      expect((await get(world)).body).toMatchObject({ approvePlans: OFF, takeRecommended: OFF, autoMerge: OFF });
+    }
+    world.s3.kept.set(KEY, { v: 1, approvePlans: { on: "true", by: "octo-cat", at }, takeRecommended: { on: true, by: "octo-cat", at } });
+    expect((await get(world)).body).toMatchObject({ approvePlans: { on: false }, takeRecommended: { on: true }, autoMerge: OFF });
+    world.s3.kept.set(KEY, { v: 1, autoMerge: { on: true, by: "octo-cat", at } });
+    expect((await get(world)).body).toMatchObject({ approvePlans: OFF, takeRecommended: OFF, autoMerge: { on: true, changedBy: "octo-cat" } });
+  });
+
+  it("cannot be turned without a bucket, and are then all off", async () => {
+    const world = ready({}, { bucket: false });
+    expect(await get(world)).toEqual({ status: 200, body: { approvePlans: OFF, takeRecommended: OFF, autoMerge: OFF, canSave: false, generatedAt: at } });
+    expect(await set(world, { approvePlans: true })).toEqual({ status: 409, body: { error: NO_BUCKET } });
+    expect(await set(world, { autoMerge: true })).toEqual({ status: 409, body: { error: NO_BUCKET } });
+  });
+
+  it("name AWS when they cannot be read or kept", async () => {
+    const world = ready();
+    world.s3.failing.add(KEY);
+    expect(await get(world)).toEqual({ status: 502, body: { error: "upstream", connector: "AWS" } });
+    world.s3.failing.clear();
+    world.s3.refusingWrites.add(KEY);
+    expect(await set(world, { takeRecommended: true })).toEqual({ status: 502, body: { error: "upstream", connector: "AWS" } });
+    expect(world.s3.kept.has(KEY)).toBe(false);
+  });
+
+  it("are given to the frame, for the Send sheet and the run page to say what happens", async () => {
+    const world = ready();
+    const shell = async () => bodyOf<{ runAuto: unknown }>(await http(asApp("GET", "/api/shell"), world.deps)).runAuto;
+    expect(await shell()).toEqual({ approvePlans: false, takeRecommended: false, autoMerge: false });
+    await set(world, { takeRecommended: true });
+    expect(await shell()).toEqual({ approvePlans: false, takeRecommended: true, autoMerge: false });
+    await set(world, { autoMerge: true });
+    expect(await shell()).toEqual({ approvePlans: false, takeRecommended: true, autoMerge: true });
   });
 });
 

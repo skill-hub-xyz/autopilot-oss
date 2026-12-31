@@ -21,6 +21,14 @@ import type { StopOutcome, WorkerTask } from "./worker-tasks";
  *   values and the MCP servers' tokens (read at each launch), and the shared "saves" claim where
  *   ECS mounts the shared file system, when the install has one. It calls the API at its address
  *   inside the cluster (its Service).
+ * - No key is written into a Job or its pod, which anyone who may read them in the namespace can
+ *   read (Kubernetes' own `view` role may, and it may not read Secrets). Every value of the
+ *   environment but a few plain ones (PLAIN) is put in a Secret made for that one worker, named
+ *   as its Job, which the container reads by reference. The Job is made suspended, so it makes no
+ *   pod; the Secret is made owned by it, so Kubernetes removes it with the Job, whoever deletes
+ *   the Job (Stop, the tidying below, the Job's time-to-live); then the Job is let go. A launch that
+ *   stops half way leaves a suspended Job, which a launch sent again finishes, and which the tidying
+ *   removes, with its Secret, after LAUNCH_GRACE_MS. The API may create a Secret, never read one.
  * - The Job and its pod carry two labels, the install and the task id; what it was started for,
  *   the run's id and the launch itself are annotations. Only Jobs with this install's label are
  *   listed, stopped or read. Worker pods get no service account token: they never call Kubernetes.
@@ -32,8 +40,8 @@ import type { StopOutcome, WorkerTask } from "./worker-tasks";
  * - When a Job ends, the API's minute tidies it (sweep): its pod's log and a short record of how
  *   it ended are kept on the data volume, and the Job is deleted. ECS remembers a stopped task for
  *   about an hour, and so does this; the log is kept for 30 days, where CloudWatch keeps it.
- * - Stop deletes the Job, its pod after it (Background propagation): the worker hears SIGTERM and
- *   has its pod's grace, 30 seconds, as on ECS. Its log is read until the pod is gone.
+ * - Stop deletes the Job, its pod and its Secret after it (Background propagation): the worker hears
+ *   SIGTERM and has its pod's grace, 30 seconds, as on ECS. Its log is read until the pod is gone.
  *
  * Nothing here is used on AWS or on Docker.
  */
@@ -46,6 +54,13 @@ export const STOP_FOLLOW_MS = 2 * 60_000;
 export const PULL_GRACE_MS = 5 * 60_000;
 /** How long Kubernetes keeps a finished Job the API did not tidy. */
 export const JOB_TTL_SECONDS = 3_600;
+/** A Job still held this long after it was made is a launch that stopped half way: it failed to start. */
+export const LAUNCH_GRACE_MS = 5 * 60_000;
+/**
+ * The only values of a worker's environment written into its Job as they are: what the runner sets
+ * itself, and what the Job's annotations say anyway. Every other value is in the worker's Secret.
+ */
+const PLAIN = new Set(["AUTOPILOT_RUNTIME", "AUTOPILOT_SHARED_DIR", "AUTOPILOT_RUN_ID", "AUTOPILOT_CONTROL_URL"]);
 /** Lines read at most in one read of a worker's log: as many as three CloudWatch pages. */
 const PAGE_LINES = 3_000;
 /** Lines a search finds at most. */
@@ -89,6 +104,9 @@ export interface KubeLike {
 export const SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io/serviceaccount";
 /** A service account token is rotated by the kubelet: it is read again this often. */
 const TOKEN_READ_MS = 60_000;
+
+/** What a body is sent as: Kubernetes takes a change to an object (PATCH) as a JSON merge patch. */
+export const contentTypeOf = (method: string): string => (method === "PATCH" ? "application/merge-patch+json" : "application/json");
 
 /**
  * The Kubernetes API from inside a pod, as client libraries reach it "in cluster": plain HTTPS to
@@ -136,7 +154,7 @@ export class InClusterKube implements KubeLike {
           headers: {
             authorization: `Bearer ${token}`,
             accept: "application/json, */*",
-            ...(payload ? { "content-type": "application/json", "content-length": String(payload.length) } : {}),
+            ...(payload ? { "content-type": contentTypeOf(method), "content-length": String(payload.length) } : {}),
           },
           timeout: timeoutMs,
         },
@@ -222,6 +240,7 @@ export interface KubernetesRunnerOptions {
 
 interface Meta {
   name?: string;
+  uid?: string;
   labels?: Record<string, string>;
   annotations?: Record<string, string>;
   creationTimestamp?: string;
@@ -238,6 +257,8 @@ interface Condition {
 
 export interface Job {
   metadata?: Meta;
+  /** Held: made, its keys not yet handed over, and so no pod. */
+  spec?: { suspend?: boolean };
   status?: { conditions?: Condition[]; active?: number; succeeded?: number; failed?: number; completionTime?: string };
 }
 
@@ -328,6 +349,10 @@ export class KubernetesRunner {
     return `/api/v1/namespaces/${encodeURIComponent(this.options.namespace)}/pods`;
   }
 
+  private get secretsPath(): string {
+    return `/api/v1/namespaces/${encodeURIComponent(this.options.namespace)}/secrets`;
+  }
+
   private async json<T>(method: string, apiPath: string, body?: unknown, ok: readonly number[] = []): Promise<{ status: number; value: T | null }> {
     const answer = await this.options.api.call(method, apiPath, body);
     if (answer.status >= 400 && !ok.includes(answer.status)) throw new KubeError(answer.status, messageOf(answer.body));
@@ -400,7 +425,13 @@ export class KubernetesRunner {
     const record = job ? null : await this.record(taskId);
     if (record) return this.remembered(record) ? this.stateOfRecord(record) : null;
     const pod = await this.podOf(taskId);
-    if (job || pod) return this.stateOf(job, pod, await this.stopMark(taskId));
+    if (job || pod) {
+      const mark = await this.stopMark(taskId);
+      const state = this.stateOf(job, pod, mark);
+      // Ended, its Job not gone yet, and no mark of a Stop: what was kept of this very Job is its last word (tidy).
+      const kept = state.lastStatus === "STOPPED" && !mark ? await this.keptOf(taskId, job) : null;
+      return kept ? this.stateOfRecord(kept) : state;
+    }
     return this.settleStop(taskId).then((kept) => (kept ? this.stateOfRecord(kept) : null));
   }
 
@@ -419,8 +450,11 @@ export class KubernetesRunner {
     for (const { taskId, job, pod } of live) {
       seen.add(taskId);
       const meta = job?.metadata ?? pod?.metadata ?? {};
-      const state = this.stateOf(job, pod, marks.get(taskId) ?? null);
-      const stoppedAt = state.lastStatus === "STOPPED" ? this.endedAt(job, pod) : undefined;
+      const byJob = this.stateOf(job, pod, marks.get(taskId) ?? null);
+      // Ended, its Job not gone yet, and no mark of a Stop: as describe says it.
+      const kept = byJob.lastStatus === "STOPPED" && !marks.has(taskId) ? await this.keptOf(taskId, job) : null;
+      const state = kept ? this.stateOfRecord(kept) : byJob;
+      const stoppedAt = state.lastStatus === "STOPPED" ? (kept?.stoppedAt ?? this.endedAt(job, pod)) : undefined;
       summaries.push({
         taskId,
         ...(meta.annotations?.[KUBE_NOTES.startedBy] ? { startedBy: meta.annotations[KUBE_NOTES.startedBy] } : {}),
@@ -483,11 +517,18 @@ export class KubernetesRunner {
     };
     const name = `${NAME_PREFIX}${taskId}`;
     const pod = this.options.pod ?? {};
+    // The keys, and whatever may be one: in the worker's own Secret, named here by reference only.
+    const sealed = Object.entries(environment).filter(([envName]) => !PLAIN.has(envName));
+    const env = Object.entries(environment).map(([envName, value]) =>
+      PLAIN.has(envName) ? { name: envName, value } : { name: envName, valueFrom: { secretKeyRef: { name, key: envName } } },
+    );
     const spec = {
       apiVersion: "batch/v1",
       kind: "Job",
       metadata: { name, labels, annotations },
       spec: {
+        // Held until its Secret is there: it makes no pod, so no worker starts without its keys.
+        ...(sealed.length > 0 ? { suspend: true } : {}),
         // A task is never started again by ECS, nor is a worker here: a run that loses its worker
         // goes on in a new one, from its saves, when Autopilot starts it again.
         backoffLimit: 0,
@@ -511,7 +552,7 @@ export class KubernetesRunner {
                 name: CONTAINER,
                 image: this.options.image,
                 imagePullPolicy: this.options.pullPolicy ?? "IfNotPresent",
-                env: Object.entries(environment).map(([envName, value]) => ({ name: envName, value })),
+                env,
                 ...(this.options.resources ? { resources: this.options.resources } : {}),
                 ...(this.options.savesClaim ? { volumeMounts: [{ name: "saves", mountPath: this.savesPath }] } : {}),
               },
@@ -522,13 +563,46 @@ export class KubernetesRunner {
       },
     };
     const made = await this.options.api.call("POST", this.jobsPath, spec);
+    let job: Job | null;
     if (made.status === 409) {
-      const there = await this.job(taskId);
-      if (there?.metadata?.annotations?.[KUBE_NOTES.request] === asked) return arn;
-      throw new LaunchConflict([arn]);
+      job = await this.job(taskId);
+      if (job?.metadata?.annotations?.[KUBE_NOTES.request] !== asked) throw new LaunchConflict([arn]);
+      // Let go already, or made by an earlier version, with its values in it: nothing to hand over.
+      if (job.spec?.suspend !== true) return arn;
+    } else if (made.status >= 400) {
+      throw new KubeError(made.status, messageOf(made.body));
+    } else {
+      const text = made.body.toString("utf8");
+      job = text.trim() === "" ? null : (JSON.parse(text) as Job);
     }
-    if (made.status >= 400) throw new KubeError(made.status, messageOf(made.body));
+    if (sealed.length > 0) await this.handOver(name, job?.metadata?.uid, labels, sealed);
     return arn;
+  }
+
+  /**
+   * Makes a held Job's Secret, owned by the Job, then lets the Job go. Made already (this launch
+   * sent before): it is there, and the Job is let go. Throws when either is refused: the Job stays
+   * held, a launch sent again finishes it, and the tidying removes it after LAUNCH_GRACE_MS.
+   */
+  private async handOver(name: string, uid: string | undefined, labels: Record<string, string>, sealed: [string, string][]): Promise<void> {
+    if (!uid) throw new KubeError(500, `Kubernetes did not say which Job ${name} is`);
+    const secret = {
+      apiVersion: "v1",
+      kind: "Secret",
+      metadata: {
+        name,
+        labels,
+        // Owned by the Job: Kubernetes removes it with the Job, and removes it at once if the Job is gone already.
+        ownerReferences: [{ apiVersion: "batch/v1", kind: "Job", name, uid }],
+      },
+      type: "Opaque",
+      immutable: true,
+      data: Object.fromEntries(sealed.map(([key, value]) => [key, Buffer.from(value, "utf8").toString("base64")])),
+    };
+    const kept = await this.options.api.call("POST", this.secretsPath, secret);
+    if (kept.status >= 400 && kept.status !== 409) throw new KubeError(kept.status, messageOf(kept.body));
+    const going = await this.options.api.call("PATCH", `${this.jobsPath}/${name}`, { spec: { suspend: false } });
+    if (going.status >= 400) throw new KubeError(going.status, messageOf(going.body));
   }
 
   // --- Stop run: what ECS's task-stopping answers ---
@@ -773,8 +847,8 @@ export class KubernetesRunner {
 
   /**
    * Keeps the log and record of every worker of this install that has ended, and deletes its Job;
-   * says a worker whose image cannot be had failed to start, as ECS does, and deletes its Job;
-   * settles the stops asked for; forgets records and logs older than LOGS_KEPT_MS. The tick calls
+   * says a worker whose image cannot be had failed to start, as ECS does, and deletes its Job, and
+   * so does a Job still held LAUNCH_GRACE_MS after it was made; settles the stops asked for; forgets records and logs older than LOGS_KEPT_MS. The tick calls
    * it each minute. Never throws for one worker: the others are still tidied.
    */
   async sweep(): Promise<string> {
@@ -792,6 +866,12 @@ export class KubernetesRunner {
         } else if (marks.has(taskId)) {
           // Asked to stop, and still there: asked again.
           if (!job.metadata?.deletionTimestamp) await this.deleteJob(taskId);
+        } else if (this.launchUnfinished(job)) {
+          // Its keys were never handed over, and no pod was made: removed, and its Secret, if made, with it.
+          this.say("A worker's launch did not finish: its job is removed");
+          await this.keep({ ...this.recordBase(taskId, job, null), stoppedAt: new Date(this.now()).toISOString(), stopCode: "TaskFailedToStart", stoppedReason: "The worker could not start: its launch did not finish" });
+          await this.deleteJob(taskId);
+          tidied.push(taskId);
         } else {
           const why = this.startFailure(job, pod);
           if (why !== null) {
@@ -811,6 +891,13 @@ export class KubernetesRunner {
     }
     await this.forgetOld();
     return tidied.length === 0 ? "" : `${tidied.length} ended worker(s) removed`;
+  }
+
+  /** A Job still held LAUNCH_GRACE_MS after it was made: its launch stopped half way, and nothing will let it go. */
+  private launchUnfinished(job: Job): boolean {
+    if (job.spec?.suspend !== true || job.metadata?.deletionTimestamp) return false;
+    const made = Date.parse(job.metadata?.creationTimestamp ?? "");
+    return !Number.isNaN(made) && this.now() - made > LAUNCH_GRACE_MS;
   }
 
   /** Why a worker that has not ended will never start: its image cannot be had. Null while it may. */
@@ -836,17 +923,30 @@ export class KubernetesRunner {
     };
   }
 
-  /** One ended worker: its log and record kept, its Job deleted. */
+  /**
+   * One ended worker: its log and record kept, its Job deleted.
+   *
+   * The record is kept before the mark of a person's Stop is taken, and the Job is deleted last. A
+   * Job found ended with no mark may so have been tidied before, its delete refused, or be tidied
+   * by another at this moment: what was kept of that very Job says who stopped the worker, and the
+   * same is kept again rather than a worker that ended by itself. It says how the worker ended
+   * too, and when: its pod may be gone since, and the Job alone would say the pod was lost, with
+   * no exit code. Only what that first tidy did not see (it came before the pod said how its
+   * container ended) is taken from what is seen now.
+   */
   private async tidy(taskId: string, job: Job, pod: Pod | null, mark: StopMark | null): Promise<void> {
     if (pod) await this.keepLog(taskId, pod);
     const state = this.stateOf(job, pod, mark);
+    const kept = mark ? null : await this.keptOf(taskId, job);
+    const stoppedReason = kept ? kept.stoppedReason : state.stoppedReason;
+    const seen = kept && (kept.exitCode !== undefined || kept.containerReason !== undefined) ? kept : state;
     await this.keep({
       ...this.recordBase(taskId, job, pod),
-      stoppedAt: this.endedAt(job, pod) ?? new Date(this.now()).toISOString(),
-      stopCode: state.stopCode ?? "EssentialContainerExited",
-      ...(state.stoppedReason ? { stoppedReason: state.stoppedReason } : {}),
-      ...(state.containerReason ? { containerReason: state.containerReason } : {}),
-      ...(state.exitCode !== undefined ? { exitCode: state.exitCode } : {}),
+      stoppedAt: kept?.stoppedAt ?? this.endedAt(job, pod) ?? new Date(this.now()).toISOString(),
+      stopCode: kept?.stopCode ?? state.stopCode ?? "EssentialContainerExited",
+      ...(stoppedReason ? { stoppedReason } : {}),
+      ...(seen.containerReason ? { containerReason: seen.containerReason } : {}),
+      ...(seen.exitCode !== undefined ? { exitCode: seen.exitCode } : {}),
     });
     await rm(this.stopFile(taskId), { force: true });
     await this.deleteJob(taskId);
@@ -857,6 +957,13 @@ export class KubernetesRunner {
     const file = path.join(this.options.recordsDir, `${record.taskId}.json`);
     await writeFile(`${file}.part`, JSON.stringify(record), { mode: 0o600 });
     await rename(`${file}.part`, file);
+  }
+
+  /** The record kept of this very Job, if one was: the same worker, made at the same time. */
+  private async keptOf(taskId: string, job: Job | null): Promise<WorkerRecord | null> {
+    const made = isoOrUndefined(job?.metadata?.creationTimestamp);
+    const record = made ? await this.record(taskId) : null;
+    return record && record.createdAt === made ? record : null;
   }
 
   private async record(taskId: string): Promise<WorkerRecord | null> {

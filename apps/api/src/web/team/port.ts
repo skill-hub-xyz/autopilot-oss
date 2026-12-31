@@ -14,17 +14,27 @@ export interface TeamPort {
   orgAccess(org: string): Promise<OrgAccess | null>;
   /** Everyone in the organization, owners marked. Needs the Members permission. */
   orgMembers(installationId: number, org: string): Promise<OrgMember[]>;
+  /**
+   * The logins of one team's members (reviewers.ts: a member of a team asked to review). Null when
+   * the organization has no such team. Needs the Members permission. Left out: teams are not read.
+   */
+  teamMembers?(installationId: number, org: string, team: string): Promise<string[] | null>;
   /** One account's membership now. Null: not an active member. */
   membership(installationId: number, org: string, login: string): Promise<{ id: number; owner: boolean } | null>;
   /** The Linear team's active people, with their emails (the key is an admin's). */
   linearPeople(teamKey: string): Promise<LinearTeamPerson[]>;
-  /** Each person's own Claude token secret (Team, step 3). Null when the install names no place for them. */
+  /**
+   * The people's own secrets, under the people's prefix: each person's Claude token (Team, step 3,
+   * claude-token.ts) and their GitHub permission (github-token.ts). Null when the install names no
+   * place for them.
+   */
   claudeTokens: OwnTokenSecrets | null;
 }
 
 /**
- * Each person's own Claude token, one secret each under `prefix` (see PersonSecrets in
- * @autopilot/connectors). Made, changed, dated and deleted here; never read back.
+ * The people's own secrets, by name under `prefix` (see PersonSecrets in @autopilot/connectors):
+ * `<prefix><GitHub id>` for a person's Claude token, `<prefix>github/<GitHub id>` for their GitHub
+ * permission. Made, changed, dated and deleted here; read only by the code that uses each.
  */
 export interface OwnTokenSecrets {
   /** Ends with "/": a person's secret is this and their GitHub id. */
@@ -46,6 +56,7 @@ export function teamPort(base: PortBase): TeamPort {
     orgAccess: async (org) => (await app()).orgAccess(org),
     orgMembers: async (installationId, org) => (await app()).orgMembers(installationId, org),
     membership: async (installationId, org, login) => (await app()).membership(installationId, org, login),
+    teamMembers: async (installationId, org, team) => (await app()).teamMembers(installationId, org, team),
     linearPeople: async (teamKey) => new LinearClient((await base.secrets()).linearApiKey).teamPeople(teamKey),
     claudeTokens: ownTokenSecrets(base),
   };

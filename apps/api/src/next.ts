@@ -63,7 +63,8 @@ export async function runNextJob(event: unknown, deps: Deps): Promise<StartOutco
   // Unlike a start job, this one cannot go on without the ticket's notes: the plan is there.
   const said = await linear.commentBodies(issue.id);
   const { runTokenKey } = await deps.secrets();
-  const chain = readChain(said, runTokenKey, issue.id, job.planRunId);
+  // A plan from before the ticket was started over is over: its parts are not started.
+  const chain = readChain(say.sinceStartOver(said), runTokenKey, issue.id, job.planRunId);
   if (!chain) return { outcome: "ignored", reason: "the plan is not the ticket's newest" };
   const part = chain.record.plan.parts[job.part];
   const target = part ? repoByKey(part.repo) : undefined;
@@ -113,7 +114,8 @@ export async function runNextJob(event: unknown, deps: Deps): Promise<StartOutco
   const at: Launching = {
     deps,
     issue,
-    said,
+    said: say.sinceStartOver(said),
+    all: said,
     runId,
     baseUrl: job.baseUrl,
     // The token's hour and a half counts from when this part was handed on: the parts

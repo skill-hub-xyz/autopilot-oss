@@ -16,12 +16,14 @@ import {
   type InsightsShown,
   type Role,
 } from "@autopilot/core";
+import { safeReason } from "./errors";
+import { UpstreamError } from "./home";
 import { json } from "./http";
 import type { Deps } from "./ports";
 import { readAllRollups } from "./usage-rollup";
 import type { WebCall, WebRoute } from "./web/route";
 import { keptMembers } from "./web/team/members";
-import { readPeople, teamLinksOf, teamOf } from "./web/team/people";
+import { readPeople, teamLinksOf, teamOf, type PeopleDoc } from "./web/team/people";
 
 /**
  * Insights' page in one read (core's insights-sums.ts): three documents whatever the period, the
@@ -29,6 +31,8 @@ import { readPeople, teamLinksOf, teamOf } from "./web/team/people";
  * Usage page's roll-up (config/usage/rollup.json), whose by-run rows give a run its Claude Code
  * cost so the two pages agree, added up for the period and the filters asked. Nothing is asked of Linear, GitHub or AWS. A
  * document that is not there, or cannot be read, is no rows: the page says there is nothing yet.
+ * The people's links (config/people.json) say whose each ticket is: a person's page is never
+ * made while they cannot be read.
  */
 
 export const INSIGHTS_READS = [INSIGHTS_TICKETS_KEY, INSIGHTS_DAYS_KEY] as const;
@@ -60,8 +64,21 @@ export async function insightsView(deps: Deps, query: InsightsQuery, login: stri
   // assignee, else who sent it, else nobody. The people's links are read once, with the rest.
   const objects = deps.ui.development.writes;
   const [rows, days] = objects ? await Promise.all(INSIGHTS_READS.map(async (key) => (await objects.getJsonTagged(key))?.value)) : [undefined, undefined];
+  // No links kept (none made yet, one person on their own) is an empty team, and the rule holds.
+  // Links that cannot be read are not: without them whose a ticket is goes by who sent it alone,
+  // so a person's page is never made then: it fails, as when its own documents cannot be read.
+  // Everyone's goes on without them, as it shows every ticket anyway.
+  const everyone = who ? who.role === "admin" && (query.view ?? null) === EVERYONE_VIEW : query.mine !== true;
+  let people: PeopleDoc | null = null;
+  if (objects) {
+    try {
+      people = await readPeople(deps);
+    } catch (error) {
+      if (!everyone) throw new UpstreamError("AWS", error);
+      deps.recent.note("insights", `the people's links could not be read, so whose each ticket is goes by who sent it: ${safeReason(error)}`);
+    }
+  }
   // Every plan's by-run rows give each run its Claude Code cost, as Usage counts it.
-  const people = objects ? await readPeople(deps).catch(() => null) : null;
   const docs = objects ? await readAllRollups(deps, Object.keys(people?.people ?? {}).map(Number).filter((id) => id > 0)).catch(() => null) : null;
   const runUses = docs === null ? undefined : mergeRollups([...docs.values()])?.runUses;
   let shown: InsightsShown | undefined;
@@ -69,6 +86,7 @@ export async function insightsView(deps: Deps, query: InsightsQuery, login: stri
   let as = login;
   let asId: number | undefined = who?.id;
   let table: { login: string; name: string | null; id: number }[] | undefined;
+  let alone = false;
   if (who) {
     const view = query.view ?? null;
     if (who.role === "admin" && view === EVERYONE_VIEW) {
@@ -86,7 +104,10 @@ export async function insightsView(deps: Deps, query: InsightsQuery, login: stri
       } else {
         as = person?.login ?? who.login;
         asId = person?.id ?? who.id;
-        shown = { view: person ? "person" : "mine", canSwitch: who.role === "admin", login: as };
+        // An admin's own page reads as one person's when they are the team's only one: a member,
+        // or the person an admin picked, is one of several. Not known: as a team's.
+        alone = who.role === "admin" && !person && ((await team?.().catch(() => null)) ?? null)?.length === 1;
+        shown = { view: person ? "person" : "mine", canSwitch: who.role === "admin", login: as, ...(alone ? { alone: true as const } : {}) };
       }
       asked = { ...query, mine: true };
     }
@@ -102,6 +123,7 @@ export async function insightsView(deps: Deps, query: InsightsQuery, login: stri
     ...(table ? { people: table } : {}),
     ...(people ? { team: teamLinksOf(people) } : {}),
     ...(asId !== undefined ? { personId: asId } : {}),
+    ...(alone ? { alone: true } : {}),
   });
   return shown ? { ...data, shown } : data;
 }

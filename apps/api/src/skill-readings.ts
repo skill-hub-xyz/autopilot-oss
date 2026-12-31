@@ -109,6 +109,22 @@ export async function markFailed(deps: Deps, copy: string, runId: string, why: R
   }
 }
 
+/**
+ * Claims a task's marker again, just before what it handed in is kept: written over the version
+ * read, still naming that task, with a fresh time, so "Ask again" cannot take its place between
+ * the claim and the keeping. False when another task took its place since: then nothing of this
+ * one is kept. `key` is the marker's (readingMarkerKey, or a pair's changeMarkerKey).
+ */
+export async function claimMarker(deps: Deps, key: string, runId: string): Promise<boolean> {
+  const objects = objectsOf(deps);
+  if (!objects) return false;
+  const got = await objects.getJsonTagged(key);
+  const marker = got === null ? null : readReadingMarker(got.value);
+  if (got === null || marker === null || marker.runId !== runId) return false;
+  const { failed: _failed, ...claimed } = marker;
+  return (await objects.putJsonIf(key, { ...claimed, at: new Date(deps.now()).toISOString() }, { ifMatch: got.etag })) !== null;
+}
+
 /** Keeps a reading once: one already there is the same copy's, and stays. */
 export async function keepReading(deps: Deps, reading: KeptSkillReading): Promise<"kept" | "there"> {
   const objects = objectsOf(deps);

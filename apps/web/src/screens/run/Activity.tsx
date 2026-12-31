@@ -72,7 +72,15 @@ export interface SessionParts {
   known: boolean;
   /** Who is signed in: a message the session printed is one sent from here only if they wrote it. */
   login: string | null;
+  /**
+   * One of the ticket's reviewers reads the page: the ask the session waits on shows in the
+   * stream as it is, with no card to answer it. The ticket's person answers.
+   */
+  reviewer?: boolean;
 }
+
+/** Under the ask a session waits on, for a reviewer. */
+const PERSON_ANSWERS = "Waiting for the ticket's person.";
 
 const IDLE: AnswerStep = { step: "idle" };
 
@@ -102,11 +110,13 @@ function rowsOf(entry: Entry, from: string, session: SessionParts | undefined, l
       const { ask, answer, event } = entry;
       if (answer !== null) {
         return [
-          <AskSaid key={key} ask={ask} event={event} from={from} />,
+          <AskSaid key={key} ask={ask} event={event} from={from} byAutopilot={answer.auto === true} />,
           <AnswerSaid key={`${key}-answer`} event={answer} ask={ask} from={from} />,
         ];
       }
-      if (session?.asking?.askId === ask.askId) return null;
+      if (session?.asking?.askId === ask.askId) {
+        return session.reviewer === true ? <AskSaid key={key} ask={ask} event={event} from={from} note={PERSON_ANSWERS} reviewer /> : null;
+      }
       const step = session?.answer.now ?? IDLE;
       if (answeredHere(step, ask.askId) && step.step !== "idle" && step.step !== "failed") {
         return [
@@ -233,7 +243,8 @@ export function Activity({
   }, [askingId]);
 
   const doing = doingOf(events.events, run);
-  const nowText = asking !== null ? "Waiting for your answer" : doing === "" ? "" : `${doing}…`;
+  const nowText =
+    asking !== null ? (session?.reviewer === true ? "Waiting for the ticket's person" : "Waiting for your answer") : doing === "" ? "" : `${doing}…`;
   const clock = now === undefined ? undefined : () => now;
   const at = now ?? Date.now();
   // An answer that came too late: the card has gone, and this says why, until Claude asks again.
@@ -290,7 +301,7 @@ export function Activity({
           ))}
         </ol>
       )}
-      {session !== undefined && asking !== null && (
+      {session !== undefined && asking !== null && session.reviewer !== true && (
         <div
           className="run-asking"
           onFocus={() => {

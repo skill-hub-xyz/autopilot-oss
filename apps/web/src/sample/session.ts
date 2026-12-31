@@ -17,10 +17,16 @@
  * `?sample=long`: the question was answered already, with a long specification pasted in the
  * person's own words: the page shows its start, and Show all fetches the whole. The plan waits.
  *
+ * `?sample=auto-all`: Settings, Runs' two switches are on. Claude recommended an answer to each
+ * question, so Autopilot takes them a moment after it asks, and approves the plan once Codex has
+ * reviewed it (Codex's last look still asked for changes): nobody is asked. `?sample=auto`: only
+ * "Approve plans automatically" is on, so the question waits for a person, with Claude's
+ * recommended options marked, and the plan is approved by itself after the answer.
+ *
  * A long answer or message is printed as the worker prints it: its start in the note, how long it
  * is in `whole`, and the whole kept for GET /api/runs/:id/said.
  */
-import { EVENT_LIMITS, answerExcerpt, checkAnswer, checkMessage, excerpt } from "@autopilot/core/screens";
+import { AUTO_BY, EVENT_LIMITS, answerExcerpt, autoAnswerOf, checkAnswer, checkMessage, excerpt } from "@autopilot/core/screens";
 import type {
   AnswerAskResult,
   AnswerRecord,
@@ -37,6 +43,7 @@ import type {
   StopRunResult,
 } from "../api/types";
 import type { SampleAnswer } from "./registry";
+import { sampleRunAuto } from "./settings";
 
 const SECOND = 1000;
 const HOUR = 60 * 60 * SECOND;
@@ -60,9 +67,14 @@ const QUESTION: Ask = {
   questions: [
     {
       header: "Sign-in page",
-      question: "How should the sign-in page offer a passkey?",
+      // It says what the run looked up and read before it asked (docs/how-it-works.md, "What a run can look up and read").
+      question: "I looked up ENG-914 and read its pull request #31 (backend: src/auth/webauthn.ts): the API takes either way. How should the sign-in page offer a passkey?",
       options: [
-        { label: "In the email field's suggestions", description: "The browser offers saved passkeys as the person types; the password stays." },
+        {
+          label: "In the email field's suggestions",
+          description: "The browser offers saved passkeys as the person types; the password stays.",
+          recommended: true,
+        },
         { label: "A Sign in with a passkey button", description: "Above the form, as a choice of its own." },
         { label: "Passkey only, once one is saved", description: "The password field goes for that account." },
       ],
@@ -71,7 +83,7 @@ const QUESTION: Ask = {
       header: "Browsers",
       question: "Which browsers must it work in for this release?",
       multiSelect: true,
-      options: [{ label: "Chrome and Edge" }, { label: "Safari" }, { label: "Firefox" }],
+      options: [{ label: "Chrome and Edge", recommended: true }, { label: "Safari", recommended: true }, { label: "Firefox" }],
     },
   ],
 };
@@ -109,6 +121,14 @@ const parkedCase = () => ["parked", "kept"].includes(new URLSearchParams(window.
 const keptCase = () => new URLSearchParams(window.location.search).get("sample") === "kept";
 /** The `long` case: the question answered with a long specification. */
 const longCase = () => new URLSearchParams(window.location.search).get("sample") === "long";
+/** Settings, Runs' switches in this page (`auto`, `auto-all`): what Autopilot answers by itself. */
+const autoOn = () => sampleRunAuto(new URLSearchParams(window.location.search).get("sample"));
+
+/** The plan when Autopilot approves it by itself: Codex's last look still asked for changes, as most do. */
+const PLAN_STILL_CHANGES: AskPlan["review"] = {
+  verdict: "changes",
+  note: "F3 (medium): the fallback to the password form should also cover a passkey the browser offers but the person cancels. Say how that case is tested.",
+};
 
 /** A specification as a person pastes it as an answer: a record's fields, and the rules for each. */
 export function longSpecification(): string {
@@ -169,7 +189,33 @@ function askAt(at: number, ask: Ask): void {
       ? { phase: 2, kind: "ask", title: "Sent its plan for your OK", ask, doing: "Waiting for your answer" }
       : { phase: 1, kind: "ask", title: "Asked you a question", ask, doing: "Waiting for your answer" };
   printedSteps.push({ at, step });
+  // Settings, Runs lets Autopilot answer it: taken a moment later, as the worker reads it at its next look.
+  const auto = autoAnswerOf(ask, autoOn());
+  if (auto !== null) {
+    autoAnswered(ask, auto, at + 3 * SECOND);
+    carryOn(auto, at + 3 * SECOND);
+    return;
+  }
   waiting = { ask, at };
+}
+
+/** An answer Autopilot gave by itself, printed as the worker prints one. */
+function autoAnswered(ask: Ask, answer: AskAnswer, at: number): void {
+  answers.set(ask.askId, { v: 1, askId: ask.askId, answer, by: AUTO_BY, at: iso(at), auto: true });
+  printedSteps.push({
+    at,
+    step: {
+      phase: ask.kind === "plan" ? 2 : 1,
+      kind: "answer",
+      title: ask.kind === "plan" ? "Autopilot approved the plan, once Codex had reviewed it" : "Autopilot took Claude's recommended answers",
+      askId: ask.askId,
+      by: AUTO_BY,
+      auto: true,
+      ...(answer.kind === "plan" ? { verdict: "approved" as const } : {}),
+      note: answerExcerpt(ask, answer, EVENT_LIMITS.note).note,
+      doing: answer.kind === "plan" ? "Claude Code is implementing the plan" : DOING,
+    },
+  });
 }
 
 function begin(): number {
@@ -177,17 +223,45 @@ function begin(): number {
   began = Date.now();
   const end = print(began, [
     [2, { phase: 0, kind: "run", title: "Cloned web", meta: "main at 4d5e6f7", doing: "Preparing the agent's copy" }],
+    // The ticket's own pictures and files, fetched before Claude Code starts: one too large to fetch.
+    [
+      3,
+      {
+        phase: 0,
+        kind: "read",
+        title: "Fetched 9 pictures and 1 file from the ticket",
+        meta: "4.2 MB",
+        note: "sign-in.png; sign-in-passkey.png; sign-in-error.png; sign-in-phone.png; passkey-prompt.png; passkey-saved.png; settings-passkeys.png; settings-remove.png; empty-state.png; copy.pdf",
+        doing: "Fetching the ticket's pictures and files",
+      },
+    ],
+    [3, { phase: 0, kind: "read", title: "Could not fetch design.zip from the ticket: larger than 25 MB", bad: true, doing: "Fetching the ticket's pictures and files" }],
     [4, { phase: 0, kind: "run", title: "Started Claude Code", doing: DOING }],
     [5, { phase: 0, kind: "run", title: "Loaded the feature-task skill", skill: "feature-task", doing: DOING }],
     [7, { phase: 0, kind: "read", title: "Read src/screens/sign-in/SignInPage.tsx", meta: "lines 1–88", doing: DOING }],
     [9, { phase: 0, kind: "search", title: 'Searched with rg -n "webauthn"', meta: "5 found", doing: DOING }],
+    // Before it asks, the run finds out what lies beyond its repository: the linked ticket, then the code.
+    [10, { phase: 0, kind: "read", title: "Looked up ENG-914", note: "Passkey routes in the API", doing: DOING }],
+    // The design the ticket names is on the ticket it is a part of: fetched there, and unpacked.
+    [10, { phase: 0, kind: "read", title: "Fetched 1 file from ENG-900: design-concept.zip, unpacked, 214 files", meta: "18 MB", doing: DOING }],
     [
       11,
+      {
+        phase: 0,
+        kind: "read",
+        title: "Read backend at pull request #31, read-only: to find what the WebAuthn routes take and return",
+        meta: "pull/31 at 7c1d2e3",
+        doing: DOING,
+      },
+    ],
+    [12, { phase: 0, kind: "read", title: "Read backend, read-only: to find how the API starts a session after a sign-in", meta: "main at 2b4c6d8", doing: DOING }],
+    [
+      14,
       {
         phase: 1,
         kind: "note",
         title: "Claude",
-        note: "The API already has WebAuthn routes for registering and checking a passkey, but nothing on the web calls them. The ticket does not say how the sign-in page should offer a passkey, or which browsers matter. Two questions before I plan.",
+        note: "ENG-914 adds the API's WebAuthn routes, and its pull request #31 is still open. At #31, backend: src/auth/webauthn.ts registers a passkey and checks one, and starts the session as a password sign-in does. Nothing on the web calls them yet. The ticket does not say how the sign-in page should offer a passkey, or which browsers matter: two questions before I plan.",
         doing: DOING,
       },
     ],
@@ -227,7 +301,7 @@ function begin(): number {
 function planAsk(change: string | null): Ask {
   plans += 1;
   const askId = `a7c1d9e4b${plans.toString(16).padStart(4, "0")}`;
-  if (change === null) return { askId, kind: "plan", plan: PLAN };
+  if (change === null) return { askId, kind: "plan", plan: autoOn().approvePlans ? { ...PLAN, review: PLAN_STILL_CHANGES } : PLAN };
   const { review: _codex, ...own } = PLAN;
   return {
     askId,
@@ -244,7 +318,16 @@ function planAsk(change: string | null): Ask {
 function carryOn(answer: AskAnswer, at: number): void {
   if (answer.kind === "questions") {
     const end = print(at, [
-      [2, { phase: 2, kind: "note", title: "Claude", note: "Thanks. Here is the plan. Nothing is written until you approve it.", doing: DOING }],
+      [
+        2,
+        {
+          phase: 2,
+          kind: "note",
+          title: "Claude",
+          note: autoOn().approvePlans ? "Thanks. Here is the plan, for Codex to review." : "Thanks. Here is the plan. Nothing is written until you approve it.",
+          doing: DOING,
+        },
+      ],
     ]);
     askAt(end + 2 * SECOND, planAsk(null));
     return;
@@ -343,7 +426,7 @@ export function sessionRun(): RunSummary {
     branch: BRANCH,
     planning: false,
     stoppedBy: stoppedAt === null ? null : PERSON,
-    claude: { model: "claude-opus-5-5", effort: "max" },
+    claude: { model: "claude-opus-5-6", effort: "max" },
   };
 }
 

@@ -35,7 +35,7 @@ const skillsOf = (over: Partial<RepoSkills> = {}): RepoSkills => ({
   skills: [{ name: "ui-review", description: "Check a screen against the design." }],
   library: [{ name: "ap-feature", summary: SUMMARY }],
   defaultSkill: "ap-feature",
-  author: { model: "claude-opus-5-5", effort: "max" },
+  author: { model: "claude-opus-5-6", effort: "max" },
   generatedAt: new Date(NOW).toISOString(),
   ...over,
 });
@@ -97,7 +97,7 @@ describe("the skill picker, with Autopilot's skills", () => {
     expect(screen.getByText(`ap-feature: ${SUMMARY}`)).toBeTruthy();
     fireEvent.click(startRun());
     await settle();
-    expect(sent()).toEqual({ ticket: "ENG-616", model: "claude-opus-5-5", effort: "max", skill: "ap-feature" });
+    expect(sent()).toEqual({ ticket: "ENG-616", model: "claude-opus-5-6", effort: "max", skill: "ap-feature" });
   });
 
   it("works for a repository with no skills of its own: Autopilot's group alone", async () => {
@@ -116,28 +116,28 @@ describe("the skill picker, with Autopilot's skills", () => {
   });
 
   it("starts Model and Effort from the repository's author binding, and the person's pick wins", async () => {
-    server(skillsOf({ author: { model: "claude-sonnet-5-5", effort: "high" } }));
+    server(skillsOf({ author: { model: "claude-sonnet-5-6", effort: "high" } }));
     await sheet();
-    expect(pill("Model").value).toBe("claude-sonnet-5-5");
+    expect(pill("Model").value).toBe("claude-sonnet-5-6");
     expect(pill("Effort").value).toBe("high");
     fireEvent.change(pill("Effort"), { target: { value: "max" } });
     await settle();
     expect(pill("Effort").value).toBe("max");
     fireEvent.click(startRun());
     await settle();
-    expect(sent()).toEqual({ ticket: "ENG-616", model: "claude-sonnet-5-5", effort: "max" });
+    expect(sent()).toEqual({ ticket: "ENG-616", model: "claude-sonnet-5-6", effort: "max" });
   });
 
   it("keeps the default where the server sends no binding, as one from before does", async () => {
     server({ repo: "mobile", skills: [{ name: "ui-review", description: "x" }], generatedAt: new Date(NOW).toISOString() });
     await sheet();
-    expect(pill("Model").value).toBe("claude-opus-5-5");
+    expect(pill("Model").value).toBe("claude-opus-5-6");
     expect([...pill("Skill").querySelectorAll("optgroup")].map((group) => group.label)).toEqual(["This repository"]);
   });
 });
 
 describe("the run page's line on the skill", () => {
-  const ROLES = { author: "Opus 5.5 · Max effort", planReviewer: "Codex · High effort", codeReviewer: "Codex · High effort" };
+  const ROLES = { author: "Opus 5.6 · Max effort", planReviewer: "Codex · High effort", codeReviewer: "Codex · High effort" };
   const event = (line: Line, seq = 3): RunEvent => ({
     v: 1,
     seq,
@@ -154,7 +154,7 @@ describe("the run page's line on the skill", () => {
     const line: Line = { skill: "ap-feature", owner: "autopilot", why: "default", fallback: null, rubric: "ap-feature", missed: null, ...ROLES };
     const { container } = render(<SkillLine events={[event(line)]} />);
     expect(container.textContent).toBe(
-      "Uses Autopilot's skill ap-feature. Written by Opus 5.5 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
+      "Uses Autopilot's skill ap-feature. Written by Opus 5.6 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
     );
   });
 
@@ -196,7 +196,7 @@ describe("the Imported group (skills from outside, step 5)", () => {
     ).toBeTruthy();
     fireEvent.click(startRun());
     await settle();
-    expect(sent()).toEqual({ ticket: "ENG-616", model: "claude-opus-5-5", effort: "max", skill: "safe-migrations" });
+    expect(sent()).toEqual({ ticket: "ENG-616", model: "claude-opus-5-6", effort: "max", skill: "safe-migrations" });
   });
 
   it("shows only when there is one, and leaves out one not well formed or named as the repository's own", async () => {
@@ -220,7 +220,7 @@ describe("the Imported group (skills from outside, step 5)", () => {
   });
 
   it("says on the run page a picked import as drawn, and a missed one once, first", () => {
-    const ROLES = { author: "Opus 5.5 · Max effort", planReviewer: "Codex · High effort", codeReviewer: "Codex · High effort" };
+    const ROLES = { author: "Opus 5.6 · Max effort", planReviewer: "Codex · High effort", codeReviewer: "Codex · High effort" };
     const event = (line: Line): RunEvent => ({
       v: 1,
       seq: 3,
@@ -237,7 +237,7 @@ describe("the Imported group (skills from outside, step 5)", () => {
     const skillEvent = { ...event(used), seq: 5, title: "Using the safe-migrations skill", skill: "safe-migrations", skillLine: undefined };
     const { container, unmount } = render(<SkillLine events={[event(used), skillEvent]} />);
     expect(container.textContent).toBe(
-      "Uses the imported skill safe-migrations, from example-org/agent-skills at 8b41d07. Written by Opus 5.5 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
+      "Uses the imported skill safe-migrations, from example-org/agent-skills at 8b41d07. Written by Opus 5.6 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
     );
     unmount();
     const missed: Line = {

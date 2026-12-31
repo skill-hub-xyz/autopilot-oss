@@ -259,8 +259,11 @@ export async function reviewPullRequest(kit: StepKit, at: CodeReviewPlace): Prom
   kit.checkpoint("leaving the review");
 
   const body = reviewSectionComment(rounds, at.input.runId, (text, max) => log.cleanTail(text, max));
-  const notLeft = await leaveReview(kit, at, body);
+  // Kept first, as Autopilot's own record of Codex's word, then left on the pull request: its
+  // comment is never ahead of the record. A review kept whose comment is not left never lets
+  // Autopilot merge by itself (the comment must say the same).
   await keepReview(kit, at, rounds);
+  const notLeft = await leaveReview(kit, at, body);
   if (notLeft === undefined) {
     log.step(`Left the code review on pull request #${at.pull.number}`);
     return { rounds, head: rounds.head };
@@ -327,7 +330,7 @@ export function reviewSectionComment(rounds: Rounds, runId: string, clean: (text
     ...(unread.length > 0 ? ["", ...unread] : []),
     "",
     ...(verdict === "approve" ? ["Verdict: approve"] : verdict === "request-changes" ? ["Verdict: request changes"] : []),
-    "<sub>Critical and high findings go back to Claude Code, at most twice. The review informs and does not block: Merge stays yours.</sub>",
+    "<sub>Critical and high findings go back to Claude Code, at most twice. The review informs and does not block a person's merge.</sub>",
     mark,
   ].join("\n");
 }
@@ -383,6 +386,8 @@ async function keepReview(kit: StepKit, at: CodeReviewPlace, rounds: Rounds): Pr
     rounds: rounds.ran,
     didNotRun: rounds.ran === 0 ? head(rounds.didNotRun ?? "It did not run.", 500) : null,
     findings: rounds.settled,
+    // As the comment's mark says it, from the same last review: the API keeps it as Codex's word.
+    verdict: rounds.last === null ? "did_not_run" : rounds.last.verdict,
   };
   try {
     await send(kept);

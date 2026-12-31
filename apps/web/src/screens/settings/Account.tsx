@@ -8,6 +8,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { AlertIcon, PersonIcon, RefreshIcon } from "../../components/icons";
 import { Notice } from "../../components/Notice";
 import { roleLabel } from "../../lib/labels";
+import { GitHubActsAs } from "./GitHubActsAs";
 import { LinearAccount } from "./LinearAccount";
 import { OwnToken } from "./OwnToken";
 import { PersonCell } from "./Team";
@@ -23,7 +24,7 @@ function either(names: readonly string[]): string {
 /**
  * Settings for a member: their own account (who they are, their role from GitHub, and the Linear
  * account Autopilot matched to them, which only an admin changes), and who to ask about everything else. A member sees none of the
- * organization's settings: connectors, agent tools, skills, runs and security are an admin's.
+ * organization's settings: connectors, agent tools, skills, models, runs and security are an admin's.
  */
 export function Account({ admin = false }: { admin?: boolean }) {
   const { data, at, loading, error, reload } = useResource(ACCOUNT_KEY, getAccount);
@@ -110,10 +111,10 @@ function Own({
       <div className="settings__intro">
         <p className="settings__lead">
           {admin ? (
-            <>Your own account in Autopilot: your Linear account, and the Claude token your runs use.</>
+            <>Your own account in Autopilot: your Linear account, the Claude token your runs use, and Autopilot acting as you on GitHub.</>
           ) : (
             <>
-              Your account in Autopilot. Connectors, agent tools, skills, runs and security are set for all of {account.org} by an
+              Your account in Autopilot. Connectors, agent tools, skills, models, runs and security are set for all of {account.org} by an
               admin: ask {either(admins)}.
             </>
           )}
@@ -172,6 +173,7 @@ function Own({
           )}
         </dl>
       </section>
+      {account.github !== undefined && <GitHubActsAs github={account.github} />}
     </div>
   );
 }

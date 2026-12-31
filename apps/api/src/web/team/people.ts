@@ -76,6 +76,23 @@ export interface KeptPerson {
   claude?: KeptClaudeToken | null;
   /** When they dismissed Home's welcome for their own Claude token (claude-token.ts). Left out: never. */
   tokenCard?: { dismissedAt: string };
+  /**
+   * Whether Autopilot acts as them on GitHub (github-token.ts), as may be shown: never the
+   * permission itself, which is kept only in their own secret. Left out: none is kept.
+   */
+  actsAs?: KeptActsAs;
+}
+
+/** What is kept of a person's GitHub permission: what may be shown of it. */
+export interface KeptActsAs {
+  /** "connected": the pair is in their secret. "sign-in-again": GitHub stopped taking it, and it was dropped. */
+  state: "connected" | "sign-in-again";
+  /** The GitHub account it is of. */
+  login: string;
+  /** ISO 8601: connected since; or when GitHub stopped taking it. */
+  since: string;
+  /** The last "who am I" asked with it: when, and whether GitHub answered as them. */
+  check: { at: string; ok: boolean } | null;
 }
 
 /** What is kept of a person's own Claude token: what may be shown, and its tests. */
@@ -156,6 +173,19 @@ const noLinkOf = (value: unknown): { by: string; at: string } | null =>
 const tokenCardOf = (value: unknown): { dismissedAt: string } | null =>
   isRecord(value) && typeof value.dismissedAt === "string" ? { dismissedAt: value.dismissedAt } : null;
 
+/** What is kept of a person's GitHub permission, checked. Null when it is not that: then none is kept. */
+export function actsAsOf(value: unknown): KeptActsAs | null {
+  if (!isRecord(value) || (value.state !== "connected" && value.state !== "sign-in-again")) return null;
+  if (typeof value.login !== "string" || typeof value.since !== "string") return null;
+  const check = value.check;
+  return {
+    state: value.state,
+    login: value.login,
+    since: value.since,
+    check: isRecord(check) && typeof check.at === "string" && typeof check.ok === "boolean" ? { at: check.at, ok: check.ok } : null,
+  };
+}
+
 const droppedOf = (value: unknown): DroppedLink | null =>
   isRecord(value) && isLinearPerson(value.account) && (value.was === "pick" || value.was === "match") && typeof value.at === "string"
     ? { account: asLinearPerson(value.account), was: value.was, at: value.at }
@@ -196,12 +226,13 @@ export function peopleOf(value: unknown): PeopleDoc {
     for (const [id, person] of Object.entries(value.people)) {
       if (!/^\d{1,15}$/.test(id) || !isKeptPerson(person)) continue;
       // A Skip from before matching is let go: nobody picks their own account any more.
-      const { claude, github, noLink, dropped, linear, tokenCard, linearSkipped: _skipped, ...rest } = person as KeptPerson & { linearSkipped?: unknown };
+      const { claude, github, noLink, dropped, linear, tokenCard, actsAs, linearSkipped: _skipped, ...rest } = person as KeptPerson & { linearSkipped?: unknown };
       const token = claude === undefined ? null : claudeOf(claude);
       const card = tokenCardOf(tokenCard);
       const emails = emailsOf(github);
       const held = noLinkOf(noLink);
       const off = droppedOf(dropped);
+      const acts = actsAs === undefined ? null : actsAsOf(actsAs);
       people[id] = {
         ...rest,
         linear: linear === null ? null : linkOf(linear),
@@ -210,6 +241,7 @@ export function peopleOf(value: unknown): PeopleDoc {
         ...(off ? { dropped: off } : {}),
         ...(token === null ? {} : { claude: token }),
         ...(card === null ? {} : { tokenCard: card }),
+        ...(acts === null ? {} : { actsAs: acts }),
       };
     }
   }

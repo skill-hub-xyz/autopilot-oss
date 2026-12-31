@@ -247,6 +247,14 @@
   max-width: 12ch;
 }
 
+/* A switch's name and its state, beside it, as Skills' switches read. */
+.runs-switch__words {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .tool-form__title,
 .runs-form__title {
   font: var(--type-section-title);

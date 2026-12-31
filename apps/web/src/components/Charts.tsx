@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import "./charts.css";
 
 /**
@@ -57,6 +57,9 @@ export function niceScale(most: number, steps: readonly number[]): { top: number
 /**
  * Columns from a baseline, one series: the waits on the limit by day and by hour, first-time approvals by week. `label` says a column's value in words; `marked` columns carry their value
  * on the cap (the few worth reading at once), the rest are read on hover or in the table.
+ * A keyboard reads them too: the chart is one stop for Tab, starting at the first column (or the
+ * one pointed at); the left and right arrows, Home and End move between columns, Escape and
+ * leaving clear the readout. The readout is a live region, so a screen reader is told it.
  */
 export function Columns({
   values,
@@ -95,12 +98,35 @@ export function Columns({
   const y = (value: number) => height - room.bottom - (value / top) * (height - room.top - room.bottom);
   // Names at least 48 px apart, however narrow the chart.
   const nameEvery = Math.max(every, Math.ceil(48 / band));
+  const last = values.length - 1;
+  const move = (event: KeyboardEvent<SVGSVGElement>) => {
+    const keys: Record<string, number | null> = {
+      ArrowRight: at === null ? 0 : Math.min(last, at + 1),
+      ArrowLeft: at === null ? last : Math.max(0, at - 1),
+      Home: 0,
+      End: last,
+      Escape: null,
+    };
+    if (!Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    setAt(keys[event.key] ?? null);
+  };
   return (
     <div className="chart-columns" ref={box}>
       <p className="chart-readout" aria-live="polite">
         {at === null ? readout : label(at)}
       </p>
-      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={summary}>
+      <svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={summary}
+        tabIndex={values.length > 0 ? 0 : undefined}
+        onFocus={() => setAt((now) => now ?? 0)}
+        onBlur={() => setAt(null)}
+        onKeyDown={move}
+      >
         {ticks.map((tick) => (
           <g key={tick}>
             <line className="chart-grid" x1={room.left} x2={width - room.right} y1={y(tick)} y2={y(tick)} />

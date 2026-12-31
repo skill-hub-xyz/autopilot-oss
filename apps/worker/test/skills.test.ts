@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, sy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MAX_REPO_SKILLS } from "@autopilot/core";
 import { skillFrontmatter, stageSkills } from "../src/skills";
 
 let root: string;
@@ -122,6 +123,21 @@ describe("the repository's skills", () => {
     expect(result.leftOut).toEqual([
       "d: more than the skills given to a run may hold in all",
       "e: more than the skills given to a run may hold in all",
+    ]);
+  });
+
+  it("look only at the first folders that hold a SKILL.md, the ones Autopilot's pages read", async () => {
+    // Counted though it is no skill: the pages read its SKILL.md too. A folder with none is not.
+    put("a-plain/SKILL.md", "# No frontmatter at all\n");
+    put("a-empty/notes.md", "no skill here");
+    const folder = (i: number) => `s${String(i).padStart(3, "0")}`;
+    for (let i = 0; i < MAX_REPO_SKILLS; i++) put(`${folder(i)}/SKILL.md`, SKILL.replace("team-task", folder(i)));
+    const result = await stageSkills(repo, staging);
+    expect(result.names).toEqual(Array.from({ length: MAX_REPO_SKILLS - 1 }, (_, i) => folder(i)));
+    expect(result.leftOut).toEqual([
+      "a-empty: no SKILL.md",
+      "a-plain: its SKILL.md has no name and description to read",
+      `${folder(MAX_REPO_SKILLS - 1)}: more skills than a run is given`,
     ]);
   });
 });

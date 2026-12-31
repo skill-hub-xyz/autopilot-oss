@@ -9,7 +9,7 @@ import {
   RUN_ID,
   SESSION_ID,
   isClaudeEffort,
-  isClaudeModel,
+  isModelId,
   isRecord,
   readRunSkills,
   type KeptFile,
@@ -534,7 +534,8 @@ export async function readSave(
  */
 export function resumingFrom(record: SharedSave, shared: SharedResume): Resuming {
   const skills = record.skills === undefined ? undefined : readRunSkills(record.skills);
-  const claude = isRecord(record.claude) && isClaudeModel(record.claude.model) && isClaudeEffort(record.claude.effort)
+  // The model it went by, by its id: one added in Settings, Models too.
+  const claude = isRecord(record.claude) && isModelId(record.claude.model) && isClaudeEffort(record.claude.effort)
     ? { model: record.claude.model, effort: record.claude.effort }
     : undefined;
   return {

@@ -11,7 +11,7 @@ import {
 } from "@autopilot/core";
 import { KeyedSecret } from "@autopilot/connectors/aws-sm";
 import { parseSecrets } from "../src/config";
-import { billingTick } from "../src/openai-billing";
+import { billingTick, matchOpenAIKey } from "../src/openai-billing";
 import { usagePageView } from "../src/plan-limit";
 import type { Deps } from "../src/ports";
 import { credentialChecks } from "../src/web/settings/connector-checks";
@@ -384,6 +384,62 @@ describe("the tick's reads of OpenAI's billing", () => {
     charges(w);
     const [one, two] = await Promise.all([billingTick(w.deps), billingTick(w.deps)]);
     expect([one, two].filter((said) => said !== "")).toEqual(["OpenAI billing: read 30 days"]);
+  });
+
+  /**
+   * A read held at OpenAI while the Codex key is saved again and the next tick claims, reads and
+   * keeps the new key's billing: `ends` says how the held read then ends.
+   */
+  async function lateRead(ends: "read" | "failed") {
+    const w = ready();
+    charges(w);
+    const answer = w.openai.fetchImpl;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reached!: () => void;
+    const atOpenAI = new Promise<void>((resolve) => (reached = resolve));
+    let first = true;
+    w.deps.fetchOpenAI = async (url, init) => {
+      if (first && url.includes("/costs")) {
+        first = false;
+        reached();
+        await held;
+      }
+      return answer(url, init);
+    };
+    const late = billingTick(w.deps);
+    await atOpenAI;
+    // The Codex key is saved again: Autopilot's key is found again, and the next read is due at once.
+    const fresh = made.codexKey();
+    w.openai.state.projects[0]!.keys.push({ id: "key_new", name: "codex-2", value: fresh });
+    w.openai.state.costs.push({ day: TODAY, keyId: "key_new", item: "gpt-5.6-sol, input", model: "gpt-5.6-sol", usd: 0.75 });
+    expect((await matchOpenAIKey(w.deps, { codex: fresh }))?.keyId).toBe("key_new");
+    w.advance(MINUTE);
+    expect(await billingTick(w.deps)).toBe("OpenAI billing: read 30 days");
+    const newer = structuredClone(w.bucket.saved.get(OPENAI_BILLING_KEY));
+    expect(readOpenAIBilling(newer)?.keyId).toBe("key_new");
+    if (ends === "failed") w.openai.state.status = 500;
+    release();
+    return { w, late: await late, newer };
+  }
+
+  it("lets a read that ends after another copy's newer one change nothing, and says so", async () => {
+    const { w, late, newer } = await lateRead("read");
+    expect(w.bucket.saved.get(OPENAI_BILLING_KEY)).toEqual(newer);
+    expect(late).toBe("OpenAI billing: read, but a newer read took its place");
+    const charged = (await usagePageView(w.deps, 30)).charged!;
+    expect(charged).toMatchObject({ state: "read", failed: null });
+    expect(charged.total.costUsd).toBe(0.75);
+    expect(noted(w.deps).join("\n")).toContain("a newer read took its place: what this one read is not kept");
+    w.neverShown();
+  });
+
+  it("lets a read that fails after another copy's newer one leave the newer one as it is", async () => {
+    const { w, late, newer } = await lateRead("failed");
+    expect(late).toBe("OpenAI billing: not read");
+    expect(w.bucket.saved.get(OPENAI_BILLING_KEY)).toEqual(newer);
+    expect((await usagePageView(w.deps, 30)).charged).toMatchObject({ state: "read", failed: null });
+    expect(noted(w.deps).join("\n")).toContain("a newer read took its place: its failure is not kept");
   });
 
   it("starts no read with too little of the function's time left", async () => {

@@ -4,8 +4,11 @@ import type { WebRoute } from "../route";
 import { removeTool, saveTool, testTool } from "./actions";
 import { chooseAdminKeyFor, getConnectorsConfig, putBackConnectorField, saveConnectorField, testAdminKey, testCredentials } from "./connector-actions";
 import { connectorsData } from "./connectors";
+import { MODELS_PATHS } from "@autopilot/core";
+import { checkModel, getModels, removeModel, setDefaultModel } from "./models";
 import { getRepoOwnSkills } from "./repo-own";
 import { getRepositories, saveRepositories } from "./repositories";
+import { getRunAuto, saveRunAuto } from "./run-auto";
 import { getRunsAtOnce, saveRunsAtOnce } from "./runs-at-once";
 import { addImported, getImported, getLook, lookAtSkill, askReading, removeImported } from "./skill-import";
 import { getSkillsSettings, saveSkillsSettings } from "./skills";
@@ -50,6 +53,14 @@ export const SETTINGS_ROUTES: readonly WebRoute[] = [
   { method: "PUT", path: "/api/settings/repositories", admin: true, maxBytes: 200_000, handle: saveRepositories },
   { method: "GET", path: "/api/settings/runs-at-once", admin: true, handle: async ({ deps }) => await getRunsAtOnce(deps) },
   { method: "POST", path: "/api/settings/runs-at-once", admin: true, handle: saveRunsAtOnce },
+  // Settings, Runs' two switches that let Autopilot answer by itself (run-auto.ts).
+  { method: "GET", path: "/api/settings/run-auto", admin: true, handle: async ({ deps }) => await getRunAuto(deps) },
+  { method: "POST", path: "/api/settings/run-auto", admin: true, maxBytes: 1_000, handle: saveRunAuto },
+  // The Claude models an admin added (models.ts). Every page gets the list with the frame, members too.
+  { method: "GET", path: MODELS_PATHS.read, admin: true, handle: getModels },
+  { method: "POST", path: MODELS_PATHS.check, admin: true, maxBytes: 1_000, handle: checkModel },
+  { method: "POST", path: MODELS_PATHS.remove, admin: true, maxBytes: 1_000, handle: removeModel },
+  { method: "POST", path: MODELS_PATHS.default, admin: true, maxBytes: 1_000, handle: setDefaultModel },
   // The library is read by everyone (a member sees it, without its controls); only an admin changes it.
   { method: "GET", path: "/api/settings/skills", handle: getSkillsSettings },
   { method: "PUT", path: "/api/settings/skills", admin: true, handle: saveSkillsSettings },

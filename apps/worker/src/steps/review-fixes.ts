@@ -18,6 +18,7 @@ import {
 import { ALLOWED_TOOLS, claudeEnv, parseReport, runClaude, type ClaudeAsk, type TestDatabase } from "../claude";
 import { throughLimit } from "./plan-limit";
 import { ANSWERED_REPORT_SCHEMA, newMark, type AgentReport } from "../prompt";
+import { ticketFilesFor } from "../ticket-files";
 import { pushBranch } from "./branch";
 import { MIN_FIX_MS } from "./checks";
 import type { Looked, Reviewer } from "./code-review";
@@ -268,8 +269,11 @@ async function answerFindings(kit: StepKit, at: RoundsPlace, severe: readonly Nu
   // At the plan's usage limit it waits for the reset, and carries on: in the session when it
   // answers there, afresh otherwise (plan-limit.ts).
   const until = ctx.deadlineAt - suiteMs - 60_000;
+  // The ticket's pictures and files stay for this step too: the work is checked against them (ticket-files.ts).
+  const mark = newMark();
+  const given = await ticketFilesFor(ctx, mark);
   const ask = (fresh: boolean) =>
-    throughLimit(kit, { prompt: reviewFixPrompt(at.input, severe, { fresh, round }, newMark()), resumed: !fresh, until, doing, step: "review" }, async (asked) => runClaude(
+    throughLimit(kit, { prompt: `${reviewFixPrompt(at.input, severe, { fresh, round }, mark)}${given.note}`, resumed: !fresh, until, doing, step: "review" }, async (asked) => runClaude(
       ctx.exec,
       {
         command: ctx.claudeCommand,
@@ -278,6 +282,7 @@ async function answerFindings(kit: StepKit, at: RoundsPlace, severe: readonly Nu
         gid: ctx.agent.gid,
         env: claudeEnv({ home: ctx.agent.home, path: ctx.path, signIn: await ctx.claude.signIn(), scrub: ctx.scrubEnv, testDatabase: at.testDatabase }),
         prompt: asked,
+        ...(given.readOnlyDirs ? { readOnlyDirs: given.readOnlyDirs } : {}),
         timeoutMs: kit.within(until - ctx.now()),
         ...(ctx.quietMs === undefined ? {} : { quietMs: ctx.quietMs }),
         model: ctx.claudeModel,

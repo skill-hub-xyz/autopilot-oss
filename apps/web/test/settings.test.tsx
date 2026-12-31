@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { arrive } from "../src/api/client";
-import type { ConnectorsData, McpServer, RunsAtOnceData, ToolsData } from "../src/api/types";
+import type { ConnectorsData, McpServer, RunAutoData, RunsAtOnceData, ToolsData } from "../src/api/types";
 import { SettingsPage } from "../src/screens/settings/SettingsPage";
 import { addPending, stillPending, withPending, PENDING_MS } from "../src/screens/settings/pending";
 import { problemWith, requestOf } from "../src/screens/settings/ToolForm";
@@ -485,6 +485,17 @@ describe("Agent tools", () => {
   });
 });
 
+const AUTO = "/api/settings/run-auto";
+const OFF = { on: false, changedBy: null, changedAt: null };
+const switches = (over: Partial<RunAutoData> = {}): RunAutoData => ({
+  approvePlans: OFF,
+  takeRecommended: OFF,
+  autoMerge: OFF,
+  canSave: true,
+  generatedAt: ago(0),
+  ...over,
+});
+
 describe("Runs", () => {
   const RUNS = "/api/settings/runs-at-once";
   const runs = (over: Partial<RunsAtOnceData> = {}): RunsAtOnceData => ({
@@ -498,7 +509,7 @@ describe("Runs", () => {
   const count = () => screen.getByRole("spinbutton", { name: "Most runs at once" }) as HTMLInputElement;
   const saveButton = () => screen.getByRole("button", { name: /^(Save|Saving)$/ });
   async function openRuns(routes: Record<string, Reply | Reply[]>) {
-    const opened = openSettings(routes, "/settings?tab=runs");
+    const opened = openSettings({ [`GET ${AUTO}`]: { status: 200, body: switches() }, ...routes }, "/settings?tab=runs");
     await screen.findByRole("heading", { level: 2, name: "Runs at once" });
     return opened;
   }
@@ -586,10 +597,121 @@ describe("Runs", () => {
   });
 
   it("names AWS when the setting cannot be read", async () => {
-    openSettings({ [`GET ${RUNS}`]: { status: 502, body: { error: "upstream", connector: "AWS" } } }, "/settings?tab=runs");
+    openSettings(
+      { [`GET ${RUNS}`]: { status: 502, body: { error: "upstream", connector: "AWS" } }, [`GET ${AUTO}`]: { status: 200, body: switches() } },
+      "/settings?tab=runs",
+    );
     expect((await screen.findByRole("alert")).textContent).toContain(
       "How many runs may go at once could not be read. AWS could not be reached.",
     );
+  });
+});
+
+describe("Runs, answered by Autopilot", () => {
+  const RUNS = "/api/settings/runs-at-once";
+  const runs: RunsAtOnceData = { limit: null, changedBy: null, changedAt: null, canSave: true, generatedAt: ago(0) };
+  const approve = () => screen.getByRole("switch", { name: /^Approve plans automatically/ }) as HTMLInputElement;
+  const recommended = () => screen.getByRole("switch", { name: /^Take Claude's recommended answers/ }) as HTMLInputElement;
+  const merges = () => screen.getByRole("switch", { name: /^Merge automatically/ }) as HTMLInputElement;
+  async function openSwitches(auto: Reply | Reply[], post?: Reply | Reply[]) {
+    const opened = openSettings(
+      { [`GET ${RUNS}`]: { status: 200, body: runs }, [`GET ${AUTO}`]: auto, ...(post ? { [`POST ${AUTO}`]: post } : {}) },
+      "/settings?tab=runs",
+    );
+    await screen.findByRole("heading", { level: 2, name: "Automatic" });
+    return opened;
+  }
+
+  it("shows the three switches off by default, each with what it does", async () => {
+    await openSwitches({ status: 200, body: switches() });
+    expect(approve().checked).toBe(false);
+    expect(recommended().checked).toBe(false);
+    expect(merges().checked).toBe(false);
+    expect(approve().disabled).toBe(false);
+    expect(screen.getAllByText("Off by default")).toHaveLength(3);
+    expect(screen.getByText(/^A plan is approved as soon as Codex has reviewed it, without waiting for a person\. Codex's last notes go to Claude with the approval\. A plan Codex could not review still waits for you\.$/)).toBeTruthy();
+    expect(screen.getByText(/^When Claude asks a question and recommends an answer, Autopilot takes that answer without waiting\. A question with no recommendation still waits for you\.$/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /^A ticket's pull requests are merged once Codex has approved the code, every check has passed and GitHub's merge rules are met, in the name of the person the run is for\. Only pull requests Codex approves from now on: one already waiting stays for a person\. A failed check, changes Codex asked for, a conflict or a review GitHub still needs wait for you\.$/,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Merging a pull request always stays with a person.")).toBeNull();
+  });
+
+  it("shows Merge automatically off where an older API leaves it out", async () => {
+    const { autoMerge: _left, ...older } = switches();
+    await openSwitches({ status: 200, body: older });
+    expect(merges().checked).toBe(false);
+  });
+
+  it("saves Merge automatically the moment it is turned, and says from when", async () => {
+    const on = { on: true, changedBy: "sample-admin", changedAt: ago(0) };
+    const { calls } = await openSwitches({ status: 200, body: switches() }, [
+      { status: 200, body: switches({ autoMerge: on }) },
+      { status: 200, body: switches({ autoMerge: { ...on, on: false } }) },
+    ]);
+    fireEvent.click(merges());
+    expect((await screen.findByRole("status")).textContent).toBe("Saved. A pull request Codex approves from now on is merged within a minute once it is ready by every count.");
+    expect(posted(calls, AUTO)).toEqual([{ autoMerge: true }]);
+    expect(merges().checked).toBe(true);
+    expect(approve().checked).toBe(false);
+    fireEvent.click(merges());
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved. From the next minute, nothing more is merged without a person."));
+    expect(posted(calls, AUTO)).toEqual([{ autoMerge: true }, { autoMerge: false }]);
+  });
+
+  it("shows a switch as kept, and who turned it when", async () => {
+    await openSwitches({
+      status: 200,
+      body: switches({ takeRecommended: { on: true, changedBy: "sample-admin", changedAt: ago(2 * HOUR) } }),
+    });
+    expect(recommended().checked).toBe(true);
+    expect(approve().checked).toBe(false);
+    expect(screen.getByText(/Last changed by sample-admin 2 h ago\.$/)).toBeTruthy();
+  });
+
+  it("saves a switch the moment it is turned, one switch at a time", async () => {
+    const on = { on: true, changedBy: "sample-admin", changedAt: ago(0) };
+    const { calls } = await openSwitches({ status: 200, body: switches() }, [
+      { status: 200, body: switches({ approvePlans: on }) },
+      { status: 200, body: switches({ approvePlans: { ...on, on: false } }) },
+    ]);
+    fireEvent.click(approve());
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Saved. From the next plan of every run, a plan Codex has reviewed is approved without waiting.",
+    );
+    expect(posted(calls, AUTO)).toEqual([{ approvePlans: true }]);
+    expect(approve().checked).toBe(true);
+    expect(recommended().checked).toBe(false);
+
+    fireEvent.click(approve());
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved. From the next plan of every run, each plan waits for a person's OK."));
+    expect(posted(calls, AUTO)).toEqual([{ approvePlans: true }, { approvePlans: false }]);
+    expect(approve().checked).toBe(false);
+  });
+
+  it("puts a refusal in the person's words, and leaves the switch as it was", async () => {
+    await openSwitches({ status: 200, body: switches() }, { status: 502, body: { error: "upstream", connector: "AWS" } });
+    fireEvent.click(recommended());
+    expect((await screen.findByRole("alert")).textContent).toBe("AWS could not be reached.");
+    expect(recommended().checked).toBe(false);
+  });
+
+  it("cannot be turned without a bucket, and then every plan, question and merge waits for a person", async () => {
+    await openSwitches({ status: 200, body: switches({ canSave: false }) });
+    expect(approve().disabled).toBe(true);
+    expect(recommended().disabled).toBe(true);
+    expect(merges().disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "The switches cannot be saved yet: Autopilot has no bucket to keep them in. Every plan, question and merge waits for a person.",
+    );
+  });
+
+  it("names AWS when the switches cannot be read, and says nothing changes for a run", async () => {
+    await openSwitches({ status: 502, body: { error: "upstream", connector: "AWS" } });
+    expect((await screen.findByText(/^The switches could not be read\./)).textContent).toContain("AWS could not be reached.");
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 });
 

@@ -222,7 +222,7 @@ describe("Insights' answer", () => {
   });
 
   it("never cuts senders, repositories and models by the filters; cuts everything else", () => {
-    for (const filter of FILTERS) {
+    for (const filter of FILTERS.filter((one) => one.mine !== true)) {
       const data = answer(filter);
       expect(data.senders).toBe(4);
       expect(data.repos).toEqual(["example-org/backend", "example-org/mobile", "example-org/web"]);
@@ -232,6 +232,28 @@ describe("Insights' answer", () => {
     expect(answer({ repo: "example-org/backend" }).tickets.map((bar) => bar.key)).toEqual(["ENG-2"]);
     expect(answer({ mine: true }).tickets.map((bar) => bar.key)).toEqual(["ENG-1"]);
     expect(answer({ model: "sonnet" }).headline.shipped).toBe(1);
+  });
+
+  it("makes a person's page of their own tickets alone, its choices and whose tickets there are too", () => {
+    // dev-two's own: ENG-2, on the backend, with sonnet. dev-two merged dev-one's ENG-1: their own act.
+    for (const filter of [{ mine: true }, { mine: true, model: "opus" }, { mine: true, repo: "example-org/web" }] as Partial<InsightsQuery>[]) {
+      const data = insightsOf({ rows: rows(), days, query: { period: 30, ...filter }, login: "dev-two", nowMs: NOW, people: [{ login: "dev-two", name: null }] });
+      expect(data.senders).toBe(1);
+      expect(data.repos).toEqual(["example-org/backend"]);
+      expect(data.modelNames).toEqual(["sonnet"]);
+      // Nothing of anyone else's tickets: no key, repository, model or person of theirs, no table.
+      const text = JSON.stringify(data);
+      for (const theirs of ["ENG-1", "ENG-3", "ENG-4", "ENG-5", "example-org/web", "example-org/mobile", "opus", "haiku", "dev-one", "dev-three", "dev-four"]) expect(text).not.toContain(`"${theirs}"`);
+      expect(data.people).toBeUndefined();
+      // The most runs at once is everyone's work; Home's numbers are the team's.
+      expect(data.limit.busiest).toBeNull();
+      expect(data.flow.find((one) => one.stage === "open")?.now).toBe(12);
+    }
+    expect(answer({ mine: true }, "dev-two").you).toMatchObject({ sent: 1, merged: 2 });
+    // Someone with no tickets: nobody's to count, no choices.
+    const none = answer({ mine: true }, "dev-five");
+    expect([none.senders, none.repos, none.modelNames, none.tickets]).toEqual([0, [], [], []]);
+    expect(answer().limit.busiest).toBe(3);
   });
 
   it("has no money under mine, anywhere", () => {
@@ -261,6 +283,23 @@ describe("Insights' answer", () => {
     expect(data.mergedByOther).toEqual({ other: 1, of: 2 });
   });
 
+  it("says the days each week of Quality really covers: cut to the period and to today", () => {
+    const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    // NOW is a Sunday: the 30 days start on a Saturday, so the first week is two days, the last whole.
+    const weeks = answer().quality.weeks;
+    expect(weeks[0]).toMatchObject({ week: "2026-11-09", from: "2026-11-14", to: "2026-11-15" });
+    expect(weeks.slice(1).every((w) => w.from === w.week && w.to === iso(Date.parse(w.week) + 6 * DAY))).toBe(true);
+    expect(weeks.at(-1)).toMatchObject({ week: "2026-12-07", from: "2026-12-07", to: "2026-12-13" });
+    // A week still running ends today; one that starts the period on its Monday is whole.
+    const tuesday = insightsOf({ rows: rows(), days, query: { period: 7 }, login: "dev-one", nowMs: NOW + 2 * DAY }).quality.weeks;
+    expect(tuesday.map((w) => [w.week, w.from, w.to])).toEqual([
+      ["2026-12-07", "2026-12-09", "2026-12-13"],
+      ["2026-12-14", "2026-12-14", "2026-12-15"],
+    ]);
+    // What each week counts is the reviews in those days.
+    expect(weeks.reduce((sum, w) => sum + w.reviewed, 0)).toBe(answer().headline.reviewed);
+  });
+
   it("gives the flow, what is stuck, and the person's own row", () => {
     const data = answer({}, "dev-three");
     expect(data.flow.map((step) => [step.stage, step.now])).toEqual([
@@ -274,6 +313,31 @@ describe("Insights' answer", () => {
     expect(data.stuck).toEqual([{ key: "ENG-3", title: "Cache the profile", stage: "sent", days: 3, who: "dev-three", why: "Waiting to be sent again" }]);
     expect(data.you).toMatchObject({ login: "dev-three", sent: 1, merged: 0, waitingNow: ["ENG-3"] });
     expect(answer({}, "nobody").you).toBeNull();
+  });
+
+  it("counts the plans Autopilot approved by itself apart, and never as a person's", () => {
+    const [one, ...rest] = rows();
+    const first = one!.runs[0]!;
+    const approved = {
+      ...one!,
+      runs: [{ ...first, approvals: [{ by: "dev-one", at: at(10, 1) }, { by: "dev-one", at: at(10, 1.5), auto: true as const }, { by: "Autopilot", at: at(10, 2), auto: true as const }] }],
+    };
+    const data = insightsOf({ rows: [approved, ...rest], days, query: { period: 30 }, login: "dev-one", nowMs: NOW });
+    expect(data.you?.approved).toBe(1);
+    expect(data.autoApproved).toBe(2);
+    expect(answer().autoApproved).toBe(0);
+  });
+
+  it("counts the tickets Autopilot merged by itself apart, as nobody's merge", () => {
+    const [one, ...rest] = rows();
+    const auto = { ...one!, merges: [{ ...one!.merges[0]!, by: "dev-one", how: "auto" as const }] };
+    const data = insightsOf({ rows: [auto, ...rest], days, query: { period: 30 }, login: "dev-one", nowMs: NOW });
+    expect(data.autoMerged).toBe(1);
+    // Not the person's merge, though it went out in their name; and nobody's in the share merged by someone else.
+    expect(data.you?.merged ?? 0).toBe(0);
+    const bar = data.tickets.find((ticket) => ticket.key === "ENG-1");
+    expect(bar?.merged).toEqual({ at: expect.any(String), by: null, auto: true });
+    expect(answer().autoMerged).toBe(0);
   });
 
   it("is a plain bar for a ticket with any run from before steps were recorded", () => {
@@ -388,6 +452,33 @@ describe("tickets that end, and whose turn it is", () => {
     ]);
   });
 
+  it("gives the merge's turn after a run that changed nothing while the ticket's pull request waits; sending again where none waits", () => {
+    n = 0;
+    const url = "https://github.com/example-org/web/pull/7";
+    const opened = run({ startedAt: at(6), endedAt: at(6, 1), pr: { url, openedAt: at(6, 1), added: false }, sentBy: "dev-one" });
+    const nothing = run({ startedAt: at(4), endedAt: at(4, 1), reason: "no_changes", note: "no_changes", sentBy: "dev-one" });
+    const after = (row: InsightsRow) => insightsOf({ rows: [row], days: null, query: { period: 30 }, login: "dev-one", nowMs: NOW });
+    // Open: the ticket's person's turn to merge, on the bar and in what is stuck.
+    const open = after(one({}, [opened, nothing]));
+    expect(open.tickets[0]!.stretches.at(-1)).toMatchObject({ kind: "person", turn: "merge", who: "dev-one" });
+    expect(open.totals.byPerson).toEqual([{ who: "dev-one", hours: expect.any(Number) }]);
+    expect(open.stuck[0]).toMatchObject({ stage: "pull", why: "Waiting to be merged" });
+    // Merged later by someone else: the wait after the run was theirs.
+    const merged = after(one({ merges: [{ url, at: at(2), by: "dev-two", how: "github" }] }, [opened, nothing]));
+    const tail = merged.tickets[0]!.stretches.filter((s) => s.from >= (at(4, 1) - Date.parse(merged.tickets[0]!.sentAt)) / H - 1e-6);
+    expect(tail).toEqual([expect.objectContaining({ kind: "person", turn: "merge", who: "dev-two" })]);
+    // With no pull request, or only one added to another run's, it is still the person's turn to send it again.
+    expect(after(one({}, [nothing])).tickets[0]!.stretches.at(-1)).toMatchObject({ kind: "person", turn: "again" });
+    const added = run({ startedAt: at(6), endedAt: at(6, 1), pr: { url, openedAt: at(6, 1), added: true } });
+    expect(after(one({}, [added, nothing])).tickets[0]!.stretches.at(-1)).toMatchObject({ kind: "person", turn: "again" });
+    // A pull request merged before the run ended no longer waits: one of two, the other opened after.
+    const other = "https://github.com/example-org/backend/pull/8";
+    const later = run({ startedAt: at(3), endedAt: at(3, 1), repo: "example-org/backend", pr: { url: other, openedAt: at(3, 1), added: false } });
+    const both = after(one({ merges: [{ url, at: at(5), by: "dev-two", how: "github" }] }, [opened, nothing, later]));
+    const gap = both.tickets[0]!.stretches.find((s) => s.from >= (at(4, 1) - Date.parse(both.tickets[0]!.sentAt)) / H - 1e-6);
+    expect(gap).toMatchObject({ kind: "person", turn: "again" });
+  });
+
   it("is shipped only when every pull request its runs opened is merged: at the latest, by its person", () => {
     n = 0;
     const pr = (repo: string, k: number) => ({ url: `https://github.com/example-org/${repo}/pull/${k}`, openedAt: at(6, 1), added: false });
@@ -449,6 +540,62 @@ describe("past runs as the fill knows them", () => {
     const shipping = run({ startedAt: at(6), endedAt: at(6, 1), steps: false, stretches: [{ k: "working", from: at(6), to: at(6, 1) }], pr: { url: "https://github.com/example-org/web/pull/2", openedAt: at(6, 1), added: false } });
     const data = only([asking, shipping], [{ url: "https://github.com/example-org/web/pull/2", at: at(5), by: "dev-one", how: "github" }]);
     expect(data.headline).toMatchObject({ shipped: 1, handsOff: 0 });
+  });
+});
+
+describe("the flow's Open and Ready: Home's count of the team's board", () => {
+  const today = new Date(NOW).toISOString().slice(0, 10);
+  const dayAgo = (d: number) => new Date(at(d)).toISOString().slice(0, 10);
+  const home = (daysAgo: number, openTickets: number | null, ready: number | null) => ({
+    day: dayAgo(daysAgo),
+    home: { openTickets, ready, openPulls: 2, shippedWeek: 3, drafts: 0, oldestOpenAt: null, at: new Date(at(daysAgo)).toISOString() },
+  });
+  const board = (lines: InsightsDays | null, query: Partial<InsightsQuery> = {}) => {
+    const data = insightsOf({ rows: rows(), days: lines, query: { period: 30, ...query }, login: "dev-one", nowMs: NOW });
+    return Object.fromEntries(data.flow.filter((step) => step.stage === "open" || step.stage === "ready").map((step) => [step.stage, { now: step.now, board: step.board }]));
+  };
+
+  it("says the count, the day of the line it came from, and that it is uncut on Everyone with no filter", () => {
+    expect(board({ v: 1, days: [home(3, 9, 2), home(0, 12, 4)] })).toEqual({
+      open: { now: 12, board: { count: 12, day: today, cut: false } },
+      ready: { now: 4, board: { count: 4, day: today, cut: false } },
+    });
+    // The newest line may be days old: its day is said.
+    expect(board(days).open).toEqual({ now: 12, board: { count: 12, day: dayAgo(5), cut: false } });
+  });
+
+  it("says it is the whole team's on a cut view: one person's page, a repository, a model", () => {
+    for (const query of [{ mine: true }, { repo: "example-org/web" }, { model: "sonnet" }, { mine: true, repo: "example-org/backend" }] as Partial<InsightsQuery>[]) {
+      expect(board(days, query).open).toEqual({ now: 12, board: { count: 12, day: dayAgo(5), cut: true } });
+    }
+  });
+
+  it("is not cut on the own page of the team's only person, and is under their filters", () => {
+    const alone = (query: Partial<InsightsQuery>) =>
+      insightsOf({ rows: rows(), days, query: { period: 30, ...query }, login: "dev-one", nowMs: NOW, alone: true }).flow.find((step) => step.stage === "open")!.board;
+    expect(alone({ mine: true })).toEqual({ count: 12, day: dayAgo(5), cut: false });
+    expect(alone({ mine: true, repo: "example-org/web" })).toEqual({ count: 12, day: dayAgo(5), cut: true });
+    expect(alone({ mine: true, model: "sonnet" })).toEqual({ count: 12, day: dayAgo(5), cut: true });
+  });
+
+  it("is not counted, never a counted 0, with no line or a line Home could not count; an older count stands with its day", () => {
+    for (const lines of [null, { v: 1 as const, days: [] }, { v: 1 as const, days: [{ day: today, busiest: 2 }] }, { v: 1 as const, days: [home(0, null, null)] }]) {
+      // A page from before reads `now`: 0, as it always did.
+      expect(board(lines)).toEqual({ open: { now: 0, board: { count: null, day: null, cut: false } }, ready: { now: 0, board: { count: null, day: null, cut: false } } });
+    }
+    // Today's line could not count Open: the day before's count, with its day; Ready is today's.
+    expect(board({ v: 1, days: [home(1, 10, 1), home(0, null, 3)] })).toEqual({
+      open: { now: 10, board: { count: 10, day: dayAgo(1), cut: false } },
+      ready: { now: 3, board: { count: 3, day: today, cut: false } },
+    });
+  });
+
+  it("leaves the other steps as they are, and an answer without it reads", () => {
+    const data = answer();
+    expect(data.flow.filter((step) => step.board !== undefined).map((step) => step.stage)).toEqual(["open", "ready"]);
+    const before = JSON.parse(JSON.stringify(data)) as typeof data;
+    for (const step of before.flow) delete step.board;
+    expect(readInsights(before)).not.toBeNull();
   });
 });
 

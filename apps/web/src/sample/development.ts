@@ -4,6 +4,10 @@
  *
  * `?sample=` picks a case: `empty` (day 0, nothing of Autopilot's yet), `error`, `slow` or
  * `paused`. `kept`: ENG-904's questions were answered, and that answer's run did not start.
+ * `github-review`, `github-changes`, `github-changes-maybe`, `github-check`, `github-check-app` and `github-met`:
+ * what the merge rules set on the code host need of ENG-911's web pull request (github-rules.ts).
+ * `opened-as-app`, `github-behind` (Update branch) and `sign-in-to-merge`: merges and pull
+ * requests in each person's own name (as-you.ts).
  */
 import type {
   CommitRow,
@@ -20,13 +24,40 @@ import type {
   TeamTicketRow,
   TicketRow,
 } from "../api/types";
-import { REPO_QUESTION, codexCostUsd, pullOverWords, usageTotal, type SessionUsage } from "@autopilot/core/screens";
+import { MERGE_AS_WORDS, REPO_QUESTION, codexCostUsd, pullOverWords, usageTotal, type SessionUsage } from "@autopilot/core/screens";
 import { REPO_CHECKING, REPO_CHECK_ASKS, sampleRepoAsk } from "./repo-check";
 import { CONFLICTED, sampleConflicts, sampleFix, sampleFixWord, sampleMergeFix, sampleMergedAfterFix } from "./conflicts";
 import { sampleExplain, sampleExplanations } from "./explained";
 import { withSampleChecks } from "./pull-check";
+import { sampleBehind, sampleCannotAct, sampleMergeAsYou, sampleUpdateBranch, withAsYou } from "./as-you";
+import { sampleCheckFailed, sampleRules } from "./github-rules";
 import { sampleChanges, sampleCounts, sampleFiles } from "./files";
-import { ago, backlog, gates, pullUrl, sampleStartedAnyway, tickets } from "./home";
+import { ago, backlog, gates, pullUrl, sampleStartedAnyway, sampleStartedOver, tickets } from "./home";
+import { sampleRunAuto } from "./settings";
+
+/**
+ * Settings, Runs' "Merge automatically" in the samples (`?sample=auto-merge`, `auto-all`): ENG-893
+ * was merged by Autopilot by itself, in sample-approver's name; ENG-911 waits: Codex asked for
+ * changes on its open pull request; and ENG-902 stays for a person: Codex approved it before the
+ * switch was turned on. With `?sample=auto-record`, ENG-902's approval is in Codex's comment on
+ * the code host only, not on Autopilot's own record, as for every pull request reviewed before
+ * the record was kept.
+ */
+const AUTO_MERGED = "ENG-893";
+const autoWaits = (key: string, scenario: string | null): string | undefined =>
+  key === "ENG-911"
+    ? "Codex asked for changes."
+    : key === "ENG-902"
+      ? // Conflicted but in `auto-merge` and `auto-record` (conflicts.ts), where it has none.
+        scenario === "auto-merge"
+        ? "Codex approved it before Merge automatically was turned on: it waits for a person."
+        : scenario === "auto-record"
+          ? "Codex's approval is not on Autopilot's own record: it waits for a person."
+          : "It conflicts with its base branch."
+      : undefined;
+const autoMergeOn = (scenario: string | null) => sampleRunAuto(scenario).autoMerge;
+const autoMergedOf = (key: string, scenario: string | null) =>
+  key === AUTO_MERGED && autoMergeOn(scenario) ? { as: "sample-approver", at: ago(1 * HOUR) } : undefined;
 import type { SampleAnswer, SampleRoute } from "./registry";
 
 const MINUTE = 60_000;
@@ -58,6 +89,9 @@ function sha(seed: number): string {
   }
   return out;
 }
+
+/** A sample pull request's head commit, as the ticket's page has it: the Reviews card names it. */
+export const sampleSha = (pullNumber: number): string => sha(pullNumber);
 
 /** Where a part stands, from the ticket's state and its pull request. */
 function stageOf(row: TicketRow, repo: RepoKey, state: "open" | "merged" | "closed" | null, index: number, current: number): PartStage {
@@ -119,7 +153,10 @@ function features(scenario: string | null): FeatureRow[] {
     title: row.title,
     url: row.url,
     status: row.status,
-    parts: partsOf(row),
+    parts: partsOf(row).map((part) => {
+      const auto = part.pull?.state === "merged" ? autoMergedOf(row.key, scenario) : undefined;
+      return auto ? { ...part, autoMerged: auto } : part;
+    }),
     next: nextOf(row),
     updatedAt: row.updatedAt,
     ...(row.conflicts ? { conflicts: row.conflicts } : {}),
@@ -141,12 +178,16 @@ function pulls(scenario: string | null): OpenPullRow[] {
               draft: false,
               author: { kind: "agent", login: "example-autopilot", you: false },
               ticketKey: row.key,
-              checks: part.stage === "checks_running" ? "running" : "passed",
+              checks: part.stage === "checks_running" ? "running" : sampleCheckFailed(row.key, part.repo, scenario) ? "failed" : "passed",
               checksStale: false,
               review: part.stage === "checks_running" ? "none" : "approved",
               reviewBy: part.stage === "checks_running" ? null : "codex",
               openedAt: row.updatedAt,
               headSha: sha(part.pull.number),
+              // What the merge rules say of it (github-rules.ts), in Merge's place.
+              ...rulesOnRow(row.key, part.repo, scenario),
+              // Behind its base branch (as-you.ts).
+              ...(sampleBehind(row.key, part.repo, part.pull, scenario)?.blocks ? { githubBlocks: sampleBehind(row.key, part.repo, part.pull, scenario)!.blocks! } : {}),
             },
           ]
         : [],
@@ -187,6 +228,29 @@ function pulls(scenario: string | null): OpenPullRow[] {
     },
   ];
   return [...agent, ...people];
+}
+
+/** What the Pull requests tab says of a sample row where the merge rules would not let it merge. */
+function rulesOnRow(key: string, repo: RepoKey, scenario: string | null): Pick<OpenPullRow, "githubBlocks" | "method"> {
+  const github = sampleRules(key, repo, scenario);
+  return {
+    ...(github.blocks !== null ? { githubBlocks: github.blocks } : {}),
+    ...(github.method !== "merge" ? { method: github.method } : {}),
+  };
+}
+
+/** An open pull request's row with what the merge rules need of it: a required check that failed shows in its checks too. */
+function withRules(row: FeatureRepoRow, key: string, scenario: string | null): FeatureRepoRow {
+  if (row.pull?.state !== "open") return row;
+  const github = sampleBehind(key, row.repo, row.pull, scenario) ?? sampleRules(key, row.repo, scenario);
+  if (!sampleCheckFailed(key, row.repo, scenario) || row.evidence === null) return { ...row, github };
+  return {
+    ...row,
+    github,
+    checks: "failed",
+    checksNote: "1 of 2 passed, 1 failed",
+    evidence: { ...row.evidence, checks: row.evidence.checks.map((check) => (check.name === "typecheck" ? { ...check, state: "failed" } : check)) },
+  };
 }
 
 function teamTickets(scenario: string | null): TeamTicketRow[] {
@@ -385,7 +449,7 @@ function detail(key: string, scenario: string | null): FeatureDetail | null {
     : twoPulls
       ? feature.parts.map((part) => (part.pull ? { ...part, stage: "ready_to_merge" as const, pull: { ...part.pull, state: "open" as const } } : part))
       : feature.parts;
-  const repos = shownParts.map((part, index) => repoRow(feature, part, index));
+  const repos = shownParts.map((part, index) => withAsYou(withRules(repoRow(feature, part, index), key, scenario), key, scenario));
   // The repository check that asks which repository (repo-check.ts): its question is the page's ask card.
   const repoAsking = key === REPO_CHECK_ASKS.key;
   const checking = key === REPO_CHECKING.key;
@@ -394,21 +458,28 @@ function detail(key: string, scenario: string | null): FeatureDetail | null {
   // As the server does it: every open pull request, in the plan's order, or none until each may be merged.
   const open = repos.filter((row) => row.pull?.state === "open");
   const waiting = open.find((row) => row.checks !== "passed" && row.checks !== "none");
+  // The merge rules set on the code host come before Autopilot's own (github-rules.ts).
+  const ruled = open.find((row) => row.github?.blocks);
   // Linear marks a ticket Done when its first pull request merges: a merged one may have parts open.
   // As the server's merge gate: not once a part was closed without merging.
   const doneEarly = feature.status === "merged" && open.length > 0 && !repos.some((row) => row.pull?.state === "closed");
   // ENG-902's other states (conflicts.ts): no merge on offer while checks run, or a check that failed.
   const conflicted = key === CONFLICTED;
-  const mergeWait =
+  const waitedOn =
     open.length === 0
       ? null
       : feature.status !== "needs_you" && !doneEarly
         ? "Autopilot is working on it."
         : conflicted && scenario === "no-merge"
           ? `backend #${open[0]!.pull!.number}: Checks are still running: build.`
-          : waiting
-            ? `${waiting.repo} #${waiting.pull!.number}: ${waiting.checks === "failed" ? "A check failed: test." : "Checks are still running: build."}`
-            : null;
+          : ruled
+            ? `${ruled.repo} #${ruled.pull!.number}: ${ruled.github!.blocks}`
+            : waiting
+              ? `${waiting.repo} #${waiting.pull!.number}: ${waiting.checks === "failed" ? "A check failed: test." : "Checks are still running: build."}`
+              : null;
+  // Merge goes out in the reader's name: where Autopilot cannot act as them, it is not offered (as-you.ts).
+  const cannotAct = waitedOn === null && open.length > 0 ? sampleCannotAct(scenario) : null;
+  const mergeWait = cannotAct !== null ? MERGE_AS_WORDS[cannotAct] : waitedOn;
   const failedChecks = conflicted && scenario === "checks-failed" ? { failedChecks: ["test"], failedCheckIds: ["run:7001"] } : {};
   const merge =
     mergeWait === null
@@ -418,28 +489,34 @@ function detail(key: string, scenario: string | null): FeatureDetail | null {
           sha: row.pull!.headSha,
           ...(row.checks === "none" ? { noChecks: true } : {}),
           ...failedChecks,
+          ...(row.github && row.github.method !== "merge" ? { method: row.github.method } : {}),
         }))
       : [];
   // A fix of its conflicts under way makes it an agent's work, its merge still on offer, as the server has it.
   const fixWord = sampleFixWord(key, Date.now(), scenario);
-  // A held ticket has had no run (held.ts on the server).
-  const runs = feature.held || feature.status === "queued" ? [] : runsOf(feature, scenario);
+  // A held ticket has had no run (held.ts on the server). One started over keeps its earlier runs.
+  const overAt = sampleStartedOver.get(key);
+  const runs = feature.held || (feature.status === "queued" && overAt === undefined) ? [] : runsOf(feature, scenario);
   const questions = repoAsking
     ? [REPO_QUESTION]
     : asking
       ? ["How long should an export be kept?", "Should a failed export email the person who asked?", "May members export, or admins only?"]
       : [];
+  // Merge automatically: what holds ENG-911 and ENG-902 back, by Merge, while the switch is on.
+  const waitsFor = autoWaits(key, scenario);
+  const autoMerge = autoMergeOn(scenario) && merge.length > 0 ? (waitsFor !== undefined ? { waits: waitsFor, on: null, as: null } : { waits: null, on: null, as: "sample-approver" }) : null;
+  const autoMerged = autoMergedOf(key, scenario);
   return {
     key,
     title: feature.title,
     url: feature.url,
     status: fixWord !== null ? "agent_working" : stoppedOnPull ? "failed" : feature.status,
-    state: feature.status === "merged" ? "Done" : feature.status === "queued" ? "Todo" : "In Progress",
+    state: feature.status === "merged" ? "Done" : feature.status === "queued" && overAt === undefined ? "Todo" : "In Progress",
     ...(fixWord !== null ? { conflicts: fixWord } : feature.conflicts ? { conflicts: feature.conflicts } : {}),
     ...(feature.held ? { held: feature.held } : {}),
     doneEarly,
     longThread: false,
-    repos,
+    repos: autoMerged ? repos.map((row) => (row.pull?.state === "merged" ? { ...row, autoMerged } : row)) : repos,
     thread: [
       // The repository check's choice, a line for each repository; none while it checks or asks.
       ...(repoAsking || checking
@@ -477,11 +554,41 @@ function detail(key: string, scenario: string | null): FeatureDetail | null {
               at: ago(3 * HOUR),
             },
           ]),
+      // Its start over, as the server reads it back from its note.
+      ...(overAt === undefined
+        ? []
+        : [
+            {
+              id: `${key}-start-over`,
+              kind: "start_over" as const,
+              who: { kind: "person" as const, name: "sample-approver", avatarUrl: null },
+              text: "",
+              items: [],
+              at: new Date(overAt).toISOString(),
+            },
+          ]),
+      // Merged by Autopilot by itself, as the server tells it.
+      ...repos.flatMap((row) =>
+        autoMerged && row.pull?.state === "merged"
+          ? [
+              {
+                id: `${key}-auto-merge-${row.pull.number}`,
+                kind: "merged" as const,
+                who: { kind: "agent" as const, name: "Autopilot", avatarUrl: null },
+                text: `Autopilot merged it in ${autoMerged.as}'s name, once Codex had approved the code and its checks had passed. Nobody pressed Merge.`,
+                items: [],
+                at: autoMerged.at,
+                merged: { repo: row.pull.repo, number: row.pull.number, as: autoMerged.as },
+              },
+            ]
+          : [],
+      ),
     ],
     runs,
     questions,
     stopped: stoppedOnPull ? "The run could not finish." : gate?.kind === "blocked" ? gate.detail : null,
     account: stoppedOnPull ? FOLLOW_UP_ACCOUNT : gate?.kind === "blocked" ? SAMPLE_ACCOUNT : null,
+    ...(autoMerge ? { autoMerge } : {}),
     afterStop: stoppedOnPull
       ? {
           repo: FULL.web,
@@ -498,6 +605,10 @@ function detail(key: string, scenario: string | null): FeatureDetail | null {
       requestChanges: feature.status === "needs_you" && open.length > 0 && !stoppedOnPull,
       retry: gate?.kind === "blocked" || stoppedOnPull,
       drop: gate?.kind === "blocked" || asking || stoppedOnPull,
+      // ENG-899 stopped with no pull request: it may start over. ENG-901's pull request is open: not yet.
+      startOver: gate?.kind === "blocked" && open.length === 0 && !stoppedOnPull,
+      startOverWait: stoppedOnPull ? "web #12 is open: merge or close it first." : null,
+      ...(cannotAct !== null ? { asYou: cannotAct } : {}),
     },
     ages: { linear: ago(20_000), github: open.length > 0 ? ago(45_000) : null, readiness: ago(3 * MINUTE) },
     generatedAt: ago(3 * MINUTE),
@@ -768,10 +879,21 @@ export const DEVELOPMENT_SAMPLES: readonly SampleRoute[] = [
         if (scenario === "paused") return { status: 409, body: { error: "Autopilot is paused" } };
         if (!detail(params.key ?? "", scenario)) return { status: 404, body: { error: "no such ticket" } };
         if (scenario === "error") return { status: 502, body: { error: "upstream", connector: "Linear" } };
+        // Request changes sent before, with ticked findings that did not fit: Autopilot is starting on it.
+        if (kind === "request-changes" && ticked && scenario === "sent-before") return { status: 200, body: { ok: true, restarted: false, starting: true, left: 2 } };
         return { status: 200, body: { ok: true, restarted: true } };
       },
     }),
   ),
+  {
+    method: "POST",
+    path: "/api/features/:key/update-branch",
+    answer({ params, body, scenario }) {
+      const found = detail(params.key ?? "", scenario);
+      if (!found) return { status: 404, body: { error: "no such ticket" } };
+      return sampleUpdateBranch(found.key, body, found.repos, scenario);
+    },
+  },
   {
     method: "POST",
     path: "/api/features/:key/start-anyway",
@@ -782,6 +904,25 @@ export const DEVELOPMENT_SAMPLES: readonly SampleRoute[] = [
       if (!detail(key, scenario)?.held) return { status: 404, body: { error: "the ticket is not held" } };
       sampleStartedAnyway.add(key);
       return { status: 200, body: { ok: true } };
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/features/:key/start-over",
+    answer({ params, body, scenario }) {
+      const key = params.key ?? "";
+      const postKey = typeof body === "object" && body !== null ? (body as { key?: unknown }).key : undefined;
+      if (typeof postKey !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(postKey)) return { status: 400, body: { error: "send the post's key" } };
+      if (scenario === "paused") return { status: 409, body: { error: "Autopilot is paused" } };
+      // Pressed again: its note was written the first time, and nothing is written twice.
+      if (sampleStartedOver.has(key)) return { status: 200, body: { ok: true, restarted: true } };
+      const found = detail(key, scenario);
+      if (!found) return { status: 404, body: { error: "no such ticket" } };
+      if (found.can.startOverWait) return { status: 409, body: { error: "a pull request of this ticket is open: merge or close it first" } };
+      if (found.can.startOver !== true) return { status: 409, body: { error: "the ticket has not stopped" } };
+      if (scenario === "error") return { status: 502, body: { error: "upstream", connector: "Linear" } };
+      sampleStartedOver.set(key, Date.now());
+      return { status: 200, body: { ok: true, restarted: true } };
     },
   },
   {
@@ -797,6 +938,9 @@ export const DEVELOPMENT_SAMPLES: readonly SampleRoute[] = [
     method: "POST",
     path: "/api/pulls/merge",
     answer({ body, scenario }) {
+      // Merge goes out in the reader's name: where Autopilot cannot act as them, nothing merges.
+      const cannot = sampleMergeAsYou(scenario);
+      if (cannot !== null) return { status: 200, body: cannot };
       if (scenario === "error") {
         return { status: 200, body: { merged: false, reason: "It cannot be merged: the base branch moved." } };
       }

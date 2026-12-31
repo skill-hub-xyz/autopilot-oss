@@ -108,7 +108,7 @@ describe("Settings → Skills", () => {
     expect(toggle(/ap-feature/).disabled).toBe(true);
     expect(toggle(/ap-bug/).checked).toBe(true);
     expect(pill("Default skill").value).toBe("ap-feature");
-    expect(pill("Author's model").value).toBe("claude-opus-5-5");
+    expect(pill("Author's model").value).toBe("claude-opus-5-6");
     expect(pill("Author's effort").value).toBe("max");
     expect(pill("Plan reviewer's model").value).toBe("default");
     expect(pill("Plan reviewer's effort").value).toBe("high");
@@ -121,6 +121,18 @@ describe("Settings → Skills", () => {
     expect(screen.getByText("What the Send sheet starts with. Each ticket can pick another.")).toBeTruthy();
     expect(saveButton()).toHaveProperty("disabled", true);
     expect(screen.getByText(/^Nobody has changed these, so they are the defaults\./)).toBeTruthy();
+  });
+
+  it("shows an author saved on a model no longer offered as the model that took its place, with nothing to save", async () => {
+    // As a server from before sends it: Sonnet 5.5 at high, kept before the upgrade.
+    const before = data();
+    before.repos[1] = { ...before.repos[1]!, settings: { ...mobileSettings(), bindings: { ...mobileSettings().bindings, author: { model: "claude-sonnet-5-5", effort: "high" } } } };
+    await openSkills({ [`GET ${KEY}`]: { status: 200, body: before } });
+    fireEvent.change(pill("Repository"), { target: { value: "example-org/example-mobile" } });
+    expect(pill("Author's model").value).toBe("claude-sonnet-5-6");
+    expect(pill("Author's effort").value).toBe("high");
+    expect([...pill("Author's model").options].map((option) => option.textContent)).toEqual(["Opus 5.6", "Sonnet 5.6", "Haiku 5.5"]);
+    expect(saveButton()).toHaveProperty("disabled", true);
   });
 
   it("switches to another repository and shows what it keeps", async () => {
@@ -141,7 +153,7 @@ describe("Settings → Skills", () => {
       off: ["ap-bug"],
       defaultSkill: "ap-feature",
       bindings: {
-        author: { model: "claude-sonnet-5-5", effort: "high" },
+        author: { model: "claude-sonnet-5-6", effort: "high" },
         planReviewer: { model: "default", effort: "medium" },
         codeReviewer: { model: "default", effort: "xhigh" },
       },
@@ -152,7 +164,7 @@ describe("Settings → Skills", () => {
     answer.repos[0] = { ...answer.repos[0]!, settings: saved, savedBy: "sample-approver", savedAt: ago(0), revision: "backend-2" };
     const calls = await openSkills({ [`GET ${KEY}`]: { status: 200, body: data() }, [`PUT ${KEY}`]: { status: 200, body: answer } });
     fireEvent.click(toggle(/ap-bug/));
-    fireEvent.change(pill("Author's model"), { target: { value: "claude-sonnet-5-5" } });
+    fireEvent.change(pill("Author's model"), { target: { value: "claude-sonnet-5-6" } });
     fireEvent.change(pill("Author's effort"), { target: { value: "high" } });
     fireEvent.change(pill("Plan reviewer's effort"), { target: { value: "medium" } });
     fireEvent.change(pill("Code reviewer's effort"), { target: { value: "xhigh" } });
@@ -179,6 +191,8 @@ describe("Settings → Skills", () => {
       committedAt: ago(DAY),
       addedBy: "dev-lee",
       addedAt: ago(DAY),
+      // Which add of the name it is: the form sends it back with the switch, so a later add of the name is never switched on by it.
+      id: "0123456789abcdef",
       on: [],
       programs: 1,
     };
@@ -193,7 +207,13 @@ describe("Settings → Skills", () => {
     fireEvent.click(imported());
     fireEvent.click(saveButton());
     await screen.findByRole("status");
-    expect(put(calls)).toEqual([{ repo: "example-org/example-backend", settings: { ...data().repos[0]!.settings, imported: ["safe-migrations"] }, revision: "backend-1" }]);
+    expect(put(calls)).toEqual([
+      {
+        repo: "example-org/example-backend",
+        settings: { ...data().repos[0]!.settings, imported: ["safe-migrations"], importedIds: { "safe-migrations": "0123456789abcdef" } },
+        revision: "backend-1",
+      },
+    ]);
     expect(imported().checked).toBe(true);
   });
 
@@ -234,7 +254,8 @@ describe("Settings → Skills", () => {
     ).toBeTruthy();
     fireEvent.click(saveButton());
     await waitFor(() => expect(put(calls)).toHaveLength(1));
-    expect(put(calls)[0].settings).toEqual({ ...defaultRepoSkillSettings(), imported: ["safe-migrations"], defaultImport: "safe-migrations" });
+    // A row from before ids names its add by when it was added.
+    expect(put(calls)[0].settings).toEqual({ ...defaultRepoSkillSettings(), imported: ["safe-migrations"], importedIds: { "safe-migrations": read.imported![0]!.addedAt }, defaultImport: "safe-migrations" });
 
     // Choosing one of Autopilot's changes the rubrics and takes the import out of the default.
     fireEvent.change(pill("Default skill"), { target: { value: "ap-bug" } });

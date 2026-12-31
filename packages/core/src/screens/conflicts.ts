@@ -20,11 +20,8 @@ export interface ConflictsClaude {
   effort: ClaudeEffort;
 }
 
-/**
- * What a fix runs on unless the person picks: Sonnet 5.5 at high effort. Putting two changes
- * together is small work next to a ticket; Opus is there to pick when a conflict is hard.
- */
-export const CONFLICTS_CLAUDE: Readonly<ConflictsClaude> = { model: "claude-sonnet-5-5", effort: "high" };
+// What a fix runs on unless the person picks is CONFLICTS_CLAUDE, beside the models in claude.ts:
+// Sonnet 5.6 at high effort.
 
 /**
  * How long each part of a fix's report may be, in characters, and how many entries it may have.

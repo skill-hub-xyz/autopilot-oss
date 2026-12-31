@@ -1,8 +1,9 @@
-import { LINK_LINEAR_REFUSED, OWN_TOKEN_REFUSED, TOKEN_WELCOME_DISMISS_PATH } from "@autopilot/core/screens";
+import { GITHUB_DISCONNECT_PATH, GITHUB_DISCONNECT_REFUSED, LINK_LINEAR_REFUSED, OWN_TOKEN_REFUSED, TOKEN_WELCOME_DISMISS_PATH } from "@autopilot/core/screens";
 import { ApiError, apiGet, apiPost } from "../../api/client";
 import type {
   AccountData,
   DroppedLink,
+  GitHubDisconnected,
   EmailsAccess,
   LinearChoices,
   LinearLink,
@@ -12,6 +13,7 @@ import type {
   MembersAccess,
   OwnClaudeToken,
   OwnTokenSaid,
+  PersonGitHub,
   TeamData,
   TokenWelcome,
   TeamPerson,
@@ -101,6 +103,15 @@ export const isOwnToken = (value: unknown): value is OwnClaudeToken =>
   (value.without === "shared" || value.without === "waits") &&
   (value.canSave === "yes" || value.canSave === "no-permission" || value.canSave === "no-bucket");
 
+/** Whether Autopilot acts as the person on GitHub, as Your account shows it: never the permission itself. */
+export const isPersonGitHub = (value: unknown): value is PersonGitHub =>
+  isRecord(value) &&
+  (value.state === "connected" || value.state === "not-connected" || value.state === "sign-in-again") &&
+  textOrNull(value.login) &&
+  textOrNull(value.since) &&
+  (value.check === null || (isRecord(value.check) && typeof value.check.at === "string" && typeof value.check.ok === "boolean")) &&
+  (value.canKeep === "yes" || value.canKeep === "no-permission" || value.canKeep === "no-place");
+
 const isAccount = (body: unknown): body is AccountData =>
   isRecord(body) &&
   isPerson(body.me) &&
@@ -108,6 +119,7 @@ const isAccount = (body: unknown): body is AccountData =>
   Array.isArray(body.admins) &&
   body.admins.every((one) => isRecord(one) && typeof one.login === "string" && textOrNull(one.name)) &&
   (body.claude === undefined || isOwnToken(body.claude)) &&
+  (body.github === undefined || isPersonGitHub(body.github)) &&
   typeof body.generatedAt === "string";
 
 const isLinked = (body: unknown): body is LinkLinearResult => isRecord(body) && body.ok === true && isPerson(body.person);
@@ -147,6 +159,11 @@ export const removeOwnToken = () => apiPost("/api/settings/account/claude-token/
 
 /** One small worker task that reads their token as their runs do, and asks Claude for one word. */
 export const testOwnToken = () => apiPost("/api/settings/account/claude-token/test", {}, isTestStarted, OWN_TOKEN_REFUSED);
+
+const isDisconnected = (body: unknown): body is GitHubDisconnected => isRecord(body) && typeof body.said === "string";
+
+/** Stops Autopilot acting as the signed-in person on GitHub: theirs alone. */
+export const disconnectGitHub = () => apiPost(GITHUB_DISCONNECT_PATH, {}, isDisconnected, GITHUB_DISCONNECT_REFUSED);
 
 /** Home's welcome for the person's own token (TokenWelcome), checked: Home shows none that is not one. */
 export const isTokenWelcome = (value: unknown): value is TokenWelcome =>

@@ -14,8 +14,9 @@ import { redact } from "./redact";
  *
  * One source for each piece. The answers, the notes and the ticket's text as each run read it are
  * kept in the ticket's ledger in the bucket (`config/tickets/<ticket>/history.json`): it outlives a
- * container, a session (28 days) and the transcripts (30 days). How a run ended is the ticket's own
- * record, Autopilot's notes in Linear: it is read from there, never copied into the ledger.
+ * container, a session (28 days) and the transcripts (30 days). How a run ended is in Autopilot's
+ * notes on the ticket, kept in its own record of them (own-notes.ts in the API), of which Linear
+ * has a copy as a timeline: it is read from the record, never copied into the ledger.
  *
  * Browser-safe: the control function writes and reads the ledger, the worker reads the handover.
  */
@@ -83,8 +84,11 @@ export function ledgerKey(ticket: string): string {
 
 /** What the ledger keeps, oldest first. */
 export type LedgerEntry =
-  /** The person's answer to what a run's session asked, with the ask: questions, or a plan. */
-  | { kind: "answer"; runId: string; at: string; ask: Ask; answer: AskAnswer; by: string; cut?: true }
+  /**
+   * The person's answer to what a run's session asked, with the ask: questions, or a plan. `auto`:
+   * Autopilot gave it by itself (Settings, Runs), and no person did.
+   */
+  | { kind: "answer"; runId: string; at: string; ask: Ask; answer: AskAnswer; by: string; cut?: true; auto?: true }
   /** What a run left for the ticket's next run (its report's notes). */
   | { kind: "notes"; runId: string; at: string; text: string }
   /** The ticket's title and description as a run read them, kept when they differ from the last kept. */
@@ -110,7 +114,16 @@ export function readLedgerEntry(value: unknown): LedgerEntry | null {
     if (!record) return null;
     const short = shortenAnswer(record.answer);
     const shortened = short.cut || value.cut === true;
-    return { kind: "answer", runId, at, ask, answer: short.answer, by: record.by, ...(shortened ? { cut: true as const } : {}) };
+    return {
+      kind: "answer",
+      runId,
+      at,
+      ask,
+      answer: short.answer,
+      by: record.by,
+      ...(shortened ? { cut: true as const } : {}),
+      ...(value.auto === true ? { auto: true as const } : {}),
+    };
   }
   if (value.kind === "notes") {
     if (typeof value.text !== "string" || value.text.trim() === "") return null;
@@ -194,6 +207,8 @@ export interface HandedAnswer {
    * has their start. The whole is in TicketHistory.whole when it was handed.
    */
   cut?: true;
+  /** Autopilot took Claude's recommended answers by itself (Settings, Runs): no person answered. */
+  auto?: true;
 }
 
 /** The whole of a long answer, as the run is handed it besides the history (TicketHistory.whole). */
@@ -208,6 +223,8 @@ export interface HandedPlan {
   at: string;
   by: string;
   plan: AskPlan;
+  /** Autopilot approved it by itself, once Codex had reviewed it (Settings, Runs): no person did. */
+  auto?: true;
   /** The ticket as the run that made the plan read it, when it reads differently now. */
   changedFrom?: { title: string; description: string };
 }
@@ -269,7 +286,7 @@ export function handover(
   let plan: HandedPlan | undefined;
   if (approved && approved.ask.kind === "plan") {
     const { review: _review, ...steps } = approved.ask.plan;
-    plan = { runId: approved.runId, at: approved.at, by: approved.by, plan: steps };
+    plan = { runId: approved.runId, at: approved.at, by: approved.by, plan: steps, ...(approved.auto ? { auto: true as const } : {}) };
     // The ticket as the plan's run read it: its own entry, or the last one kept before the plan.
     const tickets = entries.filter((entry): entry is Extract<LedgerEntry, { kind: "ticket" }> => entry.kind === "ticket");
     const then =
@@ -284,7 +301,7 @@ export function handover(
   const history: TicketHistory = {
     answered: answers
       .filter((entry) => entry !== approved && !(entry.answer.kind === "plan" && entry.answer.approved))
-      .map(({ runId: from, at, by, ask, answer, cut: short }) => ({ runId: from, at, by, ask, answer, ...(short ? { cut: short } : {}) })),
+      .map(({ runId: from, at, by, ask, answer, cut: short, auto }) => ({ runId: from, at, by, ask, answer, ...(short ? { cut: short } : {}), ...(auto ? { auto } : {}) })),
     ...(plan ? { plan } : {}),
     notes: entries
       .filter((entry): entry is Extract<LedgerEntry, { kind: "notes" }> => entry.kind === "notes")
@@ -325,9 +342,17 @@ export function readHistory(value: unknown): TicketHistory | undefined {
   for (const one of list(value.answered)) {
     if (!isRecord(one) || typeof one.runId !== "string" || !RUN_ID.test(one.runId) || !isTime(one.at)) continue;
     if (typeof one.by !== "string" || !LOGIN.test(one.by)) continue;
-    const entry = readLedgerEntry({ kind: "answer", runId: one.runId, at: one.at, ask: one.ask, answer: one.answer, by: one.by, cut: one.cut });
+    const entry = readLedgerEntry({ kind: "answer", runId: one.runId, at: one.at, ask: one.ask, answer: one.answer, by: one.by, cut: one.cut, auto: one.auto });
     if (entry?.kind === "answer") {
-      answered.push({ runId: entry.runId, at: entry.at, by: entry.by, ask: entry.ask, answer: entry.answer, ...(entry.cut ? { cut: entry.cut } : {}) });
+      answered.push({
+        runId: entry.runId,
+        at: entry.at,
+        by: entry.by,
+        ask: entry.ask,
+        answer: entry.answer,
+        ...(entry.cut ? { cut: entry.cut } : {}),
+        ...(entry.auto ? { auto: entry.auto } : {}),
+      });
     }
   }
   let plan: HandedPlan | undefined;
@@ -335,7 +360,7 @@ export function readHistory(value: unknown): TicketHistory | undefined {
   if (isRecord(given) && typeof given.runId === "string" && RUN_ID.test(given.runId) && isTime(given.at) && typeof given.by === "string" && LOGIN.test(given.by)) {
     const read = readAsk({ askId: "a000000000000", kind: "plan", plan: given.plan });
     if (read?.kind === "plan") {
-      plan = { runId: given.runId, at: given.at, by: given.by, plan: read.plan };
+      plan = { runId: given.runId, at: given.at, by: given.by, plan: read.plan, ...(given.auto === true ? { auto: true as const } : {}) };
       const from = given.changedFrom;
       if (isRecord(from) && typeof from.title === "string" && typeof from.description === "string") {
         plan.changedFrom = { title: cut(from.title, HISTORY_LIMITS.title), description: cut(from.description, HISTORY_LIMITS.description) };

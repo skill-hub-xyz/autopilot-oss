@@ -192,9 +192,9 @@ describe("roles and their bindings", () => {
     codeReviewer,
   });
 
-  it("default to Opus 5.5 at max writing, and Codex at high effort reviewing", () => {
-    expect(DEFAULT_BINDINGS.author).toEqual({ model: "claude-opus-5-5", effort: "max" });
-    expect(bindingName(DEFAULT_BINDINGS.author)).toBe("Opus 5.5 · Max effort");
+  it("default to Opus 5.6 at max writing, and Codex at high effort reviewing", () => {
+    expect(DEFAULT_BINDINGS.author).toEqual({ model: "claude-opus-5-6", effort: "max" });
+    expect(bindingName(DEFAULT_BINDINGS.author)).toBe("Opus 5.6 · Max effort");
     expect(bindingName(DEFAULT_BINDINGS.planReviewer)).toBe("Codex · High effort");
     expect(bindingsRefusal(DEFAULT_BINDINGS, false)).toBeNull();
   });
@@ -211,7 +211,9 @@ describe("roles and their bindings", () => {
     expect(bindingsRefusal(withReviewers(codex, sonnet), false)).toMatch(/code reviewer is a Claude model/);
     // Allowed, the kind passes, and Claude as a reviewer is still not built.
     expect(bindingsRefusal(withReviewers(sonnet), true)).toMatch(/Claude cannot review yet/);
-    expect(bindingsRefusal(withReviewers({ model: "claude-opus-5-5", effort: "low" }), true)).toMatch(/same model as the author/);
+    expect(bindingsRefusal(withReviewers({ model: "claude-opus-5-6", effort: "low" }), true)).toMatch(/same model as the author/);
+    // An earlier Opus is another model, as kept: Claude as a reviewer is what is refused.
+    expect(bindingsRefusal(withReviewers({ model: "claude-opus-5-5", effort: "low" }), true)).toMatch(/Claude cannot review yet/);
     expect(bindingsRefusal({ ...withReviewers(codex), author: { model: "default", effort: "high" } }, false)).toMatch(/author must be a Claude model/);
   });
 

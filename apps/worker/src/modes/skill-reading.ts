@@ -14,7 +14,7 @@ import {
   type CodexReading,
   type ReadingFailure,
 } from "@autopilot/core";
-import { CODEX_EFFORT, runCodex } from "../codex";
+import { CODEX_EFFORT, CODEX_LIMIT, runCodex } from "../codex";
 import { prepareNoTools } from "../codex-no-tools";
 import { newMark, type ReviewNote } from "../prompt";
 import { UsageTally } from "../usage";
@@ -63,7 +63,7 @@ export function answerJson(text: string): unknown {
 
 /** Why Codex did not run, as one of the reading's failures. */
 function failureOf(review: Extract<ReviewNote, { ran: false }>): ReadingFailure {
-  if (/usage limit|rate limit|quota|429|too many requests/i.test(review.reason)) return "limit";
+  if (CODEX_LIMIT.test(review.reason)) return "limit";
   if (/did not answer in time|printed nothing/i.test(review.reason)) return "timeout";
   return "failed";
 }
@@ -140,6 +140,8 @@ export async function runSkillReading(ctx: TaskContext): Promise<number> {
       log,
       usage: { tally: usage, step: "skill_reading" },
       extraArgs: noTools,
+      // Outside text: a failure logs fixed words only.
+      outsideText: true,
     });
     if (ctx.reviewer.uid !== undefined) {
       await ctx.exec("pkill", ["-KILL", "-U", String(ctx.reviewer.uid)], { env, timeoutMs: 10_000 }).catch(() => undefined);

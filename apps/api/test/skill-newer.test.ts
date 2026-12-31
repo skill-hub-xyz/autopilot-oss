@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   IMPORTED_KEY,
+  IMPORT_SAID,
   repositories,
   NEWER_KEY,
   NEWER_SAID,
@@ -74,7 +75,7 @@ function bucket(deps: Deps) {
     downloadUrl: async () => "https://example.com/download",
   };
   deps.ui.objects = objects;
-  return { kept, get: (key: string) => kept.get(key)?.value, writes: () => writes };
+  return { kept, get: (key: string) => kept.get(key)?.value, put, writes: () => writes };
 }
 
 /* ------------------------------------------------------------------ a made-up GitHub with two versions */
@@ -234,8 +235,8 @@ describe("the tick looks for a newer version", () => {
     expect((await rowOf(deps)).newer).toEqual({ commit: NEW, at: "2026-12-09T10:00:00.000Z" });
     const page = (await call<SkillReadingData>(deps, "GET", "/api/settings/skills/imported/safe-migrations")).body;
     expect(page.newer).toEqual({ commit: NEW, at: "2026-12-09T10:00:00.000Z" });
-    // The tick fetches no file and starts no reading.
-    expect(gh.asked.some((one) => one.url.pathname.includes("/git/"))).toBe(false);
+    // The tick fetches no file and starts no reading: it asks only that the branch is still there.
+    expect(gh.asked.filter((one) => one.url.pathname.includes("/git/")).map((one) => one.url.pathname)).toEqual(["/repos/example-org/agent-skills/git/matching-refs/heads/main"]);
   });
 
   it("an unchanged answer changes nothing but the day it was asked", async () => {
@@ -382,6 +383,65 @@ describe("the newer version's page", () => {
     expect((await call(deps, "POST", "/api/settings/skills/imported/safe-migrations/newer/move", { copy: page.copy })).status).toBe(409);
   });
 
+  it("a slower read never writes over what another learned meanwhile, nor the tick over a person's", async () => {
+    const { deps, s3, gh } = await seen();
+    const learned = () => readNewerDoc(s3.get(NEWER_KEY))!.checks[0]!;
+    const LATER = { commit: sha("later"), at: "2026-12-10T10:00:00.000Z" };
+    /** Once, while the next read of GitHub that `when` names is under way: another write lands. */
+    const meanwhile = (when: (url: URL) => boolean, write: () => void) => {
+      const fetchGitHub = deps.fetchGitHub!;
+      let done = false;
+      deps.fetchGitHub = async (input, init) => {
+        if (!done && when(new URL(input))) {
+          done = true;
+          write();
+        }
+        return fetchGitHub(input, init);
+      };
+      return () => (deps.fetchGitHub = fetchGitHub);
+    };
+    // A person's read of NEW is slow to fetch its files; another read learned LATER meanwhile.
+    const undo = meanwhile((url) => url.pathname.includes("/git/blobs/"), () => s3.put(NEWER_KEY, { ...readNewerDoc(s3.get(NEWER_KEY))!, checks: [{ ...learned(), newest: LATER }] }));
+    const slow = await call(deps, "POST", "/api/settings/skills/imported/safe-migrations/newer/read", {});
+    undo();
+    expect(slow).toMatchObject({ status: 409, body: { error: IMPORT_SAID.busy } });
+    expect(learned()).toMatchObject({ newest: LATER, fetched: null });
+
+    // The tick asks from the check it read; a person's read of NEW lands meanwhile, with a commit
+    // found to change nothing: the tick's answer is not written over either.
+    s3.put(NEWER_KEY, { ...readNewerDoc(s3.get(NEWER_KEY))!, checks: [{ ...learned(), newest: { commit: NEW, at: "2026-12-09T10:00:00.000Z" } }] });
+    expect((await call(deps, "POST", "/api/settings/skills/imported/safe-migrations/newer/read", {})).status).toBe(200);
+    const read = learned();
+    expect(read.fetched).toMatchObject({ commit: NEW });
+    later(deps, 24 * 60 * 60_000);
+    gh.etag = '"e-later"';
+    const quiet = sha("quiet");
+    const undoTick = meanwhile((url) => url.pathname.endsWith("/commits"), () => s3.put(NEWER_KEY, { ...readNewerDoc(s3.get(NEWER_KEY))!, checks: [{ ...learned(), quiet: [quiet] }] }));
+    await newerTick(deps, async () => null);
+    undoTick();
+    expect(learned()).toEqual({ ...read, quiet: [quiet] });
+    // Asked again by the next tick, from the check as it now is.
+    later(deps, NEWER_TICK_EVERY_MS);
+    await newerTick(deps, async () => null);
+    expect(learned()).toMatchObject({ quiet: [quiet], fetched: { commit: NEW }, etag: '"e-later"' });
+  });
+
+  it("refuses Move to a version read once a check has learned of a later one, and moves nothing", async () => {
+    const { deps, s3 } = await seen();
+    await call(deps, "POST", "/api/settings/skills/imported/safe-migrations/newer/read", {});
+    const page = (await newerOf(deps)).body;
+    await readByCodex(deps, page.copy!);
+    // The page stays open; meanwhile a check learns the branch moved on again, and keeps what was read.
+    const doc = readNewerDoc(s3.get(NEWER_KEY))!;
+    const later = { commit: sha("later"), at: new Date(Date.parse(doc.checks[0]!.newest!.at) + 3_600_000).toISOString() };
+    s3.put(NEWER_KEY, { ...doc, checks: doc.checks.map((one) => ({ ...one, newest: later })) });
+    const moved = await call(deps, "POST", "/api/settings/skills/imported/safe-migrations/newer/move", { copy: page.copy });
+    expect(moved).toMatchObject({ status: 409, body: { error: NEWER_SAID.changed } });
+    expect(readImportedDoc(s3.get(IMPORTED_KEY))!.skills[0]!.commit).toBe(OLD);
+    // The page now says the later one is not read yet.
+    expect((await newerOf(deps)).body).toMatchObject({ state: "unread", to: { commit: later.commit } });
+  });
+
   it("refuses a newer version that names itself otherwise, and says so with no Move", async () => {
     const { deps, gh } = ready();
     await added(deps);
@@ -470,6 +530,9 @@ async function runInput(deps: Deps): Promise<RunInput> {
   return JSON.parse(answer.body) as RunInput;
 }
 async function switchBody(deps: Deps) {
-  const row = (await call<SkillsSettingsData>(deps, "GET", "/api/settings/skills")).body.repos.find((one) => one.repo === REPO)!;
-  return { repo: REPO, settings: { ...row.settings, imported: ["safe-migrations"], defaultImport: "safe-migrations" }, revision: row.revision };
+  const data = (await call<SkillsSettingsData>(deps, "GET", "/api/settings/skills")).body;
+  const row = data.repos.find((one) => one.repo === REPO)!;
+  // As the page sends it: each switch on with the id of the row it shows.
+  const importedIds = { "safe-migrations": data.imported!.find((one) => one.name === "safe-migrations")!.id! };
+  return { repo: REPO, settings: { ...row.settings, imported: ["safe-migrations"], importedIds, defaultImport: "safe-migrations" }, revision: row.revision };
 }

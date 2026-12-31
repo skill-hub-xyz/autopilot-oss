@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { isRecord, type Severity } from "@autopilot/core";
-import { KEPT_LIMITS, cleanCodeLine, isSecretName, repoPath, withoutStrings, type KeptFix, type ReportedFinding } from "@autopilot/core/security";
+import { KEPT_LIMITS, LINE_TOO_LONG, cleanCodeLine, isSecretName, repoPath, withoutStrings, type KeptFix, type ReportedFinding } from "@autopilot/core/security";
 import { secretHash } from "@autopilot/core/security/node";
 import { OPENGREP_RULES } from "./scanners";
 import { treeLines } from "./tree-files";
@@ -497,10 +497,21 @@ export async function withEvidence(tree: string, drafts: readonly Draft[]): Prom
     const evidence = [];
     for (let n = first; n <= last; n++) {
       const raw = lines[n - 1] ?? "";
-      const text = secrets?.has(n) ? SECRET_LINE_NOT_KEPT : cleanCodeLine(hardCoded ? withoutStrings(raw) : raw, KEPT_LIMITS.line);
+      const text = secrets?.has(n) ? SECRET_LINE_NOT_KEPT : evidenceLine(raw, hardCoded);
       evidence.push({ n, text, hit: n >= start && n <= end });
     }
     out.push({ ...finding, anchor, place: { ...finding.place, lines: evidence } });
   }
   return out;
+}
+
+/**
+ * A line of the file as evidence (cleanCodeLine), its strings taken out for a hard-coded
+ * credential. Whether it is too long to be read whole is asked of the line as it stands in the
+ * file, before anything is taken out of it: a long string taken out would shorten it, and what
+ * is left would be kept as if it had been read whole.
+ */
+function evidenceLine(raw: string, hardCoded: boolean): string {
+  const clean = cleanCodeLine(raw, KEPT_LIMITS.line);
+  return hardCoded && clean !== LINE_TOO_LONG ? cleanCodeLine(withoutStrings(raw), KEPT_LIMITS.line) : clean;
 }

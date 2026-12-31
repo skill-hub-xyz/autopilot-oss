@@ -11,6 +11,7 @@ import * as say from "../src/messages";
 import type { Deps, StartJob } from "../src/ports";
 import type { StartOutcome } from "../src/start";
 import { fixBlock } from "../src/web/development/conflict-fixes";
+import { appOnly } from "../src/web/development/facts";
 import { runsOf, singleMergeGate } from "../src/web/development/features";
 import { notesOf } from "../src/home";
 import { endingOf, runRecords } from "../src/web/runs/notes";
@@ -310,9 +311,9 @@ describe("a ticket sent again after its pull request was merged", () => {
 
 describe("a ticket's later rounds, wherever a branch is read", () => {
   it("are fixed by the conflict fixer as Autopilot's own", () => {
-    const pull = { state: "open" as const, draft: false, author: { login: "autopilot", bot: true }, headSha: SHA };
-    expect(fixBlock({ ...pull, branch: `${BRANCH}-2` }, "autopilot")).toBeNull();
-    expect(fixBlock({ ...pull, branch: "feature/by-hand" }, "autopilot")).toBe(
+    const pull = { state: "open" as const, draft: false, author: { login: "autopilot", bot: true }, headSha: SHA, url: "https://github.com/acme/site/pull/8" };
+    expect(fixBlock({ ...pull, branch: `${BRANCH}-2` }, appOnly("autopilot"))).toBeNull();
+    expect(fixBlock({ ...pull, branch: "feature/by-hand" }, appOnly("autopilot"))).toBe(
       "Its branch is not one of Autopilot's: fix its conflicts on GitHub.",
     );
   });

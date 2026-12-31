@@ -74,6 +74,9 @@ function Action({
   // Merged here: the row says so until the list, read again at once, leaves it out.
   if (now.step === "merged") return <StatusMark tone="completed" label="Merged" />;
 
+  // GitHub's merge rules would not let it merge now: why stands in Merge's place.
+  if (canMerge(row) && row.githubBlocks) return <span className="caption dev-why">{row.githubBlocks}</span>;
+
   if (canMerge(row)) {
     // Without checks, the confirm says so, and the merge says it was meant without them.
     const noChecks = row.checks === "none";
@@ -101,6 +104,9 @@ function Action({
       return (
         <span className="dev-action" ref={box}>
           {noChecks && <span className="caption">No checks ran on this pull request.</span>}
+          {row.method && (
+            <span className="caption">{row.method === "rebase" ? "Rebased: the repository allows no merge commits." : "Squashed: the repository allows no merge commits."}</span>
+          )}
           <Button variant="primary" size="compact" disabled={now.step === "busy"} onClick={merge} aria-label={`Confirm merging ${name}`}>
             {now.step === "busy" ? "Merging" : "Confirm"}
           </Button>
@@ -164,6 +170,7 @@ function columns(now: number, canReview: boolean, onNews: (news: PullNews) => vo
           <span className="caption">
             {shortName(row.fullName)} #{row.number}
             {row.draft && " · draft"}
+            {row.reviewing && " · you review it"}
             {row.ticketKey !== null && (
               <>
                 {" · "}

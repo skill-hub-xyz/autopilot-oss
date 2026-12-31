@@ -1,7 +1,21 @@
-import { NOBODY_WHY, NOBODY_WORDS, type FlowStep, type InsightsCost, type InsightsData, type ModelRow, type PeopleRow, type PersonRow, type Quality, type RepoCost, type Stuck } from "@autopilot/core/screens";
+import {
+  NOBODY_WHY,
+  NOBODY_WORDS,
+  type FlowStep,
+  type InsightsCost,
+  type InsightsData,
+  type ModelRow,
+  type PeopleRow,
+  type PersonRow,
+  type Quality,
+  type QualityWeek,
+  type RepoCost,
+  type Stuck,
+} from "@autopilot/core/screens";
 import { Avatar } from "../../components/Avatar";
 import { Card } from "../../components/Card";
 import { Columns, Meterline } from "../../components/Charts";
+import { useModelName } from "../../lib/models";
 import { Link } from "../../lib/router";
 import { PATHS } from "../../routes";
 import { hourText } from "../usage/format";
@@ -81,18 +95,37 @@ function costTile(cost: InsightsCost | null, shipped: number): { label: string; 
     : { label: "Claude Code cost", value: first.value, note: [perWords, "an estimate"].filter(Boolean).join(" · ") };
 }
 
-/** Flow: where tickets stand now, how long each step takes, and what has sat too long. */
-export function Flow({ flow, stuck }: { flow: readonly FlowStep[]; stuck: readonly Stuck[] }) {
+/**
+ * The line under a step's number: its median, or, for Open and Ready (Home's count of the team's
+ * board), what the count is: not counted, the whole team's on a cut page ("all tickets" where the
+ * page is not a team's: one person on their own, with a filter on), and its day when that is not
+ * today's. An answer from before says none of it: the median line, as it did.
+ */
+function flowCaption(step: FlowStep, today: string, team: boolean): string {
+  if (step.stage === "merged") return "in the period";
+  const board = step.board;
+  if (board?.count === null) return "not counted";
+  // "as of 19 Dec" never parts at the end of a line.
+  const asOf = board?.day != null && board.day !== today ? `as of ${dayText(board.day)}`.replace(/ /g, " ") : null;
+  const said = board ? [board.cut ? (team ? "the whole team's" : "all tickets") : null, asOf].filter(Boolean) : [];
+  if (said.length > 0) return said.join(" · ");
+  return step.medianHours === null ? "–" : `${hoursText(step.medianHours)} median`;
+}
+
+/**
+ * Flow: where tickets stand now, how long each step takes, and what has sat too long. `today`: the
+ * answer's last day. `team`: whether the page reads as a team's (InsightsPage), for the words
+ * under Open and Ready.
+ */
+export function Flow({ flow, stuck, today, team = true }: { flow: readonly FlowStep[]; stuck: readonly Stuck[]; today: string; team?: boolean }) {
   return (
     <Card title="Flow" end={<span className="caption">In each step now · the median time a ticket spends in it</span>}>
       <ol className="ins-flow">
         {flow.map((step) => (
           <li key={step.stage} className="ins-flow__step">
             <span className="caption">{step.label}</span>
-            <strong className="ins-flow__value">{step.now}</strong>
-            <span className="caption">
-              {step.stage === "merged" ? "in the period" : step.medianHours === null ? "–" : `${hoursText(step.medianHours)} median`}
-            </span>
+            <strong className="ins-flow__value">{step.board?.count === null ? "–" : step.now}</strong>
+            <span className="caption">{flowCaption(step, today, team)}</span>
           </li>
         ))}
       </ol>
@@ -132,6 +165,18 @@ export function Flow({ flow, stuck }: { flow: readonly FlowStep[]; stuck: readon
 
 const ROUND_NAMES = ["None", "1 round", "2 rounds", "3 or more"];
 
+/**
+ * The days a week of Quality covers, as its readout says them: "Week of 16 Nov" for a whole week;
+ * a part week (the period starts or today falls inside it) by its real days, "14 Nov to 15 Nov",
+ * or one day, "14 Dec". An answer from before says only the Monday: "Week of …", as it did.
+ */
+export function weekWords(week: QualityWeek): string {
+  const { from, to } = week;
+  const sunday = new Date(Date.parse(`${week.week}T00:00:00Z`) + 6 * 86_400_000).toISOString().slice(0, 10);
+  if (from === undefined || to === undefined || (from === week.week && to === sunday)) return `Week of ${dayText(week.week)}`;
+  return from === to ? dayText(from) : `${dayText(from)} to ${dayText(to)}`;
+}
+
 /** Quality: Codex's first-time approvals by week, rounds of fixes, failures caught, and where runs stopped. */
 export function QualityCard({ quality }: { quality: Quality }) {
   const shares = quality.weeks.map((week) => (week.reviewed === 0 ? null : Math.round((week.firstTime / week.reviewed) * 100)));
@@ -147,7 +192,7 @@ export function QualityCard({ quality }: { quality: Quality }) {
             values={shares}
             top={100}
             ticks={[0, 50, 100]}
-            names={quality.weeks.map((week) => dayText(week.week))}
+            names={quality.weeks.map((week) => dayText(week.from ?? week.week))}
             every={quality.weeks.length > 6 ? 3 : 1}
             tickText={(value) => `${value}%`}
             marked={last >= 0 ? [last] : []}
@@ -156,8 +201,8 @@ export function QualityCard({ quality }: { quality: Quality }) {
               const week = quality.weeks[index];
               if (!week) return "";
               return week.reviewed === 0
-                ? `Week of ${dayText(week.week)}: nothing reviewed`
-                : `Week of ${dayText(week.week)}: ${week.firstTime} of ${week.reviewed} approved first time`;
+                ? `${weekWords(week)}: nothing reviewed`
+                : `${weekWords(week)}: ${week.firstTime} of ${week.reviewed} approved first time`;
             }}
             summary={`Share Codex approved first time, week by week: ${shares.map((s) => (s === null ? "none reviewed" : `${s}%`)).join(", ")}.`}
           />
@@ -227,6 +272,7 @@ function paidWords(costs: readonly (InsightsCost | null)[]): string | null {
  * is the Usage page's: this card leads there. With Mine, no cost is shown (none by person).
  */
 export function CostCard({ models, repoCost }: { models: readonly ModelRow[]; repoCost: readonly RepoCost[] }) {
+  const modelName = useModelName();
   const mine = models.every((row) => row.cost === null) && repoCost.every((row) => row.cost === null);
   const perShipped = (row: { cost: InsightsCost | null; shipped: number }) => costPer(row.cost, row.shipped);
   const perValue = (row: { cost: InsightsCost | null; shipped: number }) => {
@@ -245,9 +291,9 @@ export function CostCard({ models, repoCost }: { models: readonly ModelRow[]; re
       ) : (
         <div className="ins-models">
           {models.map((row) => (
-            <section key={`${row.model}-${row.effort}`} className="ins-model" aria-label={`${row.model} at ${row.effort} effort`}>
+            <section key={`${row.model}-${row.effort}`} className="ins-model" aria-label={`${modelName(row.model)} at ${row.effort} effort`}>
               <h3 className="ins-sub">
-                {row.model} <span className="caption">· {row.effort} effort</span>
+                {modelName(row.model)} <span className="caption">· {row.effort} effort</span>
               </h3>
               <dl className="ins-facts ins-facts--grid">
                 {!mine && (
@@ -277,11 +323,11 @@ export function CostCard({ models, repoCost }: { models: readonly ModelRow[]; re
       )}
       {a && b && ((pa !== null && pb !== null) || (a.reviewed > 0 && b.reviewed > 0)) && (
         <p className="ins-compare">
-          {pa !== null && pb !== null && `${b.model} costs ${pb} per shipped ticket against ${pa} for ${a.model}. `}
+          {pa !== null && pb !== null && `${modelName(b.model)} costs ${pb} per shipped ticket against ${pa} for ${modelName(a.model)}. `}
           {a.reviewed > 0 && b.reviewed > 0 && (
             <>
-              Codex approved {b.model}'s work first time {shareText(b.firstTime, b.reviewed)} of the time ({b.firstTime} of {b.reviewed}), against{" "}
-              {shareText(a.firstTime, a.reviewed)} ({a.firstTime} of {a.reviewed}) for {a.model}.
+              Codex approved {modelName(b.model)}'s work first time {shareText(b.firstTime, b.reviewed)} of the time ({b.firstTime} of {b.reviewed}), against{" "}
+              {shareText(a.firstTime, a.reviewed)} ({a.firstTime} of {a.reviewed}) for {modelName(a.model)}.
             </>
           )}
           {Math.min(a.reviewed, b.reviewed) < 5 && <span className="caption"> Too few reviews to tell the two apart yet.</span>}
@@ -352,7 +398,33 @@ export function LimitCard({ limit, team }: { limit: InsightsData["limit"]; team:
  * who sent it, else who created it), in one line that says only what is true: the tickets may be nobody's (senders 0),
  * the one person may be the reader or someone else. Never "you sent 0".
  */
-function OnePerson({ you, senders }: { you: PersonRow | null; senders: number }) {
+/**
+ * The plans Autopilot approved by itself (Settings, Runs' "Approve plans automatically"): their
+ * own count, under People, and never in a person's row. Nothing when there were none.
+ */
+export function AutoApproved({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <p className="caption">
+      {`Autopilot approved ${count === 1 ? "1 plan" : `${count} plans`} by itself in this period, once Codex had reviewed ${count === 1 ? "it" : "them"}, as Settings, Runs lets it. ${count === 1 ? "It is" : "They are"} nobody's approval and not counted above.`}
+    </p>
+  );
+}
+
+/**
+ * The tickets Autopilot merged by itself (Settings, Runs' "Merge automatically"): their own count,
+ * under People, and never in a person's row. Nothing when there were none.
+ */
+export function AutoMerged({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <p className="caption">
+      {`Autopilot merged ${count === 1 ? "1 ticket" : `${count} tickets`} by itself in this period, once Codex had approved the code and the checks had passed, as Settings, Runs lets it. ${count === 1 ? "It is" : "They are"} nobody's merge and not counted above.`}
+    </p>
+  );
+}
+
+function OnePerson({ you, senders, autoApproved, autoMerged }: { you: PersonRow | null; senders: number; autoApproved: number; autoMerged: number }) {
   const plans = (n: number) => `${n} ${n === 1 ? "plan" : "plans"}`;
   const turns = you === null || you.waitHours === null ? "" : ` Your turns took ${hoursText(you.waitHours)} at the median.`;
   const own = you === null ? "" : ` You approved ${plans(you.approved)} and merged ${you.merged}.${turns}`;
@@ -365,6 +437,8 @@ function OnePerson({ you, senders }: { you: PersonRow | null; senders: number })
   return (
     <Card title="People">
       <p className="ins-compare">{line}</p>
+      <AutoApproved count={autoApproved} />
+      <AutoMerged count={autoMerged} />
     </Card>
   );
 }
@@ -381,6 +455,8 @@ export function PeopleCard({
   self,
   mergedByOther,
   shipped,
+  autoApproved = 0,
+  autoMerged = 0,
 }: {
   you: PersonRow | null;
   team: boolean;
@@ -388,8 +464,12 @@ export function PeopleCard({
   self: string;
   mergedByOther: InsightsData["mergedByOther"];
   shipped: number;
+  /** Plans Autopilot approved by itself in the period: their own count. */
+  autoApproved?: number;
+  /** Tickets Autopilot merged by itself in the period: their own count. */
+  autoMerged?: number;
 }) {
-  if (!team) return <OnePerson you={you} senders={senders} />;
+  if (!team) return <OnePerson you={you} senders={senders} autoApproved={autoApproved} autoMerged={autoMerged} />;
   return (
     <Card title="People" end={<span className="caption">Your own row</span>}>
       {mergedByOther.of > 0 && (
@@ -434,6 +514,8 @@ export function PeopleCard({
           </table>
         </div>
       )}
+      <AutoApproved count={autoApproved} />
+      <AutoMerged count={autoMerged} />
     </Card>
   );
 }

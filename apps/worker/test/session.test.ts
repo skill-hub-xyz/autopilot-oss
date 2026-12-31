@@ -208,6 +208,35 @@ describe("a session's ask", () => {
     expect(t.asks).toEqual([]);
   });
 
+  it("says whose the answers from the ticket's history were: a person's, Autopilot's, or some of each", async () => {
+    const other = { question: "Which icon?", options: [{ label: "Round" }, { label: "Square" }] };
+    const earlier = (question: typeof other, picked: string, auto: boolean) => ({
+      runId: "0123456789ab",
+      at: "2026-12-09T10:12:00.000Z",
+      by: auto ? "Autopilot" : "octo-cat",
+      ...(auto ? { auto: true as const } : {}),
+      ask: { askId: "a0123456789ab", kind: "questions" as const, questions: [{ question: question.question, options: question.options }] },
+      answer: { kind: "questions" as const, answers: [{ picked: [picked] }] },
+    });
+    const PERSON = "The person answered this in an earlier run of this ticket";
+    const AUTO = "Autopilot took your recommended answer to this in an earlier run of this ticket, without asking anyone";
+    const MIXED = "This was answered in an earlier run of this ticket, so it is not asked again";
+    const cases: [string, boolean, boolean, string][] = [
+      ["all a person's", false, false, PERSON],
+      ["all Autopilot's", true, true, AUTO],
+      ["some of each", false, true, MIXED],
+    ];
+    for (const [why, first, second, lead] of cases) {
+      const t = setUp({ answered: [earlier(QUESTIONS[0]!, "Acme", first), earlier(other, "Round", second)] });
+      const said = await t.session.call("ask", { questions: [QUESTIONS[0]!, other] }, live());
+      expect(said.text, why).toContain(lead);
+      for (const wrong of [PERSON, AUTO, MIXED].filter((one) => one !== lead)) expect(said.text, why).not.toContain(wrong);
+      expect(said.text, why).toContain(first ? "A (your recommended answer, which Autopilot took" : "A (octo-cat,");
+      expect(t.log.tail(5_000), why).toContain("2 question(s) were answered in an earlier run: not asked again");
+      expect(t.asks, why).toEqual([]);
+    }
+  });
+
   it("answers from the history only the same question: the same words and the same options, and a real answer", async () => {
     const asked = (options: { label: string }[], answer: { picked: string[]; own?: string }) => ({
       runId: "0123456789ab",
@@ -868,6 +897,77 @@ describe("a session's plan", () => {
     expect(t.asks[0]).toMatchObject({
       plan: { summary: "Use [redacted].", steps: ["Write [redacted]"], doneWhen: "[redacted] works", review: { note: "Fine, but [redacted] is in it." } },
     });
+  });
+});
+
+describe("an answer Autopilot gave by itself", () => {
+  const RECOMMENDED = [{ ...QUESTIONS[0]!, options: [{ ...QUESTIONS[0]!.options[0]!, recommended: true }, QUESTIONS[0]!.options[1]!] }];
+  /** The control function answers at the first look, as it does when Settings, Runs lets it. */
+  function answeredAtOnce(t: ReturnType<typeof setUp>) {
+    t.port.answer = async (askId) => {
+      const given = t.answers.get(askId);
+      return given ? { v: 1, askId, answer: given, by: "Autopilot", at: "2026-12-08T10:00:00.000Z", auto: true } : null;
+    };
+  }
+
+  it("lets Claude mark the option it recommends, and sends the mark with the question", async () => {
+    const [askTool] = SESSION_TOOLS;
+    const option = askTool.inputSchema.properties.questions.items.properties.options.items.properties;
+    expect(option.recommended.type).toBe("boolean");
+    expect(askTool.description).toContain("mark the option you recommend with recommended: true");
+    expect(askTool.description).toContain("Leave every option unmarked when only the person can know");
+    expect(askTool.description).toContain('write no "(Recommended)" into a label');
+    const t = setUp({}, 1);
+    t.answers.set("a000000000001", { kind: "questions", answers: [{ picked: ["Acme"] }] });
+    await t.session.call("ask", { questions: RECOMMENDED }, live());
+    expect(t.asks[0]?.kind === "questions" && t.asks[0].questions[0]!.options.map((one) => one.recommended)).toEqual([true, undefined]);
+    // Two marks where one option is picked: refused, with why, for Claude to fix.
+    const refused = await t.session.call("ask", { questions: [{ ...QUESTIONS[0]!, options: QUESTIONS[0]!.options.map((one) => ({ ...one, recommended: true })) }] }, live());
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("mark at most one as recommended");
+  });
+
+  it("goes on at once with Claude's recommended answers, said as nobody's", async () => {
+    const t = setUp();
+    answeredAtOnce(t);
+    t.answers.set("a000000000001", { kind: "questions", answers: [{ picked: ["Acme"] }] });
+    const said = await t.session.call("ask", { questions: RECOMMENDED }, live());
+    expect(said.text).toBe(
+      "Nobody was asked: this Autopilot is set to take your recommended answers, so it picked the option you recommended for each question:\n\nQ: Which name should the manifest use?\nA: Acme\n\nGo on with these answers.",
+    );
+    expect(t.heard().map((event) => [event.kind, event.title])).toEqual([
+      ["ask", "Claude has a question"],
+      ["answer", "Autopilot took Claude's recommended answers"],
+    ]);
+    expect(t.heard()[1]).toMatchObject({ by: "Autopilot", auto: true, note: "Acme" });
+    expect(t.log.tail(5_000)).toContain("Autopilot took Claude's recommended answers, as Settings, Runs says");
+  });
+
+  it("implements a plan Autopilot approved once Codex reviewed it, with Codex's last notes to build by", async () => {
+    const t = setUp({ review: async () => ({ verdict: "changes", text: "Test the manifest's icons too." }) });
+    answeredAtOnce(t);
+    for (const id of ["a000000000001", "a000000000002", "a000000000003"]) t.answers.set(id, { kind: "plan", approved: true });
+    // Codex's notes go back to Claude twice first, as ever; the third plan goes to the control function.
+    await t.session.call("plan", PLAN, live());
+    await t.session.call("plan", PLAN, live());
+    const said = await t.session.call("plan", PLAN, live());
+    expect(said.text).toContain("Autopilot approved the plan by itself");
+    expect(said.text).toContain("Implement it now.");
+    expect(said.text).toContain("They are not a refusal: the plan stands approved.");
+    expect(said.text?.endsWith("Test the manifest's icons too.")).toBe(true);
+    expect(t.heard().map((event) => [event.phase, event.kind, event.title])).toEqual([
+      [2, "ask", "Claude's plan is ready for your OK"],
+      [2, "answer", "Autopilot approved the plan, once Codex had reviewed it"],
+      [3, "plan", "The plan"],
+    ]);
+    expect(t.heard()[1]).toMatchObject({ auto: true, verdict: "approved" });
+  });
+
+  it("is said as a person's when the record carries no mark, as a control function from before the switches keeps none", async () => {
+    const t = setUp({ review: async () => ({ verdict: "approved", text: "Fine." }) }, 1);
+    t.answers.set("a000000000001", { kind: "plan", approved: true });
+    expect((await t.session.call("plan", PLAN, live())).text).toBe("octo-cat approved the plan. Implement it now.");
+    expect(t.heard().find((event) => event.kind === "answer")?.auto).toBeUndefined();
   });
 });
 

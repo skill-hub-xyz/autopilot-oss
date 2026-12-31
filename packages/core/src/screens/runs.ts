@@ -14,7 +14,7 @@ import type { ViewWord } from "./team";
  * What a task does. "run" is a coding or planning run on a ticket. "scan" is Security's scan of
  * one repository, and "advisories" its gathering of the vulnerability data.
  */
-export type TaskKind = "run" | "draft" | "review" | "explain" | "conflicts" | "mcp-test" | "connector-test" | "scan" | "advisories" | "skill-reading" | "plan-read" | "runner-check";
+export type TaskKind = "run" | "draft" | "review" | "explain" | "conflicts" | "mcp-test" | "connector-test" | "scan" | "advisories" | "skill-reading" | "plan-read" | "runner-check" | "model-check" | "queue-order";
 
 /**
  * How a run stands. `unknown`: the ticket has no ending for it, and ECS could not be asked
@@ -127,6 +127,12 @@ export interface TicketRuns {
    * anyway. Left out while a run is under way, and for a ticket that is not held.
    */
   held?: HeldWord;
+  /**
+   * "reviewer": the caller reads the ticket as one of its reviewers (docs/how-it-works.md,
+   * "Reviewers"). The run page then offers nothing to steer: no Stop, no answer, no message,
+   * no plan approval, no Try again. Left out for its person, an admin, and anyone else.
+   */
+  viewer?: "reviewer";
   /** ISO 8601 */
   generatedAt: string;
 }

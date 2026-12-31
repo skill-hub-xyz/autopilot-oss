@@ -13,6 +13,8 @@ import { TASK_MINUTES, launchTask, type TaskOutcome } from "../../launch";
 import type { Deps, LauncherPort } from "../../ports";
 import { CLOSED } from "../../send";
 import type { WebCall } from "../route";
+import { refuseOthers } from "../team/mine";
+import { askedIt, refuseDraft } from "../team/run-door";
 import type { DraftObjects } from "./port";
 import {
   AGAIN,
@@ -76,6 +78,12 @@ export async function startDraft({ request, body, who, deps }: WebCall): Promise
   const team = deps.env.teamKey;
   const asked = readDraftRequest(body, team);
   if (typeof asked === "string") return json(400, { error: asked });
+  // A draft from a ticket reads all of it: another person's ticket is refused, as the door refuses
+  // it on the ticket's own routes (team/mine.ts).
+  if (asked.ticketKey !== null) {
+    const refused = await refuseOthers({ who, deps }, asked.ticketKey);
+    if (refused) return refused;
+  }
   const objects = deps.ui.tickets.drafts;
   if (!objects) return json(409, { error: NO_BUCKET });
   const baseUrl = publicBaseUrl(request, deps.publicBaseUrl);
@@ -94,7 +102,7 @@ export async function startDraft({ request, body, who, deps }: WebCall): Promise
       }
 
       if (kept === null) {
-        const record = await newDraft(asked, who.login, deps);
+        const record = await newDraft(asked, who, deps);
         if ("statusCode" in record) return record;
         // The task reads this as its input, so it is kept before the task is asked for.
         let created: boolean;
@@ -109,9 +117,10 @@ export async function startDraft({ request, body, who, deps }: WebCall): Promise
         return AGAIN;
       }
 
-      // Sent again: the draft that is there, and the page follows it.
+      // Sent again: the draft that is there, and the page follows it. Its person's alone (an
+      // admin's too): by their account's id, which a renamed account keeps, else by login.
       const record = kept.record;
-      if (record.by !== who.login) return json(409, { error: TAKEN });
+      if (!(await askedIt({ who, deps }, record))) return json(409, { error: TAKEN });
       // Every agent slot was in use when it was asked for, and no task started: it starts now.
       if (record.unstarted) {
         const again: DraftRecord = {
@@ -155,7 +164,7 @@ export async function startDraft({ request, body, who, deps }: WebCall): Promise
 }
 
 /** A new draft's record, with the ticket it starts from. An answer when that ticket will not do. */
-async function newDraft(asked: AskedDraft, by: string, deps: Deps): Promise<DraftRecord | HttpResponse> {
+async function newDraft(asked: AskedDraft, by: { login: string; id: number }, deps: Deps): Promise<DraftRecord | HttpResponse> {
   const team = deps.env.teamKey;
   let ticket: DraftTicket | null = null;
   if (asked.ticketKey !== null) {
@@ -185,7 +194,8 @@ async function newDraft(asked: AskedDraft, by: string, deps: Deps): Promise<Draf
     v: 1,
     id: asked.draftId,
     state: "drafting",
-    by,
+    by: by.login,
+    byId: by.id,
     salt: randomBytes(16).toString("hex"),
     startedAt: deps.now(),
     launching: true,
@@ -270,7 +280,9 @@ function countingNone(launcher: LauncherPort): LauncherPort {
   };
 }
 
-export async function showDraft({ params, deps }: WebCall): Promise<HttpResponse> {
+/** GET /api/drafts/:id: the draft's person's, and the admins' (team/run-door.ts). */
+export async function showDraft(call: WebCall): Promise<HttpResponse> {
+  const { params, deps } = call;
   const objects = deps.ui.tickets.drafts;
   if (!objects) return json(409, { error: NO_BUCKET });
   const id = params.id ?? "";
@@ -283,6 +295,8 @@ export async function showDraft({ params, deps }: WebCall): Promise<HttpResponse
     return json(502, { error: "upstream", connector: "AWS" });
   }
   if (!record) return json(404, { error: "no such draft" });
+  const refused = await refuseDraft(call, record);
+  if (refused) return refused;
 
   if (record.state === "drafting") {
     const stopped = await whyItStopped(record, deps);

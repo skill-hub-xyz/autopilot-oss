@@ -11,7 +11,8 @@ import type {
 import type { OpenPull } from "@autopilot/connectors/github-pulls";
 import { loadHome } from "../../home";
 import type { Deps } from "../../ports";
-import { appLoginOf, openPullsOf, pullsIn, reviewOf, targetOf } from "../development/facts";
+import { openPullsOf, pullsIn, reviewOf, targetOf } from "../development/facts";
+import { ownOf } from "../development/own-pulls";
 import { productionSummary } from "../ops/provide";
 import { notBuilt } from "../route";
 import { activeRuns } from "../runs/provide";
@@ -79,7 +80,7 @@ export function lineOf(words: readonly PullWord[]): string {
  * checks, the line says the state is not fully known: one pull request's state never stands for
  * the feature's, and checks from before do not stand for now.
  */
-async function lineFor(deps: Deps, gate: Gate, login: string | null): Promise<string | null> {
+async function lineFor(deps: Deps, gate: Gate): Promise<string | null> {
   const open = (gate.parts ?? []).flatMap((part) => (part.pull?.state === "open" ? [part.pull] : []));
   if (open.length === 0) return null;
   const found = await Promise.all(
@@ -98,7 +99,9 @@ async function lineFor(deps: Deps, gate: Gate, login: string | null): Promise<st
       ? "Checks and review not known just now"
       : `Not fully known: GitHub gave ${pulls.length} of ${open.length} pull requests just now`;
   }
-  return lineOf(pulls.map((pull) => ({ checks: pull.checks, ...reviewOf(pull, login) })));
+  // Codex's word is read from a pull request's text only where it is Autopilot's own (own-pulls.ts).
+  const own = await ownOf(deps, pulls);
+  return lineOf(pulls.map((pull) => ({ checks: pull.checks, ...reviewOf(pull, own) })));
 }
 
 /** Each card's facts, with the line for the cards that wait on a merge. */
@@ -106,10 +109,9 @@ async function cardsOf(deps: Deps, home: HomeScreen): Promise<Record<string, Car
   const cards: Record<string, CardFacts> = { ...home.cards };
   const merges = home.gates.filter((gate) => gate.kind === "ready_to_merge");
   if (merges.length === 0) return cards;
-  const login = await appLoginOf(deps);
   await Promise.all(
     merges.map(async (gate) => {
-      const line = await lineFor(deps, gate, login).catch(() => null);
+      const line = await lineFor(deps, gate).catch(() => null);
       cards[gate.id] = { line, questions: cards[gate.id]?.questions ?? [] };
     }),
   );

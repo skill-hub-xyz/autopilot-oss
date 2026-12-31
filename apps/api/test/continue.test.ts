@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  MAX_REQUESTED,
   MAX_REQUESTED_CHARS,
+  REQUESTED_PARTS_MAX,
+  REQUESTED_WIDE,
+  THREAD_POST_MAX,
   repositories,
   fitRequested,
   requestedFindingText,
@@ -344,6 +348,120 @@ describe("a run's input", () => {
     const token = signRunToken(codeClaims({ runId: "cccccccccccc", continues: 7 }), RUN_KEY);
     const input = JSON.parse((await http(asWorker(token, "/runs/input"), deps)).body) as RunInput;
     expect(input.requested).toEqual(posted);
+  });
+
+  /** As a worker that says what it takes asks for its input. */
+  const TAKES = { requested: { texts: REQUESTED_WIDE.texts, chars: REQUESTED_WIDE.chars } };
+  const inputOf = async (deps: Deps, body?: unknown) => {
+    const token = signRunToken(codeClaims({ runId: "cccccccccccc", continues: 7 }), RUN_KEY);
+    const answer = await http(body === undefined ? asWorker(token, "/runs/input") : httpEvent("POST", "/runs/input", typeof body === "string" ? body : JSON.stringify(body), { authorization: `Bearer ${token}` }), deps);
+    expect(answer.statusCode).toBe(200);
+    return (JSON.parse(answer.body) as RunInput).requested!;
+  };
+  /** A request for changes with ticked findings, laid out and posted as the web app posts it. */
+  const postedRequest = (words: string, count: number) => {
+    const findings = Array.from({ length: count }, (_, i) => {
+      const text = requestedFindingText({ id: `F${i + 1}`, severity: "high", title: `The F${i + 1} finding`, place: `src/f${i + 1}.ts:1`, why: "w".repeat(900), fix: "f".repeat(900) });
+      return { id: `F${i + 1}`, severity: "high" as const, size: text.length, text };
+    });
+    const fit = fitRequested(words.length, [{ repo: "example-org/web", pull: 7, findings }]);
+    return requestedParts(words, fit.groups).map((part) => postComment("changes", "a".repeat(39), part));
+  };
+
+  it("gives a worker that says it takes it the whole of a 4,000-character note after the comment's first line, with or without findings", async () => {
+    const { deps, comments } = setup();
+    comments.push(openedNote(PULL_URL, "aaaaaaaaaaa1"));
+    // As a person writes: words, to the last one the page lets them send.
+    const note = `${"word ".repeat((THREAD_POST_MAX - 10) / 5)}the end`;
+    expect(note.length).toBeLessThanOrEqual(THREAD_POST_MAX);
+    // Without findings, and with them: the note stands alone in its comment either way.
+    const alone = postComment("changes", "a".repeat(39), note);
+    const withFindings = postedRequest(note, 2);
+    expect(withFindings[0]).toBe(alone);
+    comments.push(alone, ...withFindings);
+    expect(alone.length).toBeGreaterThan(MAX_REQUESTED_CHARS);
+    const wide = await inputOf(deps, TAKES);
+    expect(wide).toEqual([alone, ...withFindings]);
+    expect(wide.filter((text) => text.endsWith(" the end"))).toHaveLength(2);
+    // Every other part was laid out within what every worker reads.
+    for (const part of withFindings.slice(1)) expect(part.length).toBeLessThanOrEqual(MAX_REQUESTED_CHARS);
+    // A worker that says nothing, as one from before workers said: exactly as before, cut to 4,000.
+    const before = await inputOf(deps);
+    expect(before).toHaveLength(3);
+    for (const text of before.slice(0, 2)) {
+      expect(text.length).toBeLessThanOrEqual(MAX_REQUESTED_CHARS);
+      expect(text.endsWith("word…")).toBe(true);
+    }
+    expect(before[2]).toBe(withFindings[1]);
+    // One whose body does not read, or that says less than the wider shape needs: the same.
+    for (const body of ["{not json", { requested: { texts: REQUESTED_WIDE.texts, chars: MAX_REQUESTED_CHARS } }, { requested: { texts: 10, chars: 1e9 } }, { requested: "all" }, {}]) {
+      expect(await inputOf(deps, body), JSON.stringify(body)).toEqual(before);
+    }
+  });
+
+  it("changes nothing else of the input by what the worker says it takes", async () => {
+    const { deps, comments } = setup();
+    comments.push(openedNote(PULL_URL, "aaaaaaaaaaa1"), postComment("changes", "octo-cat", "Keep the old name."));
+    const token = signRunToken(codeClaims({ runId: "cccccccccccc", continues: 7 }), RUN_KEY);
+    const plain = JSON.parse((await http(asWorker(token, "/runs/input"), deps)).body) as RunInput;
+    const said = JSON.parse((await http(asWorker(token, "/runs/input", TAKES), deps)).body) as RunInput;
+    expect(said).toEqual(plain);
+    expect(said.requested).toEqual([postComment("changes", "octo-cat", "Keep the old name.")]);
+  });
+
+  it("never gives more than its own wider shape, whatever the worker says it takes", async () => {
+    const { deps, comments, personSays } = setup();
+    comments.push(openedNote(PULL_URL, "aaaaaaaaaaa1"));
+    personSays("p ".repeat(5_000));
+    for (let i = 1; i <= 25; i++) personSays(`Request ${i}`);
+    const told = await inputOf(deps, { requested: { texts: 1_000, chars: 1_000_000 } });
+    expect(told).toEqual(Array.from({ length: MAX_REQUESTED }, (_, i) => `Request ${i + 16}`));
+    const { deps: one, comments: theirs, personSays: says } = setup();
+    theirs.push(openedNote(PULL_URL, "aaaaaaaaaaa1"));
+    says("p ".repeat(5_000));
+    const cut = (await inputOf(one, { requested: { texts: 1_000, chars: 1_000_000 } }))[0]!;
+    expect(cut.length).toBeLessThanOrEqual(REQUESTED_WIDE.chars);
+    expect(cut.length).toBeGreaterThan(REQUESTED_WIDE.chars - 3);
+  });
+
+  it("gives a worker that takes it a request in ten comments whole, when a later comment pushes its first part past the newest ten", async () => {
+    const { deps, comments, personSays } = setup();
+    comments.push(openedNote(PULL_URL, "aaaaaaaaaaa1"));
+    personSays("Asked before the request.");
+    const parts = postedRequest("Keep the old route.", 20);
+    expect(parts).toHaveLength(REQUESTED_PARTS_MAX);
+    comments.push(...parts);
+    personSays("Also rename the button.");
+    // The person's words and the worst findings, in the first part, reach the run.
+    const wide = await inputOf(deps, TAKES);
+    expect(wide).toEqual([...parts, "Also rename the button."]);
+    // A worker that says nothing: the newest ten, as before.
+    expect(await inputOf(deps)).toEqual([...parts.slice(1), "Also rename the button."]);
+    // Nine comments after it: nineteen in all, the most a run is given.
+    for (let i = 2; i <= 9; i++) personSays(`Comment ${i}`);
+    const most = await inputOf(deps, TAKES);
+    expect(most).toHaveLength(REQUESTED_WIDE.texts);
+    expect(most.slice(0, REQUESTED_PARTS_MAX)).toEqual(parts);
+    // Ten after it: the request is wholly older than the newest ten, and none of it is given.
+    personSays("Comment 10");
+    expect(await inputOf(deps, TAKES)).toEqual(["Also rename the button.", ...Array.from({ length: 9 }, (_, i) => `Comment ${i + 2}`)]);
+  });
+
+  it("joins nothing to a person's own comment that begins like a later part of a request", async () => {
+    const { deps, comments, personSays } = setup();
+    comments.push(openedNote(PULL_URL, "aaaaaaaaaaa1"));
+    const parts = postedRequest("Keep the old route.", 3);
+    expect(parts).toHaveLength(2);
+    comments.push(parts[0]!);
+    // Typed in Linear by a person, word for word as Autopilot's second part.
+    personSays(parts[1]!);
+    for (let i = 1; i <= 9; i++) personSays(`Comment ${i}`);
+    expect(await inputOf(deps, TAKES)).toEqual([parts[1], ...Array.from({ length: 9 }, (_, i) => `Comment ${i + 1}`)]);
+    // Nor does Autopilot's own later part join a request of another person's.
+    const other = setup();
+    other.comments.push(openedNote(PULL_URL, "aaaaaaaaaaa1"), postComment("changes", "someone-else", "Keep the old route."), parts[1]!);
+    for (let i = 1; i <= 9; i++) other.personSays(`Comment ${i}`);
+    expect(await inputOf(other.deps, TAKES)).toEqual([parts[1], ...Array.from({ length: 9 }, (_, i) => `Comment ${i + 1}`)]);
   });
 });
 

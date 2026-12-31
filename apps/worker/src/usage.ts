@@ -6,7 +6,7 @@ import {
   USAGE_STEP_NAMES,
   addTokens,
   isClaudeEffort,
-  isClaudeModel,
+  isModelId,
   costMissingIn,
   isRecord,
   sessionsIn,
@@ -221,7 +221,8 @@ export class UsageTally {
       const used: SessionUsage = {
         company: "anthropic",
         step: end.step,
-        model: isClaudeModel(end.model) ? end.model : null,
+        // Kept under its own id, one added in Settings, Models too.
+        model: isModelId(end.model) ? end.model : null,
         effort: isClaudeEffort(end.effort) ? end.effort : null,
         costUsd,
         tokens,

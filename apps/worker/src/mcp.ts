@@ -10,7 +10,8 @@ import type { Events } from "./emit";
 import { FIGMA_TOOL, INVALID, PROTOCOLS, PROTOCOL as SERVED_PROTOCOL, figmaAnswer, kindOf, rpcError } from "./figma";
 import type { RunLog } from "./log";
 import { publicFetch, type FetchLike } from "./public-fetch";
-import { ASK_TOOL, AUTOPILOT_SERVER, PLAN_TOOL, SESSION_TOOLS, type ToolCall, type ToolText } from "./session";
+import { REPOSITORY_TOOL, TICKET_TOOL } from "./context";
+import { ASK_TOOL, AUTOPILOT_SERVER, PLAN_TOOL, SESSION_TOOLS, SESSION_TOOL_NAMES, type ToolCall, type ToolText } from "./session";
 
 /**
  * MCP servers in the worker: a client that tries one (the tool test), and the gate that a
@@ -628,7 +629,7 @@ export class McpGate {
   }
 
   /**
-   * The session's own server: its two tools, answered here (session.ts). A call waits for the
+   * The session's own server: its tools, answered here (session.ts, context.ts). A call waits for the
    * person, for hours maybe, so it is answered as an event stream when Claude Code takes one:
    * MCP's progress notifications every few seconds while it waits, then the result. Without a
    * progress token, a comment line keeps the stream going instead.
@@ -663,7 +664,7 @@ export class McpGate {
           protocolVersion: typeof asked === "string" && PROTOCOLS.has(asked) ? asked : SERVED_PROTOCOL,
           capabilities: { tools: {} },
           serverInfo: { name: "autopilot", title: "Autopilot", version: "1" },
-          instructions: `Autopilot's own tools for this session. ${ASK_TOOL} puts questions to the person who watches it and waits for the answer. ${PLAN_TOOL} sends your plan for their approval.`,
+          instructions: `Autopilot's own tools for this session. ${ASK_TOOL} puts questions to the person who watches it and waits for the answer. ${PLAN_TOOL} sends your plan for their approval. ${TICKET_TOOL} gives what Autopilot holds on another ticket of the team. ${REPOSITORY_TOOL} gives a read-only copy of another repository Autopilot works on. Look up and read before you ask.`,
         });
       }
       case "ping":
@@ -677,7 +678,7 @@ export class McpGate {
     }
     const params = isRecord(seen.params) ? seen.params : {};
     const name = typeof params.name === "string" ? params.name : "";
-    if (name !== ASK_TOOL && name !== PLAN_TOOL) {
+    if (!SESSION_TOOL_NAMES.has(name)) {
       return fail(-32602, `There is no tool named ${name.slice(0, 60) || "that"}.`);
     }
     const meta = isRecord(params._meta) ? params._meta : {};
@@ -1571,6 +1572,8 @@ export const NO_SESSION_TOOLS = [
   "## Asking the person",
   "",
   `Autopilot's ${ASK_TOOL} and ${PLAN_TOOL} tools could not be served in this run, so nobody can answer you while you work. Do not send a plan for approval. If the ticket is unclear, change nothing and finish with outcome needs_clarification and your questions.`,
+  "",
+  `Nor are its ${TICKET_TOOL} and ${REPOSITORY_TOOL} tools: work from the ticket and this repository alone.`,
 ].join("\n");
 
 function toolsNote(servers: readonly GateServer[]): string {

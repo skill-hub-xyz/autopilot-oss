@@ -14,12 +14,14 @@
  * after Autopilot was set up; `none-shipped`, a period where nothing was merged; `tokens`, the
  * team paying Claude Code by the token; `unrecorded`, tickets nobody is assigned and nobody's
  * Send was recorded for (nobody's), and runs that did not say what they cost; `empty`, nothing sent yet; `error`; `stale`, the first
- * answer and then failures (what was loaded before stays); `slow`.
+ * answer and then failures (what was loaded before stays); `slow`; `not-counted`, the flow's Open
+ * and Ready not counted by Home yet; `old-count`, Home's newest count of them three days old.
  */
 import type {
   BallKind,
   BallStretch,
   BallTicket,
+  FlowBoard,
   FlowStage,
   FlowStep,
   InsightsCost,
@@ -93,10 +95,13 @@ const TITLES: Record<Repo, readonly string[]> = {
   ],
 };
 
-/** Claude's use at API prices, per hour of its own work, by model and effort. Plausible, made up. */
+/**
+ * Claude's use at API prices, per hour of its own work, by model and effort. Plausible, made up.
+ * By the model's id, as the server gives it: the page names each, an earlier one (Sonnet 5.5) by its own name.
+ */
 const MODELS = [
-  { model: "Opus 5.5", effort: "max", perHour: 4.6 },
-  { model: "Sonnet 5.5", effort: "high", perHour: 1.4 },
+  { model: "claude-opus-5-6", effort: "max", perHour: 4.6 },
+  { model: "claude-sonnet-5-5", effort: "high", perHour: 1.4 },
 ] as const;
 
 /** A small seeded random, so the sample is the same on every load. */
@@ -464,6 +469,8 @@ export function insights(scenario: string | null, query: SampleQuery, nowMs = Da
   const start = now - query.period * DAY;
   const before = start - query.period * DAY;
   const all = everything.filter(fits);
+  // The person's own tickets, whatever the repository and model asked.
+  const own = everything.filter((ticket) => ticket.sender === as);
   const mergedAt = (t: BallTicket) => (t.merged === null ? null : Date.parse(t.merged.at));
   // The period's tickets: those sent or merged in it, and those still going from before it.
   const shown = all.filter((t) => Date.parse(t.sentAt) >= start || (t.merged === null && t.dropped == null) || (t.merged !== null && mergedAt(t)! >= start) || (t.dropped != null && Date.parse(t.dropped.at) >= start));
@@ -490,15 +497,23 @@ export function insights(scenario: string | null, query: SampleQuery, nowMs = Da
   const going = all.filter((t) => t.merged === null && t.dropped == null);
   const inStage = (stage: FlowStage) => going.filter((t) => stageOf(t) === stage).length;
   const stageMedian = (stage: FlowStage) => median(shipped.map((t) => stageHours(t)[stage]).filter((v): v is number => v !== undefined));
+  // Open and Ready are Home's count of the team's board, from the newest daily line that has it:
+  // the same for every filter and on a person's page, which says so. `not-counted`: no line has
+  // them; `old-count`: the newest is three days old.
   const backlog = scenario === "empty" || scenario === "first-week" ? { open: 18, ready: 6 } : { open: 41, ready: 12 };
-  const flow: FlowStep[] = STAGES.map(({ stage, label }) => ({
-    stage,
-    label,
-    now: stage === "open" ? backlog.open : stage === "ready" ? backlog.ready : stage === "merged" ? shipped.length : inStage(stage),
-    // Open and Ready come from Linear's history: the same figures for every filter, in this sample.
-    medianHours:
-      stage === "open" ? (scenario === "empty" ? null : 9 * 24 + 6) : stage === "ready" ? (scenario === "empty" ? null : 2 * 24 + 4) : stage === "merged" ? null : stageMedian(stage),
-  }));
+  const counted = scenario === "not-counted" ? null : isoDay(scenario === "old-count" ? now - 3 * DAY : now);
+  const cut = query.mine || query.repo !== null || query.model !== null;
+  const board = (count: number): FlowBoard => (counted === null ? { count: null, day: null, cut } : { count, day: counted, cut });
+  const flow: FlowStep[] = STAGES.map(({ stage, label }) => {
+    const home = stage === "open" ? board(backlog.open) : stage === "ready" ? board(backlog.ready) : null;
+    return {
+      stage,
+      label,
+      now: home ? (home.count ?? 0) : stage === "merged" ? shipped.length : inStage(stage),
+      medianHours: home || stage === "merged" ? null : stageMedian(stage),
+      ...(home ? { board: home } : {}),
+    };
+  });
 
   const stuck: Stuck[] = going
     .map((t): Stuck | null => {
@@ -522,11 +537,20 @@ export function insights(scenario: string | null, query: SampleQuery, nowMs = Da
 
   const weeks: QualityWeek[] = [];
   const first = all.length === 0 ? null : Math.min(...all.map((t) => Date.parse(t.sentAt)));
-  // Weeks before the first Send are not weeks of Autopilot: they are left out.
-  for (let weekStart = start; weekStart < now; weekStart += 7 * DAY) {
+  // Weeks from Monday, as the server makes them: the first starts with the period and the last
+  // ends today, each with the days it covers. Weeks before the first Send are not weeks of
+  // Autopilot: they are left out.
+  const monday = Math.floor(start / DAY) * DAY - ((new Date(start).getUTCDay() + 6) % 7) * DAY;
+  for (let weekStart = monday; weekStart <= now; weekStart += 7 * DAY) {
     if (first !== null && weekStart + 7 * DAY <= first) continue;
     const inWeek = reviewed.filter((t) => mergedAt(t)! >= weekStart && mergedAt(t)! < weekStart + 7 * DAY);
-    weeks.push({ week: isoDay(weekStart), reviewed: inWeek.length, firstTime: inWeek.filter((t) => t.rounds === 0).length });
+    weeks.push({
+      week: isoDay(weekStart),
+      from: isoDay(Math.max(weekStart, start)),
+      to: isoDay(Math.min(weekStart + 6 * DAY, now)),
+      reviewed: inWeek.length,
+      firstTime: inWeek.filter((t) => t.rounds === 0).length,
+    });
   }
   const rounds: [number, number, number, number] = [0, 0, 0, 0];
   for (const t of reviewed) rounds[Math.min(3, t.rounds) as 0 | 1 | 2 | 3]++;
@@ -622,9 +646,10 @@ export function insights(scenario: string | null, query: SampleQuery, nowMs = Da
     from: isoDay(start),
     to: isoDay(now),
     firstSendAt: first === null ? null : new Date(first).toISOString(),
-    senders: scenario === "empty" || scenario === "unrecorded" ? 0 : which.people.length,
-    repos: [...REPOS],
-    modelNames: MODELS.map((m) => m.model),
+    // A person's page speaks of their own tickets alone: whether they have any, and the choices.
+    senders: query.mine ? (own.length > 0 ? 1 : 0) : scenario === "empty" || scenario === "unrecorded" ? 0 : which.people.length,
+    repos: query.mine ? REPOS.filter((repo) => own.some((t) => t.repo === repo)) : [...REPOS],
+    modelNames: MODELS.map((m) => m.model).filter((model) => !query.mine || own.some((t) => t.model === model)),
     headline: {
       shipped: shipped.length,
       shippedBefore: shippedBefore.length,
@@ -666,10 +691,15 @@ export function insights(scenario: string | null, query: SampleQuery, nowMs = Da
       hours: tokens ? 0 : limitHours,
       peakHourUtc: tokens || limitHours === 0 ? null : limitByHour.indexOf(Math.max(...limitByHour)),
       // Kept live from the day records began: a period reaching back 90 days does not know it.
-      busiest: query.period === 90 ? null : Math.max(0, ...busy.values()),
+      // Everyone's work: Everyone's alone.
+      busiest: query.period === 90 || query.mine ? null : Math.max(0, ...busy.values()),
     },
     you: you.sent + you.approved + you.merged === 0 && you.waitingNow.length === 0 ? null : you,
     mergedByOther: { other: known.filter((t) => t.merged!.by !== t.sender).length, of: known.length },
+    // Plans Autopilot approved by itself, by Settings, Runs' switch: their own count, nobody's approval.
+    autoApproved: tokens ? 0 : Math.max(1, Math.round(query.period / 15)),
+    // Tickets Autopilot merged by itself, by Settings, Runs' "Merge automatically": their own count, nobody's merge.
+    autoMerged: tokens ? 0 : Math.max(1, Math.round(query.period / 30)),
     ...(query.shown ? { shown: query.shown } : {}),
     ...(people ? { people } : {}),
   };
@@ -698,7 +728,9 @@ function queryOf(search: URLSearchParams, scenario: string | null): SampleQuery 
   // Someone not in the team: said so, never the admin's own page in its place.
   if (picked !== null && other === null) return { ...base, mine: true, as: "", money: true, shown: { view: "person", canSwitch: true, login: null, notInTeam: true } };
   const as = other !== null && other !== me ? other : me;
-  return { ...base, mine: true, as, money: admin, shown: { view: as === me ? "mine" : "person", canSwitch: admin, login: as } };
+  // The one-person cases: an admin's own page reads as one person's.
+  const alone = admin && as === me && (scenario === "solo" || scenario === "unrecorded" || scenario === "first-week");
+  return { ...base, mine: true, as, money: admin, shown: { view: as === me ? "mine" : "person", canSwitch: admin, login: as, ...(alone ? { alone: true as const } : {}) } };
 }
 
 /** Calls answered in the `stale` case: the first one is, every later one fails. */

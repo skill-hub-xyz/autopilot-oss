@@ -1,0 +1,100 @@
+/* The ticket page's Reviews card (Reviewing.tsx). */
+.reviewing {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.reviewing__pull {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+/* With several pull requests, a line between them, as between the explanations. */
+.reviewing__pull + .reviewing__pull {
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--surface-muted);
+}
+
+.reviewing__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-sm);
+}
+
+.reviewing__name {
+  font: var(--type-card-title);
+}
+
+.reviewing__lines,
+.reviewing__people {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reviewing__line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.reviewing__said {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-sm);
+  min-width: 0;
+}
+
+.reviewing__controls,
+.reviewing__act-as {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.reviewing__ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+}
+
+.reviewing__ask-title {
+  font-weight: 600;
+}
+
+.reviewing__find {
+  max-width: min(100%, 20rem);
+  padding: var(--space-6) var(--space-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  font: inherit;
+}
+
+.reviewing__people {
+  max-height: 15rem;
+  overflow-y: auto;
+}
+
+.reviewing__person {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  cursor: pointer;
+}
+
+.reviewing__failed {
+  color: var(--error-text);
+}

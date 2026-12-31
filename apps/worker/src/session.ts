@@ -25,8 +25,9 @@ import {
   type ReviewVerdict,
   type SessionMessage,
 } from "@autopilot/core";
-import { cleanPlan, cleanQuestions } from "./ask-texts";
+import { RECOMMEND_RULE, cleanPlan, cleanQuestions } from "./ask-texts";
 import { userLine } from "./claude";
+import { CONTEXT_TOOLS, REPOSITORY_TOOL, TICKET_TOOL, type RunContext } from "./context";
 import type { OpenAsk, SessionPort } from "./control";
 import type { Events } from "./emit";
 import type { ExecHandle } from "./exec";
@@ -83,7 +84,10 @@ export const POLL_MS = 3_000;
  */
 export const PLAN_ROUNDS = 3;
 
-/** The MCP server the gate serves for the session, and its two tools. */
+/**
+ * The MCP server the gate serves for the session, and its tools: the two that put something to
+ * the person, and the two that find out what lies beyond the run's repository (context.ts).
+ */
 export const AUTOPILOT_SERVER = "autopilot";
 export const ASK_TOOL = "ask";
 export const PLAN_TOOL = "plan";
@@ -106,6 +110,8 @@ export const SESSION_TOOLS = [
     title: "Ask the person",
     description:
       `Puts 1 to ${L.questions} questions to the person who watches this session in Autopilot, each with ${L.minOptions} to ${L.options} options, and waits for the answer. The person may pick options or answer in their own words, at any length: up to ${L.own.toLocaleString("en-US")} characters for each question, given to you whole (a long answer as a file to read). Never ask them to split an answer into pieces or send it again shorter. Waiting can take minutes or hours: that is expected, and it does not use up your time. This is the only way to ask anything: never stop or finish early to ask.` +
+      ` ${RECOMMEND_RULE}` +
+      ` Before you ask how something outside this repository behaves, look up the ticket that covers it with the ${TICKET_TOOL} tool and read the code with the ${REPOSITORY_TOOL} tool: ask only what neither settles, and say what you found.` +
       ` Limits, refused if exceeded: each question at most ${L.question} characters (two or three sentences), a header at most ${L.header} characters, an option's label at most ${L.label} and its description at most ${L.description}; no two questions or labels the same; and about ${L.inputBytes.toLocaleString("en-US")} bytes for everything together. Keep long context out of the question: say it in a message after the answer instead.`,
     inputSchema: {
       type: "object",
@@ -136,6 +142,11 @@ export const SESSION_TOOLS = [
                       maxLength: L.description,
                       description: `What picking it means, in at most ${L.description} characters.`,
                     },
+                    recommended: {
+                      type: "boolean",
+                      description:
+                        "True on the option you recommend, when the code, the ticket or good practice gives you a clear answer: at most one on a question where one option is picked. Leave it out when only the person can know.",
+                    },
                   },
                   required: ["label"],
                   additionalProperties: false,
@@ -157,7 +168,7 @@ export const SESSION_TOOLS = [
     name: PLAN_TOOL,
     title: "Send the plan for approval",
     description:
-      "Sends your plan to the person who watches this session, after Autopilot's reviewer (Codex) has read it, and waits for their decision. Returns their approval (then implement the plan), the changes they ask for, or the reviewer's notes to revise the plan with first. Send the whole plan each time." +
+      "Sends your plan to the person who watches this session, after Autopilot's reviewer (Codex) has read it, and waits for their decision. Returns their approval (then implement the plan), the changes they ask for, or the reviewer's notes to revise the plan with first. Autopilot may be set to approve a plan the reviewer has read by itself: the approval then says so, with the reviewer's last notes to build by. Send the whole plan each time." +
       ` Limits, refused if exceeded: a summary of at most ${L.summary.toLocaleString("en-US")} characters, 1 to ${L.steps} steps of at most ${L.step} characters each (two or three sentences: name the files, leave the detail for the work), doneWhen at most ${L.doneWhen} characters, and about ${L.inputBytes.toLocaleString("en-US")} bytes for the whole plan. A step that needs more is two steps. The changes the person asks for come back to you whole, however long.`,
     inputSchema: {
       type: "object",
@@ -185,7 +196,11 @@ export const SESSION_TOOLS = [
     },
     annotations: { title: "Send the plan" },
   },
+  ...CONTEXT_TOOLS,
 ] as const;
+
+/** The names of the session's tools: what the gate passes on. */
+export const SESSION_TOOL_NAMES: ReadonlySet<string> = new Set(SESSION_TOOLS.map((tool) => tool.name));
 
 /** A tool's result, as the gate hands it to Claude Code. */
 export interface ToolText {
@@ -232,6 +247,11 @@ export interface SessionOptions {
    * folder when long (long-text.ts). Left out: always in place.
    */
   texts?: LongTexts;
+  /**
+   * The `ticket` and `repository` tools (context.ts): another ticket's card, a read-only copy of
+   * another repository. Left out: they answer that this run cannot.
+   */
+  context?: RunContext;
   /** Tests only. */
   waitMs?: number;
   pollMs?: number;
@@ -286,7 +306,16 @@ function sameOptions(a: readonly { label: string }[] | undefined, b: readonly { 
   return true;
 }
 
-const ANSWERED_BEFORE = "The person answered this in an earlier run of this ticket, so they are not asked again";
+/** The lead of answers reused from the ticket's history, true for whose they were: each line says it too. */
+const ANSWERED_BEFORE = {
+  person: "The person answered this in an earlier run of this ticket, so they are not asked again",
+  auto: "Autopilot took your recommended answer to this in an earlier run of this ticket, without asking anyone, so it is not asked again",
+  mixed: "This was answered in an earlier run of this ticket, so it is not asked again",
+} as const;
+
+/** The answer event's title when Autopilot answered by itself (Settings, Runs). */
+export const AUTO_APPROVED = "Autopilot approved the plan, once Codex had reviewed it";
+export const AUTO_ANSWERED = "Autopilot took Claude's recommended answers";
 /** How often the answer is read once an ask was closed, or could not be: nothing reads it after. */
 const LAST_LOOKS = 3;
 
@@ -394,8 +423,17 @@ export class Session {
     try {
       if (name === ASK_TOOL) return await this.ask(args, call);
       if (name === PLAN_TOOL) return await this.plan(args, call);
+      if (name === TICKET_TOOL || name === REPOSITORY_TOOL) {
+        const context = this.options.context;
+        if (!context) return refused("Autopilot cannot look anything up in this run: go on without it, or ask the person.");
+        return name === TICKET_TOOL ? await context.ticket(args) : await context.repository(args);
+      }
       return refused(`There is no tool named ${oneLine(name, 60)}.`);
     } catch (error) {
+      if (name === TICKET_TOOL || name === REPOSITORY_TOOL) {
+        this.options.log.step(`The ${name} tool failed: ${describe(error)}`);
+        return refused("Autopilot could not do this just now: go on without it, or ask the person.");
+      }
       this.options.log.step(`The ${oneLine(name, 20)} tool failed: ${describe(error)}`);
       return refused(
         "Autopilot could not put this to the person. If you cannot go on without an answer, finish now with outcome needs_clarification and your questions.",
@@ -410,7 +448,8 @@ export class Session {
     if (!questions.ok) return refused("Leave credentials and secrets out of your questions.");
     // Asked and answered in an earlier run of the ticket: the person is not asked again.
     const before = questions.value.map((one) => this.answeredBefore(one));
-    const known = before.filter((one): one is string => one !== null);
+    const reused = before.filter((one) => one !== null);
+    const known = reused.map((one) => one.line);
     if (known.length > 0) {
       this.options.events.emit({
         kind: "run",
@@ -420,8 +459,9 @@ export class Session {
       });
       this.options.log.step(`${known.length} question(s) were answered in an earlier run: not asked again`);
       const all = known.length === before.length;
+      const autos = reused.filter((one) => one.auto).length;
       const text = await this.texts.handOver("earlier", `asked-${++this.earlierTold}`, {
-        lead: ANSWERED_BEFORE,
+        lead: ANSWERED_BEFORE[autos === 0 ? "person" : autos === reused.length ? "auto" : "mixed"],
         whole: known.join("\n\n"),
         after: all ? "Go on with these answers." : "Ask only what these leave open: call the tool again without them.",
       });
@@ -434,21 +474,22 @@ export class Session {
     }));
   }
 
-  /** The person's answer to the same question in an earlier run of the ticket, as Claude is told it. Null when there is none. */
   /**
-   * The person's answer to the same question in an earlier run of the ticket, as Claude is told it.
-   * The same question: the same words and the same options offered (sameOptions), so a short,
-   * general question about something else is put to the person. An answer that picked nothing and
-   * says nothing is no answer. Null when there is none.
+   * The answer to the same question in an earlier run of the ticket, as Claude is told it, and
+   * whether it was Autopilot's own. The same question: the same words and the same options offered
+   * (sameOptions), so a short, general question about something else is put to the person. An
+   * answer that picked nothing and says nothing is no answer. Null when there is none.
    */
-  private answeredBefore(question: AskQuestion): string | null {
+  private answeredBefore(question: AskQuestion): { line: string; auto: boolean } | null {
     for (const earlier of this.options.answered ?? []) {
       if (earlier.ask.kind !== "questions" || earlier.answer.kind !== "questions") continue;
       const at = earlier.ask.questions.findIndex((one) => sameQuestion(one.question, question.question) && sameOptions(one.options, question.options));
       const one = at < 0 ? undefined : earlier.answer.answers[at];
       if (!one || (one.picked.length === 0 && (one.own ?? "").trim() === "")) continue;
       const said = [one.picked.join(", "), one.own ?? ""].filter((part) => part !== "").join(". In their words: ");
-      return `Q: ${earlier.ask.questions[at]!.question}\nA (${earlier.by}, ${earlier.at.slice(0, 10)}, run ${earlier.runId}): ${said}`;
+      // Taken by Autopilot from your own recommendation, not a person's word.
+      const who = earlier.auto ? "your recommended answer, which Autopilot took without asking anyone" : earlier.by;
+      return { line: `Q: ${earlier.ask.questions[at]!.question}\nA (${who}, ${earlier.at.slice(0, 10)}, run ${earlier.runId}): ${said}`, auto: earlier.auto === true };
     }
     return null;
   }
@@ -676,15 +717,29 @@ export class Session {
       this.markOver(open, "answered");
       const { ask } = open;
       const { answer, by } = record;
-      this.options.log.step(`${by} answered ${ask.kind === "plan" ? "the plan" : "Claude's question"} (${ask.askId})`);
+      // Autopilot answered by itself (Settings, Runs): never said as a person's.
+      const auto = record.auto === true;
+      this.options.log.step(
+        auto
+          ? `Autopilot ${ask.kind === "plan" ? "approved the plan by itself" : "took Claude's recommended answers"}, as Settings, Runs says (${ask.askId})`
+          : `${by} answered ${ask.kind === "plan" ? "the plan" : "Claude's question"} (${ask.askId})`,
+      );
       // The page shows the answer's start; a long one's whole is offered from the bucket.
       const said = answerExcerpt(ask, answer, ANSWER_NOTE_CHARS);
       this.options.events.emit({
         kind: "answer",
-        title:
-          answer.kind === "plan" ? (answer.approved ? `${by} approved the plan` : `${by} asked for changes to the plan`) : `${by} answered`,
+        title: auto
+          ? answer.kind === "plan"
+            ? AUTO_APPROVED
+            : AUTO_ANSWERED
+          : answer.kind === "plan"
+            ? answer.approved
+              ? `${by} approved the plan`
+              : `${by} asked for changes to the plan`
+            : `${by} answered`,
         askId: ask.askId,
         by,
+        ...(auto ? { auto: true as const } : {}),
         // A plan approved or sent back, for Insights (insights-steps.ts).
         ...(answer.kind === "plan" ? { verdict: answer.approved ? ("approved" as const) : ("changes" as const) } : {}),
         note: said.note,
@@ -701,8 +756,9 @@ export class Session {
       }
     }
     // All of it reaches Claude: in place, or as a file when it is long.
-    const parts = answerParts(open.ask, record.answer, record.by);
-    const text = parts ? await this.texts.handOver("answer", open.ask.askId, parts) : answerForClaude(open.ask, record.answer, record.by);
+    const auto = record.auto === true;
+    const parts = answerParts(open.ask, record.answer, record.by, auto);
+    const text = parts ? await this.texts.handOver("answer", open.ask.askId, parts) : answerForClaude(open.ask, record.answer, record.by, auto);
     return { text: lead ? `${lead}\n\n${text}` : text };
   }
 

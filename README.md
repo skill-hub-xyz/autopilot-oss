@@ -82,23 +82,53 @@ reads it through `CLAUDE.md`).
   Autopilot draft the ticket. A ticket that names no repository gets a quick repository
   check first, then the same session as any other; when it cannot tell, it asks you to pick. A ticket Linear has as blocked by
   another is held, and starts by itself once its blocker is merged.
+- **Queues tickets.** Set a ticket to start after others when you send it, or send several at
+  once: let Autopilot work out which must wait for another by reading them and the code, or send
+  them together, or in order, each after the one before has merged. Development's Queue draws
+  what is in flight and what waits for what, as GitHub draws a workflow run, and a wait can be
+  added, removed or a Linear block set aside there, without changing Linear.
 - **Runs Claude Code in a container of its own.** Each run is a fresh container. Watch it
-  live, answer its questions, approve its plan, send it a message or stop it. A run has no
-  time limit; one that reaches the Claude plan's usage limit waits for the reset and carries
-  on. A ticket's next run picks up its last session.
-- **Opens the pull request, and has Codex review it.** Codex reads every plan and every pull
-  request. Its verdict goes on the pull request and never blocks it.
+  live, answer its questions, approve its plan, send it a message or stop it. A person
+  approves each plan by default; in Settings, Runs an admin may let Autopilot approve a plan
+  once Codex has reviewed it, and take the answers Claude recommends. A person merges, unless
+  an admin also turns on Merge automatically (below). A run has no time limit; one that
+  reaches the Claude plan's usage limit waits for the reset and carries on. A ticket's next
+  run picks up its last session.
+- **Finds out before it asks.** A run changes only its own repository, but before it asks you
+  how something elsewhere behaves it looks up the ticket that covers it (what Autopilot holds:
+  the ticket, its pull requests explained, its plan and answers) and reads a read-only copy of
+  the other repository in Settings, at its default branch or at that ticket's open pull request.
+  It asks only what neither settles, and says what it found. It looks up only tickets you could
+  open in the web app, each read is kept with the run, and the copy's token never reaches Claude.
+  The ticket's pictures and files (a `.zip` unpacked once its entries are checked) are in a
+  read-only folder before it starts, and it can fetch another ticket's, such as the design on
+  the ticket it is a part of.
+- **Opens the pull request, and has Codex review it.** The pull request carries the name of the
+  person whose ticket it is. Codex reads every plan and every pull request. Its verdict goes on
+  the pull request and never blocks it.
 - **Explains the fix.** Each pull request gets a short account in plain words: what was
   wrong, what it does now, what to check. It is written once and kept.
 - **Leaves the merge to a person.** One page per ticket shows each repository's pull request,
-  its checks, Codex's verdict and the explanation, with Merge beside them. On a pull request
-  with conflicts, Merge has Claude fix them first, then merges, showing each step.
+  its checks, Codex's verdict and the explanation, with Merge beside them. A merge goes out in
+  the name of the person who presses. On a pull request with conflicts, Merge has Claude fix
+  them first, then merges, showing each step. An admin may turn on Merge automatically (off by
+  default): a pull request Codex approves from then on, as Autopilot's own record of the review
+  has it, is merged with nobody pressing once every check has passed and GitHub's rules are met,
+  for the person the run is for while they are in this Autopilot, as their own press would go, and
+  Autopilot says so on it; anything else, anything in doubt and anything already waiting stays
+  for a person.
+- **Reviewers review inside it.** Whoever GitHub lists as a reviewer of a ticket's pull request
+  opens the same ticket page as its person, and approves, asks for changes or comments there, in
+  their own name on GitHub; their changes go to the agent too. The ticket's person asks for
+  reviews from the same page, and Home lists the reviews waiting on each person. Who approves
+  is GitHub's to say: its merge rules, and who it lists.
 - **Works for a team.** People sign in with GitHub, as members of your organization: its
   owners are Autopilot's admins and everyone else a member, and roles change only in GitHub.
   Each person sees their own tickets and the unassigned ones; an admin can switch to Everyone
   or to one person. Autopilot links each person to their Linear account by matching their
   email and name on both sides, never by asking, and only an admin changes a link. Each person
-  can save their own Claude token, so their runs use their own plan. Settings, Team shows
+  can save their own Claude token, so their runs use their own plan. Sign-in lets Autopilot act
+  as each person on GitHub, kept in their own secret; Disconnect drops it. Settings, Team shows
   admins each person's plan, cost, open tickets and runs. The organization's settings and the
   skills are changed by admins only.
 - **Shows where the time goes.** Insights has how many tickets shipped, the time from Send to
@@ -125,7 +155,8 @@ reads it through `CLAUDE.md`).
   a later scan no longer sees it. Findings can be filtered by state, and those sent to
   Autopilot leave the default list.
 - **Alerts you in the browser** when Claude asks, when a run stops, when a ticket is ready to
-  merge, and when a scan finds something critical.
+  merge, when a review is asked of you or given on your ticket, and when a scan finds something
+  critical.
 - **Installs without changing its code.** Repositories, the Linear team and your production's
   addresses are settings, and it runs from the published images: `docker compose up` or
   `helm install`.
@@ -141,11 +172,11 @@ reads it through `CLAUDE.md`).
   </tr>
   <tr>
     <td><img src="docs/screenshots/development.png" alt="Development: every ticket and where each repository's part stands"></td>
-    <td><img src="docs/screenshots/insights.png" alt="Insights: tickets shipped, time from Send to merged, and who had the ball while tickets waited"></td>
+    <td><img src="docs/screenshots/queue.png" alt="Development, Queue: each ticket a card, with a line from a ticket to each one that starts after it has merged"></td>
   </tr>
   <tr>
     <td>Development: every ticket, per repository.</td>
-    <td>Insights: what shipped, and where the time went.</td>
+    <td>The Queue: what waits for what, drawn as a workflow.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/home-people.png" alt="Home for an admin, with the person dropdown open: Me, Everyone, then each person"></td>
@@ -179,6 +210,14 @@ reads it through `CLAUDE.md`).
     <td>Skills: Autopilot's own, and those from outside, read first.</td>
     <td>Settings: each connection's keys, entered here and kept encrypted.</td>
   </tr>
+  <tr>
+    <td><img src="docs/screenshots/insights.png" alt="Insights: tickets shipped, time from Send to merged, and who had the ball while tickets waited"></td>
+    <td></td>
+  </tr>
+  <tr>
+    <td>Insights: what shipped, and where the time went.</td>
+    <td></td>
+  </tr>
 </table>
 
 ## How it works
@@ -186,10 +225,10 @@ reads it through `CLAUDE.md`).
 ```mermaid
 flowchart LR
   T[Linear ticket] --> W[A container of its own<br/>runs Claude Code]
-  W --> P[Pull request]
+  W --> P[Pull request<br/>in the person's name]
   P --> R[Codex review]
   R --> E[Ticket page<br/>checks, verdict,<br/>the fix explained]
-  E --> M[A person merges]
+  E --> M[A person merges<br/>in their own name]
 ```
 
 When a ticket gets the `autopilot` label, Linear calls Autopilot's API, or, with no webhook set
@@ -198,9 +237,11 @@ worker: a container of its own on Docker, or a Job on Kubernetes. The worker clo
 repository and runs Claude Code on the ticket as an unprivileged user with no keys to anything
 else; on a person's ticket, with that person's Claude plan. It runs the
 tests, telling new failures from those already on the default branch, has Claude explain the
-fix, and opens one pull request on its own branch. Codex reviews it, and the ticket's page puts
-all of it in front of whoever merges. The longer account, with what keeps a run safe, is in
-[docs/how-it-works.md](docs/how-it-works.md).
+fix, and pushes its branch; the API opens the pull request in the name of the ticket's person.
+Codex reviews it, and the ticket's page puts
+all of it in front of whoever merges. What Autopilot decided and did is kept in its own storage;
+its notes on the ticket are a timeline for people, never read back. The longer account, with what
+keeps a run safe, is in [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Try the web app in a minute
 
@@ -236,10 +277,38 @@ what to press and where each value goes.
 - **A Linear API key**, and a team with a label `autopilot`. A Linear webhook is optional:
   without one, Autopilot looks for newly labelled tickets each minute.
 - **A Claude token or an Anthropic API key**: `claude setup-token` on a Claude plan that
-  includes Claude Code, or a key from the Claude Console.
+  includes Claude Code, or a key from the Claude Console. Autopilot's default model is Opus 5.6.
+  On a Claude Enterprise plan an admin turns the 5.6 models on first, and an organization with
+  zero data retention checks Anthropic's data retention requirements for Opus 5.6. **Test** in
+  Settings, Connectors, tries that model. A model a lab releases later needs no new release of
+  Autopilot: an admin adds it by its id in Settings, **Models**, after a quick check.
 - **An OpenAI API key, optional**, for Codex's reviews of plans and pull requests.
 - **HTTPS in front** for any address but `localhost`: browsers allow signing in and alerts on a
   secure address only. A reverse proxy, or the chart's ingress with TLS.
+- **Merge rules, if you want any, on GitHub.** Autopilot has none of its own: it reads the rules
+  set on GitHub (rulesets, read in full, and branch protection, through each pull request's
+  state) and never merges past one. A private repository on GitHub Free cannot have rules.
+  Nothing to set in Autopilot, and the App needs no more permissions for it.
+- **Reviewers are whoever GitHub lists on the pull request**, asked or having reviewed. Nothing
+  to set in Autopilot: a reviewer signs in as a member of the organization, and needs access to
+  the repository on GitHub to review it. On GitHub Free a private repository may take only one
+  asked reviewer at a time; when GitHub says so, Autopilot shows GitHub's words.
+
+Nothing to set for people's sign-in: Autopilot keeps each person's GitHub permission from
+sign-in in their own secret, under the people's secrets (encrypted on the data volume, or in
+Secrets Manager on AWS), so that what they do from Autopilot is theirs on GitHub. After an
+upgrade from 0.1.0, which kept none, each person signs in once more: until then Merge, Update
+branch, a review and Ask for review offer **Sign in again** in their place, and their runs' pull
+requests carry the App's name.
+
+- **Write access to merge.** A merge or Update branch from Autopilot goes out in the name of the
+  person who presses, so they need write access to the repository on GitHub; without it,
+  Autopilot says GitHub does not let them merge there. With Merge automatically on, a merge goes
+  out in the name of the person the run is for, only while they are in this Autopilot, and they
+  need the same access; a run for nobody is never merged by itself. Where a person must
+  look at every change, require a review in the repository's rules on GitHub. The pull requests a
+  run opens carry the name of the person whose ticket it is. An install that cannot keep
+  people's permission merges and opens pull requests in the App's name, as before.
 
 Everything else is set later in Autopilot's Settings, by an admin, with no terminal:
 
@@ -250,12 +319,17 @@ Everything else is set later in Autopilot's Settings, by an admin, with no termi
   at once if you want one (optional: without it a quick check finds the repository), its tests as Autopilot runs them before each pull request, and the paths a
   run may never change. A new install has none until you add them.
 - **Agent tools**: MCP servers and their tokens, Figma's among them.
-- **Runs**: how many may go at once. No limit by default.
+- **Models**: the Claude models a ticket can be sent with. An admin adds one by its id;
+  Autopilot checks it in a worker, then offers it in the pickers.
+- **Runs**: how many may go at once, with no limit by default; and the card Automatic, with three
+  switches, all off by default: Approve plans automatically, Take Claude's recommended answers,
+  and Merge automatically.
 - **Skills**: each repository's skills and reviewers, and skills from outside.
 - **Security**: when scans run, tickets made by themselves, and the sources.
 - **Team**: who has signed in, their role as GitHub has it, and the Linear account each is
   linked to. Admins change a link here; roles change only in GitHub.
-- **Your account**: each person's own Claude token. Every person may set their own.
+- **Your account**: each person's own Claude token, and whether Autopilot acts as them on
+  GitHub (Disconnect). Every person may set their own.
 
 ## Status
 
@@ -264,9 +338,10 @@ team can install it with the guide and change no code: the repositories are a se
 
 Solid today: the run itself (sessions with questions and plan approval, resume after a lost
 worker or a usage limit), the guardrails, the review, skills, Security, Usage, Insights and the
-web app. The team features (sign-in from a GitHub organization, each person's tickets, their
-own Claude token, the numbers by person) are the newest part. Environments and Releases know an
-ECS service, Amplify and an iOS delivery workflow, the shapes the first team uses.
+web app. The newest parts are the Queue and Let Autopilot decide, the three Automatic switches,
+Models, a run's lookups and reads beyond its repository, and a ticket's pictures and files: they
+have tests, and have seen little real use yet. Environments and Releases know an ECS service,
+Amplify and an iOS delivery workflow, the shapes the first team uses.
 
 ## Working on it
 

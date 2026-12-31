@@ -301,8 +301,8 @@ function pickFrom(said: readonly string[], repo: string, branch: string, pull?: 
   if (last.kind === "pull_over") return no("its pull request was merged or closed, so this run starts on a new branch");
   const asked = last.kind === "blocked" && questionsIn(body).length > 0;
   const kept = KEEPS.includes(last.kind) && saysKept(body);
-  // Lost with its worker (AWS took its machine, or it ran out of memory), or stopped by AWS: its
-  // work is on the shared disk, saved as it went.
+  // Lost with its worker (AWS took its machine, or it ran out of memory), or stopped by AWS or by
+  // a self-hosted install's own stop or upgrade: its work is on the shared disk, saved as it went.
   const lost = last.kind === "worker_quiet" || last.kind === "interrupted";
   if (!asked && !kept && !lost) return no("it kept no session to go on from");
   // A session that ended in a pull request goes on only in a run that adds to that pull request.

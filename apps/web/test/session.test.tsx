@@ -5,9 +5,9 @@ import { ResourceProvider, type Resource } from "../src/api/resource";
 import { SignedInProvider } from "../src/api/signed-in";
 import type { Ask, PendingAsk, RunEvent, RunSummary, TicketRuns } from "../src/api/types";
 import { getRunEvents } from "../src/screens/run/api";
-import { RunView } from "../src/screens/run/Run";
+import { REVIEWER_STEERS_NONE, RunView } from "../src/screens/run/Run";
 import { RunPage } from "../src/screens/run/RunPage";
-import { PARKED_WORDS, RESUMES_WORDS } from "../src/screens/run/Session";
+import { PARKED_WORDS, RESUMES_WORDS, autoLead, endWords } from "../src/screens/run/Session";
 import {
   askedWords,
   skillWords,
@@ -186,6 +186,31 @@ const view = (options: ViewOptions = {}) => render(ui(options));
 const runState = () => screen.getByRole("status", { name: "How the run stands" }).textContent;
 const card = (name: RegExp) => screen.getByRole("region", { name });
 const replyBox = () => screen.getByRole("form", { name: "Message Claude" });
+
+describe("a session read by one of the ticket's reviewers", () => {
+  it("shows the run and what it waits on, with nothing to steer: no Stop, no answer, no message", () => {
+    view({ data: ticketRuns({ viewer: "reviewer" }), events: { events: [step({ phase: 0 }), askEvent(PLAN)], pending: pendingOf(PLAN) } });
+    expect(screen.getByText(REVIEWER_STEERS_NONE)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop run" })).toBeNull();
+    expect(screen.queryByRole("region", { name: /^Plan ready for your OK/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Approve|Change the plan|Send/ })).toBeNull();
+    expect(screen.queryByRole("form", { name: "Message Claude" })).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    // The plan itself is in the stream, as the ticket's person reads it, waiting on them.
+    expect(screen.getByText("Keep the project code through the install.")).toBeTruthy();
+    expect(screen.getByText("Claude's plan, for the ticket's person's OK")).toBeTruthy();
+    expect(screen.getByText("Waiting for the ticket's person.")).toBeTruthy();
+    expect(document.querySelector(".run-now")?.textContent).toBe("Waiting for the ticket's person");
+  });
+
+  it("leaves the ticket's person's page as it was", () => {
+    view({ events: { events: [step({ phase: 0 }), askEvent(PLAN)], pending: pendingOf(PLAN) } });
+    expect(screen.queryByText(REVIEWER_STEERS_NONE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Stop run" })).toBeTruthy();
+    expect(within(card(/^Plan ready for your OK/)).getByRole("button", { name: "Approve and start coding" })).toBeTruthy();
+    expect(replyBox()).toBeTruthy();
+  });
+});
 
 describe("a session that waits on the person", () => {
   it("shows the question as a card under the stream, and says the run needs you", () => {
@@ -370,6 +395,53 @@ describe("the session's transcript", () => {
     expect(rows[6]?.textContent).toContain("Only the web app.");
   });
 
+  it("shows what the run looked up and read before it asked, each a step of its own with why and at what", () => {
+    view({
+      events: {
+        events: [
+          step({ phase: 0, kind: "read", title: "Looked up ENG-12", note: "Roster endpoint" }),
+          step({ phase: 0, kind: "read", title: "Read backend, read-only: to find what the roster endpoint returns for a group", meta: "main at 1a2b3c4" }),
+          step({ phase: 0, kind: "read", title: "Read backend at pull request #31, read-only: to find the roster's fields", meta: "pull/31 at 7c1d2e3" }),
+          step({ kind: "note", title: "Claude", note: "ENG-12's pull request #31 returns name and role. One question before I plan." }),
+        ],
+      },
+    });
+    const stream = screen.getByRole("list", { name: "Steps, oldest first" });
+    const rows = within(stream).getAllByRole("listitem").filter((row) => row.parentElement === stream);
+    expect(rows).toHaveLength(4);
+    expect(rows[0]?.textContent).toContain("Looked up ENG-12");
+    expect(rows[0]?.textContent).toContain("Roster endpoint");
+    expect(rows[1]?.textContent).toContain("Read backend, read-only: to find what the roster endpoint returns for a group");
+    expect(rows[1]?.textContent).toContain("main at 1a2b3c4");
+    expect(rows[2]?.textContent).toContain("Read backend at pull request #31, read-only: to find the roster's fields");
+    expect(rows[2]?.textContent).toContain("pull/31 at 7c1d2e3");
+    // Each with its kind's mark, as any read.
+    for (const row of rows.slice(0, 3)) expect(row.querySelector(".run-event__icon")).not.toBeNull();
+  });
+
+  it("shows the ticket's pictures and files the run fetched, and each it could not, as steps", () => {
+    view({
+      events: {
+        events: [
+          step({ phase: 0, kind: "read", title: "Fetched 9 pictures and 1 file from the ticket", meta: "4.2 MB", note: "sign-in.png; copy.pdf" }),
+          step({ phase: 0, kind: "read", title: "Could not fetch design.zip from the ticket: larger than 25 MB", bad: true }),
+          step({ phase: 0, kind: "read", title: "Fetched 1 file from ENG-12: design-concept.zip, unpacked, 214 files", meta: "18 MB" }),
+        ],
+      },
+    });
+    const stream = screen.getByRole("list", { name: "Steps, oldest first" });
+    const rows = within(stream).getAllByRole("listitem").filter((row) => row.parentElement === stream);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.textContent).toContain("Fetched 9 pictures and 1 file from the ticket");
+    expect(rows[0]?.textContent).toContain("4.2 MB");
+    expect(rows[0]?.textContent).toContain("sign-in.png; copy.pdf");
+    // The one it could not fetch reads as a step that went wrong, with why.
+    expect(rows[1]?.hasAttribute("data-bad")).toBe(true);
+    expect(rows[1]?.textContent).toContain("Went wrong: Could not fetch design.zip from the ticket: larger than 25 MB");
+    expect(rows[2]?.textContent).toContain("Fetched 1 file from ENG-12: design-concept.zip, unpacked, 214 files");
+    expect(rows[2]?.hasAttribute("data-bad")).toBe(false);
+  });
+
   it("says when an ask was not answered before the session ended", () => {
     const end = step({ kind: "end", title: "The run was stopped", status: "cancelled", doing: "" });
     view({
@@ -386,6 +458,87 @@ describe("the session's transcript", () => {
     expect(within(meta).getByText("Using the repo's team-task skill")).toBeTruthy();
     expect(skillWords("superpowers:brainstorm")).toBe("Using the superpowers:brainstorm skill");
     expect(skillWords("safe-migrations", true)).toBe("Using the imported safe-migrations skill");
+  });
+});
+
+describe("what Autopilot answered by itself", () => {
+  const RECOMMENDING: Ask = {
+    askId: QUESTION_ID,
+    kind: "questions",
+    questions: [
+      {
+        header: "First screen",
+        question: "What should the user see first?",
+        options: [
+          { label: "A card", description: "On the welcome screen.", recommended: true },
+          { label: "The project", description: "Straight in after sign-in." },
+        ],
+      },
+    ],
+  };
+
+  it("marks the option Claude recommends on the question card and in the stream, whatever the switches say", () => {
+    view({ events: { events: [askEvent(RECOMMENDING)], pending: pendingOf(RECOMMENDING) } });
+    const question = card(/^Claude needs you/);
+    expect(within(question).getByRole("radio", { name: "A card, Recommended" })).toBeTruthy();
+    expect(within(question).getByRole("radio", { name: "The project" })).toBeTruthy();
+    expect(within(question).getAllByText("Recommended")).toHaveLength(1);
+    cleanup();
+    // Once answered, the question is a line of the stream, its recommended option marked there.
+    view({ events: { events: [askEvent(RECOMMENDING), answerEvent(QUESTION_ID, "The project")] } });
+    const stream = screen.getByRole("list", { name: "Steps, oldest first" });
+    expect(stream.textContent).toContain("A card (Recommended) · The project");
+  });
+
+  it("shows an answer Autopilot took as nobody's: the spark, its own words, never a person's name", () => {
+    view({
+      events: {
+        events: [
+          askEvent(RECOMMENDING),
+          answerEvent(QUESTION_ID, "A card", { by: "Autopilot", auto: true, title: "Autopilot took Claude's recommended answers" }),
+          askEvent(PLAN),
+          answerEvent(PLAN_ID, "Approved the plan", { by: "Autopilot", auto: true, verdict: "approved", title: "Autopilot approved the plan, once Codex had reviewed it" }),
+        ],
+      },
+    });
+    const stream = screen.getByRole("list", { name: "Steps, oldest first" });
+    const rows = within(stream).getAllByRole("listitem").filter((row) => row.parentElement === stream);
+    const said = (row: HTMLElement) => row.querySelector(".run-say__head")?.textContent ?? row.textContent;
+    expect(rows.map(said)).toEqual([
+      "Claude asked",
+      "Autopilot took Claude's recommended answers",
+      // Nobody's OK was asked for the plan Autopilot approved: it is just Claude's plan.
+      "Claude's plan",
+      "Autopilot approved the plan",
+    ]);
+    for (const row of [rows[1], rows[3]]) {
+      expect(row?.querySelector(".spark")).not.toBeNull();
+      expect(row?.querySelector(".avatar")).toBeNull();
+      expect(row?.textContent).toContain("Nobody was asked.");
+      expect(row?.textContent).not.toContain(PERSON);
+    }
+    expect(rows[1]?.textContent).toContain("A card");
+    expect(rows[3]?.textContent).toContain("Approved once Codex had reviewed it, as Settings, Runs says.");
+  });
+
+  it("says in This session what Autopilot answers by itself, and nothing new while both switches are off", () => {
+    expect(autoLead(undefined)).toBe("It asks");
+    expect(autoLead({ approvePlans: false, takeRecommended: false })).toBe("It asks");
+    expect(autoLead({ approvePlans: true, takeRecommended: false })).toBe(
+      "Autopilot approves a plan once Codex has reviewed it, without waiting (Settings, Runs). Anything else, it asks",
+    );
+    expect(autoLead({ approvePlans: false, takeRecommended: true })).toBe(
+      "Autopilot takes Claude's recommended answers without waiting (Settings, Runs). Anything else, it asks",
+    );
+    expect(autoLead({ approvePlans: true, takeRecommended: true })).toContain("approves a plan once Codex has reviewed it, and takes Claude's recommended answers");
+  });
+
+  it("says in This session who merges the pull request: the person, or Autopilot while Merge automatically is on", () => {
+    expect(endWords(undefined)).toBe("Autopilot opens a pull request when the work is done. You merge it.");
+    expect(endWords({ approvePlans: true, takeRecommended: true })).toBe("Autopilot opens a pull request when the work is done. You merge it.");
+    expect(endWords({ approvePlans: false, takeRecommended: false, autoMerge: true })).toBe(
+      "Autopilot opens a pull request when the work is done, and merges it once Codex has approved the code and its checks have passed (Settings, Runs). Anything else waits for you.",
+    );
   });
 });
 

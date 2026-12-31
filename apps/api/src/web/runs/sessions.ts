@@ -1,10 +1,12 @@
 import {
   ASK_ID,
+  AUTO_BY,
   LOGIN,
   RUN_ID,
   SESSION_WAIT_MINUTES,
   THREAD_POST_MAX,
   answerSummary,
+  autoAnswerOf,
   checkAnswer,
   excerpt,
   redact,
@@ -20,6 +22,7 @@ import {
   stillAsked,
   type AnswerAskResult,
   type AnswerRecord,
+  type AskAnswer,
   type Ask,
   type Gate,
   type SessionGate,
@@ -34,13 +37,15 @@ import type { TaskSummary } from "@autopilot/connectors/aws";
 import { TASK_ID } from "@autopilot/connectors/cloudwatch-logs";
 import { MAX_JSON_BYTES } from "@autopilot/connectors/s3";
 import { safeReason } from "../../errors";
-import { readNotes } from "../../messages";
+import { readNotes, startedOverBy } from "../../messages";
 import { addToLedger } from "../../history";
 import { keepRunAnswer } from "../../run-record";
 import { json, type HttpResponse } from "../../http";
-import { sendAlert, sessionAlert } from "../alerts/push";
+import { alertOnce } from "../alerts/moments";
+import { sessionAlert } from "../alerts/push";
 import type { Deps } from "../../ports";
 import { readPause } from "../../store";
+import { runAutoNow } from "../settings/run-auto";
 import type { WebCall } from "../route";
 import { startedFor } from "./provide";
 import { STOPPED } from "./tickets";
@@ -223,27 +228,65 @@ async function markStarted(objects: SessionObjects, runId: string, askId: string
 }
 
 /**
- * Keeps the worker's new ask as the one pending, written over the version read, so nothing that
- * landed meanwhile is lost. The same ask again (a call whose answer did not come back, sent
- * again) is taken as done, whatever became of it since: an ask is never opened twice. Another
- * ask still open is refused: the worker withdraws one before it asks the next, and learns from
- * that whether the person answered first. An answer kept here is written over: the worker asks
- * again only once it has read that answer and given it to Claude.
+ * What became of an ask the worker sent: `waiting` for a person, `answered` (by Autopilot in this
+ * very call, `now`, or by anyone before), `withdrawn`, or refused because `another` ask of the
+ * run is still open. `now` is false for a call made again: nothing is decided anew for it.
  */
-export async function openPending(objects: SessionObjects, runId: string, pending: PendingAsk): Promise<boolean> {
+export type Opened =
+  | { kept: "waiting"; now: boolean }
+  | { kept: "answered"; record: AnswerRecord; now: boolean }
+  | { kept: "withdrawn" }
+  | { kept: "another" };
+
+/**
+ * Keeps the worker's new ask, written over the version read, so nothing that landed meanwhile is
+ * lost: as the one pending, or, given Autopilot's own answer (`auto`, Settings, Runs), as
+ * answered by it, in the same one write, so no reader ever finds it waiting. The same ask again
+ * (a call whose answer did not come back, sent again) is taken as it was kept, whatever became of
+ * it since: an ask is never opened, or answered by Autopilot, twice. That holds for a call held
+ * up so long that the ask was answered and a later ask took its place meanwhile: it is told the
+ * answer on record and writes nothing. Another ask still open is refused: the worker withdraws
+ * one before it asks the next, and learns from that whether the person answered first. An answer
+ * kept here is written over: the worker asks again only once it has read that answer and given
+ * it to Claude.
+ */
+export async function openPending(
+  objects: SessionObjects,
+  runId: string,
+  pending: PendingAsk,
+  auto: { answer: AskAnswer; nowMs: number } | null = null,
+): Promise<Opened> {
+  const nonce = randomBytes(8).toString("hex");
+  // Autopilot's answer, held to what the worker reads, as a person's is: one that would not do is none.
+  const checked = auto ? checkAnswer(auto.answer, pending, readsFor(pending)) : null;
+  const record: AnswerRecord | null =
+    auto && checked?.ok
+      ? { v: 1, askId: pending.askId, answer: checked.value, by: AUTO_BY, at: new Date(auto.nowMs).toISOString(), auto: true }
+      : null;
   for (let attempt = 0; attempt < PENDING_TRIES; attempt++) {
     const read = await objects.getJsonTagged(pendingKey(runId));
     const kept = readPendingAsk(read?.value);
     const same = pending.askId;
-    if (kept?.askId === same || answeredIn(read?.value, same) !== null || withdrawnIn(read?.value, same)) return true;
-    if (kept !== null) return false;
+    if (kept?.askId === same) return { kept: "waiting", now: false };
+    const answered = answeredIn(read?.value, same);
+    if (answered !== null) return { kept: "answered", record: answered, now: false };
+    if (withdrawnIn(read?.value, same)) return { kept: "withdrawn" };
+    if (kept !== null) return { kept: "another" };
+    // What is kept is of another ask, and this one has an answer on record: it was answered, and
+    // a later ask took its place. So this is a call that was held up while the worker sent the
+    // ask again, read its answer and went on. It writes nothing over what came after.
+    const before = read ? answerRecordIn(await objects.getJson(answerKey(runId, same)), same) : null;
+    if (before !== null) return { kept: "answered", record: before, now: false };
     // An answer about to be written over is kept in its own record first, if it is not there
     // yet (its write after the answer was taken may have failed): Show all reads it there. One
     // that cannot be kept stops this call, which the worker makes again.
     const earlier = answeredNoteIn(read?.value);
     if (earlier !== null) await objects.putJsonIf(answerKey(runId, earlier.askId), earlier, { ifNoneMatch: "*" });
     const condition = read ? { ifMatch: read.etag } : ({ ifNoneMatch: "*" } as const);
-    if ((await objects.putJsonIf(pendingKey(runId), pending, condition)) !== null) return true;
+    const note: AnsweredNote | null = record ? { v: 1, answered: same, record, nonce } : null;
+    if ((await objects.putJsonIf(pendingKey(runId), note ?? pending, condition)) !== null) {
+      return record ? { kept: "answered", record, now: true } : { kept: "waiting", now: true };
+    }
   }
   // Whether the ask is kept is not known: this is no answer.
   throw new Error("pending.json kept changing while the ask was being kept");
@@ -311,25 +354,34 @@ export async function answerPending(
     const record: AnswerRecord = { v: 1, askId, answer: checked.value, by, at: new Date(nowMs).toISOString() };
     const note: AnsweredNote = { v: 1, answered: askId, record, nonce, ...(pending.parkedAt ? { parked: pending } : {}) };
     if ((await objects.putJsonIf(pendingKey(runId), note, { ifMatch: read.etag })) !== null) {
-      // Taken. The answer's own record is for later: pending.json, which the worker reads
-      // first, has it already, so a write that fails here loses nothing.
-      await objects.putJsonIf(answerKey(runId, askId), record, { ifNoneMatch: "*" }).catch(() => null);
-      // And in the ticket's history, with what was asked: a later run of the ticket is told it,
-      // and does not ask it again.
-      const ask = readAsk(pending);
-      if (history && ask) {
-        // A long answer is kept whole beside the ledger first, which holds its start: a later
-        // run of the ticket is handed the whole (history.ts, historyFor).
-        if (pending.ticket !== undefined && shortenAnswer(record.answer).cut) {
-          await keepWholeAnswer(objects, pending.ticket, record, history);
-        }
-        await addToLedger(objects, pending.ticket, { kind: "answer", runId, at: record.at, ask, answer: record.answer, by }, history);
-      }
+      await keepTaken(objects, runId, pending, record, history);
       return { ok: true, taken: { record, turn: pending.kind } };
     }
     // Something was written since the read: the next read says what.
   }
   return { ok: false, status: 503, error: "The question was being changed at the same moment. Send the answer again." };
+}
+
+/**
+ * What follows an answer taken over pending.json: its own record, and the ticket's history. Each
+ * write is made once whatever is asked (a record written only where there is none, a ledger entry
+ * the same as one kept changes nothing), so a call made again after one that died midway finishes
+ * them. Never throws: pending.json, which the worker reads first, has the answer already.
+ */
+async function keepTaken(objects: SessionObjects, runId: string, pending: PendingAsk, record: AnswerRecord, history?: Pick<Deps, "recent">): Promise<void> {
+  // The answer's own record is for later: a write that fails here loses nothing.
+  await objects.putJsonIf(answerKey(runId, record.askId), record, { ifNoneMatch: "*" }).catch(() => null);
+  // And in the ticket's history, with what was asked: a later run of the ticket is told it,
+  // and does not ask it again.
+  const ask = readAsk(pending);
+  if (!history || !ask) return;
+  // A long answer is kept whole beside the ledger first, which holds its start: a later run of
+  // the ticket is handed the whole (history.ts, historyFor).
+  if (pending.ticket !== undefined && shortenAnswer(record.answer).cut) {
+    await keepWholeAnswer(objects, pending.ticket, record, history);
+  }
+  const entry = { kind: "answer" as const, runId, at: record.at, ask, answer: record.answer, by: record.by, ...(record.auto ? { auto: true as const } : {}) };
+  await addToLedger(objects, pending.ticket, entry, history);
 }
 
 /**
@@ -567,7 +619,8 @@ export interface SessionRun {
 /**
  * One of the session's calls from a coding run's worker. Its token has been checked by then,
  * and for POST /runs/ask, that the ticket does not say the run has ended. A new ask is pushed
- * to every browser that takes alerts; `contact` is Autopilot's own address, which the push
+ * to every browser that takes alerts, once, however often the worker sends it, and tried again
+ * when it does not go out (alertOnce); `contact` is Autopilot's own address, which the push
  * services are given.
  */
 export async function sessionCall(
@@ -604,11 +657,20 @@ export async function sessionCall(
           ...(reads ? { reads } : {}),
         };
         if (readPendingAsk(pending) === null) return json(400, { error: "not an ask" });
-        if (!(await openPending(objects, run.runId, pending))) {
-          return json(409, { error: "another ask of this run is still open" });
-        }
+        // Settings, Runs may let Autopilot answer it: decided before anything is kept, and kept
+        // so in one write. The worker reads the answer at its next look, as it reads a person's.
+        const auto = autoAnswerOf(pending, await runAutoNow(deps, "POST /runs/ask"));
+        const opened = await openPending(objects, run.runId, pending, auto ? { answer: auto, nowMs: deps.now() } : null);
+        if (opened.kept === "another") return json(409, { error: "another ask of this run is still open" });
         deps.recent.note("POST /runs/ask", `run ${run.runId} asks ${ask.askId} (${ask.kind})`);
-        await sendAlert(deps, sessionAlert(run.runId, run.issueKey, ask), contact);
+        if (auto && opened.kept === "waiting" && opened.now) {
+          deps.recent.note("POST /runs/ask", `${ask.askId} of run ${run.runId} was not answered by Autopilot: its answer did not fit the ask`);
+        }
+        // Kept as waiting, now or before: the person is alerted, once.
+        if (opened.kept === "waiting") await alertOnce(deps, sessionAlert(run.runId, run.issueKey, ask), contact);
+        // Autopilot's: nobody is asked, nobody is alerted, and what follows is made, or finished
+        // when the call that answered died before it was.
+        if (opened.kept === "answered" && opened.record.auto === true) await keptByItself(objects, run, pending, opened.record, opened.now, deps);
         return json(200, { ok: true });
       }
       case "/runs/ask/close": {
@@ -642,6 +704,27 @@ export async function sessionCall(
   } catch (error) {
     deps.recent.note(`worker call ${path}`, `S3 failed for run ${run.runId}: ${safeReason(error)}`);
     return json(502, { error: "upstream", connector: "AWS" });
+  }
+}
+
+/**
+ * What follows Autopilot's own answer to an ask (Settings, Runs; kept by openPending in the write
+ * that kept the ask): the answer's record and the ticket's history (keepTaken), the run's record
+ * (keepRunAnswer), and Home's kept copy dropped. Each is safe to make twice: the call made again
+ * for the ask finishes what one that died midway left. Never throws.
+ */
+async function keptByItself(objects: SessionObjects, run: SessionRun, pending: PendingAsk, record: AnswerRecord, now: boolean, deps: Deps): Promise<void> {
+  const where = "POST /runs/ask";
+  try {
+    if (now) {
+      deps.recent.note(where, `Autopilot ${pending.kind === "plan" ? "approved the plan" : "took Claude's recommended answers"} for ${pending.askId} of run ${run.runId}`);
+    }
+    await keepTaken(objects, run.runId, pending, record, deps);
+    await keepAnswered(deps, run.runId, { ok: true, taken: { record, turn: pending.kind } });
+    // Home's Needs you is kept for a few seconds: the ask never shows there.
+    delete deps.webMemory.home;
+  } catch (error) {
+    deps.recent.note(where, `what follows Autopilot's answer to ${pending.askId} of run ${run.runId} was not all kept: ${safeReason(error)}`);
   }
 }
 
@@ -686,18 +769,19 @@ const RUN_OVER = "the run is over";
 export const ASK_SUPERSEDED = "The ticket has run again since this question was asked, so it is closed. Answer on the ticket's newest run.";
 
 /**
- * Whether the ticket has a run that started after `runId`, by its notes: then a question `runId`
- * left for later is over, and an answer to it could only meet another run's questions. Null when
- * Linear cannot say.
+ * Whether the ticket has a run that started after `runId`, or was started over since, by its
+ * notes: then a question `runId` left for later is over, and an answer to it could only meet
+ * another run's questions. Null when Linear cannot say.
  */
 async function ranAgainSince(deps: Deps, ticket: string, runId: string): Promise<boolean | null> {
   try {
     const linear = await deps.linear();
     const issue = await linear.getIssue(ticket);
     if (issue === null || issue.identifier.toUpperCase() !== ticket.toUpperCase()) return false;
-    const started = readNotes(await linear.commentBodies(issue.id)).flatMap((note) => (note?.state === "started" ? [note.runId] : []));
-    const at = started.lastIndexOf(runId);
-    return at >= 0 && started.slice(at + 1).some((other) => other !== runId);
+    const bodies = await linear.commentBodies(issue.id);
+    const notes = readNotes(bodies);
+    const at = notes.findLastIndex((note) => note?.state === "started" && note.runId === runId);
+    return at >= 0 && notes.some((note, index) => index > at && ((note?.state === "started" && note.runId !== runId) || startedOverBy(bodies[index]!) !== null));
   } catch {
     return null;
   }
@@ -751,7 +835,15 @@ async function keepAnswered(deps: Deps, runId: string, answered: Answered): Prom
   if (!answered.ok || !answered.taken) return;
   const { record, turn } = answered.taken;
   const verdict = record.answer.kind === "plan" ? (record.answer.approved ? "approved" : "changes") : undefined;
-  await keepRunAnswer(deps, runId, { askId: record.askId, turn, at: Date.parse(record.at), by: record.by, ...(verdict ? { verdict } : {}) });
+  await keepRunAnswer(deps, runId, {
+    askId: record.askId,
+    turn,
+    at: Date.parse(record.at),
+    by: record.by,
+    ...(verdict ? { verdict } : {}),
+    // Autopilot's own: no person's answer, and no person's turn (insights-rows.ts).
+    ...(record.auto ? { auto: true as const } : {}),
+  });
 }
 
 /**

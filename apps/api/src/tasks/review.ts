@@ -1,16 +1,21 @@
-import { repositories, repoFullName, type RepoTarget, type ReviewClaims } from "@autopilot/core";
+import { repositories, repoFullName, type CodexWordVerdict, type RepoTarget, type ReviewClaims } from "@autopilot/core";
+import { isBranchName } from "@autopilot/connectors/github";
 import { HttpError } from "@autopilot/connectors/http";
+import { safeReason } from "../errors";
 import { json, type HttpResponse } from "../http";
 import { TASK_MINUTES } from "../launch";
 import type { Deps } from "../ports";
 import { readSignInSeen, readUsage } from "@autopilot/core";
 import { keepUsage } from "../usage-rollup";
 import { keepSeen } from "../usage-status";
-import { codexComment, isTaskReview, readReviewResult } from "../web/review/comment";
+import { keepCodexWord } from "../web/development/codex-word";
+import { codexComment, isTaskReview, readReviewResult, type ReviewResult } from "../web/review/comment";
 import type { TaskCall } from "./index";
 
 /** The most of a diff Codex is shown. A larger one is cut, and Codex is told. */
 export const MAX_REVIEW_DIFF = 200_000;
+
+const COMMIT = /^[0-9a-f]{40}$/;
 
 /**
  * What a review task is given: the pull request, as text. The task holds no GitHub token: the
@@ -33,8 +38,11 @@ export interface ReviewInput {
     /** True when only the start of the diff is here, or GitHub would not hand it over at all. */
     diffCut: boolean;
     /**
-     * Its head commit, read before the diff: the worker reports it back with the verdict, and the
-     * comment names it. A push in between makes the verdict look older than it is, never newer.
+     * Its head commit, read with its text: the diff is made from it by its id (three dots against
+     * the base, as a pull request's is), so it is that commit's changes whatever is pushed
+     * meanwhile. The worker reports it back with the verdict, and the comment and Autopilot's
+     * record name it. Left out when GitHub did not say: the diff is then the pull request's, and
+     * the verdict names no commit, so it never lets Autopilot merge by itself.
      */
     headSha?: string;
   };
@@ -70,8 +78,24 @@ async function reviewInput(claims: ReviewClaims, target: RepoTarget, deps: Deps)
   if (!text) return json(404, { error: "no such pull request" });
   let diff = "";
   let cut = false;
+  const repo = deps.repo(token, target.owner, target.name);
+  // The head commit read with the text, by its id: Codex reads exactly what its word will name.
+  let head = text.headSha !== undefined && COMMIT.test(text.headSha) && isBranchName(text.base) ? text.headSha : undefined;
   try {
-    const got = await deps.repo(token, target.owner, target.name).pullDiff(claims.pull);
+    let got: string | null = null;
+    if (head !== undefined) {
+      try {
+        got = await repo.commitDiff(text.base, head);
+      } catch (error) {
+        // GitHub would not compare them (too much for it, or it failed): the review still runs, on the pull request's own diff.
+        deps.recent.note("review", `the changes of ${claims.repo}#${claims.pull} at ${head.slice(0, 7)} could not be read by the commit: ${safeReason(error)}`);
+      }
+    }
+    if (got === null) {
+      // Not read by its commit (none such any more, or GitHub would not): the pull request's diff, and a verdict that names no commit.
+      head = undefined;
+      got = await repo.pullDiff(claims.pull);
+    }
     if (got === null) return json(404, { error: "no such pull request" });
     diff = got;
   } catch (error) {
@@ -96,16 +120,18 @@ async function reviewInput(claims: ReviewClaims, target: RepoTarget, deps: Deps)
       draft: text.draft,
       diff,
       diffCut: cut,
-      ...(text.headSha ? { headSha: text.headSha } : {}),
+      ...(head !== undefined ? { headSha: head } : {}),
     },
   };
   return json(200, input);
 }
 
 /**
- * Codex's verdict, left on the pull request as a comment: one per task. A worker that reports
- * twice (its first answer was lost) finds its comment there, written by the App's own bot and
- * ending with the task's marker, and is told it went through.
+ * Codex's verdict, kept as Autopilot's own record of its word (codex-word.ts), then left on the
+ * pull request as a comment: one per task. The word first, so that a comment on GitHub is never
+ * ahead of the record: when it cannot be kept, nothing is left and the worker tries again. A
+ * worker that reports twice (its first answer was lost) finds its comment there, written by the
+ * App's own bot and ending with the task's marker, and is told it went through.
  */
 async function reviewResult(call: TaskCall<ReviewClaims>, target: RepoTarget): Promise<HttpResponse> {
   const { claims, deps } = call;
@@ -126,12 +152,14 @@ async function reviewResult(call: TaskCall<ReviewClaims>, target: RepoTarget): P
   const since = new Date(startedAt - 10 * 60_000).toISOString();
   const { review } = deps.ui;
   const bot = `${(await (await deps.githubApp()).describe()).slug}[bot]`;
+  // Codex's word, kept by Autopilot itself before its comment is left.
+  const kept = await keepAskedWord(deps, target, claims, result);
+  if (kept !== null) return kept;
+  let repeated = false;
   try {
     const earlier = await review.recentComments(token, target.owner, target.name, claims.pull, since);
-    if (earlier.some((comment) => isTaskReview(comment, bot, claims.runId))) {
-      return json(200, { ok: true, repeated: true });
-    }
-    await review.comment(token, target.owner, target.name, claims.pull, codexComment(result, claims.runId, [call.token]));
+    repeated = earlier.some((comment) => isTaskReview(comment, bot, claims.runId));
+    if (!repeated) await review.comment(token, target.owner, target.name, claims.pull, codexComment(result, claims.runId, [call.token]));
   } catch (error) {
     // A refusal will be the same next time: the worker is told no and stops asking.
     if (error instanceof HttpError && error.status < 500 && error.status !== 429) {
@@ -139,6 +167,36 @@ async function reviewResult(call: TaskCall<ReviewClaims>, target: RepoTarget): P
     }
     throw error;
   }
+  if (repeated) return json(200, { ok: true, repeated: true });
   deps.recent.note("review", `Codex's review of ${claims.repo}#${claims.pull}: ${result.status === "reviewed" ? result.verdict : "did not run"}`);
   return json(200, { ok: true });
+}
+
+/**
+ * Keeps Ask Codex's word on the pull request (codex-word.ts): its verdict, and the commit it read,
+ * when the worker says which (a word without one never lets Autopilot merge by itself). Null once
+ * kept, or where there is nowhere to keep it; a 502, which the worker tries again, when the bucket
+ * could not be written.
+ */
+async function keepAskedWord(deps: Deps, target: RepoTarget, claims: ReviewClaims, result: ReviewResult): Promise<HttpResponse | null> {
+  const objects = deps.ui.development.writes;
+  if (!objects || !/^[0-9a-f]{12}$/.test(claims.runId)) return null;
+  const verdict: CodexWordVerdict =
+    result.status !== "reviewed" ? "did_not_run" : result.verdict === "approve" ? "approve" : result.verdict === "request-changes" ? "request_changes" : "none";
+  try {
+    const kept = await keepCodexWord(deps, objects, {
+      repo: `${target.owner}/${target.name}`,
+      pull: claims.pull,
+      runId: claims.runId,
+      // Its task's signed claims name this pull request: it counts as Codex's word on it.
+      by: "ask",
+      sha: result.status === "reviewed" ? (result.sha ?? null) : null,
+      verdict,
+    });
+    if (kept === "replaced") deps.recent.note("review", `Codex's word of task ${claims.runId} on ${claims.repo}#${claims.pull} came back after a newer review was kept: the newer one stands`);
+    return null;
+  } catch (error) {
+    deps.recent.note("review", `Codex's word on ${claims.repo}#${claims.pull} was not kept: ${safeReason(error)}`);
+    return json(502, { error: "Codex's word could not be kept" });
+  }
 }

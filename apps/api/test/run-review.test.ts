@@ -13,6 +13,8 @@ import {
 import type { Deps, ObjectStorePort } from "../src/ports";
 import { STAMP_KEY } from "../src/stamp";
 import { REVIEW_NO_BUCKET } from "../src/tasks/run-review";
+import { codexWordKey, readCodexWord } from "../src/web/development/codex-word";
+import { ownPullKey } from "../src/web/development/own-pulls";
 import type { DevelopmentPort } from "../src/web/development/port";
 import { pullFindingsFor, withFindings } from "../src/web/development/review-findings";
 import { BRANCH, ISSUE_ID, NOW, REPO, RUN_KEY, checkedKey, http, httpEvent, setup, taggedObjects } from "./world";
@@ -109,6 +111,51 @@ describe("a coding run keeps its pull request's code review", () => {
     expect((await call(deps, next, signRunToken(claims({ runId: "bbbbbbbbbbbb" }), RUN_KEY))).statusCode).toBe(200);
     expect(saved.get(KEY_7)).toEqual(next);
     expect([...saved.keys()]).toEqual([KEY_7]);
+  });
+
+  it("keeps Codex's last verdict as Autopilot's own record of its word, by the API's clock; an older worker's review keeps no word", async () => {
+    const { deps } = setup();
+    const { saved } = withBucket(deps);
+    const WORD_7 = codexWordKey({ owner: OWNER, name: NAME }, 7);
+    // An older worker says no verdict: its review is kept, and no word.
+    expect((await call(deps, review())).statusCode).toBe(200);
+    expect(saved.get(KEY_7)).toEqual(review());
+    expect(saved.has(WORD_7)).toBe(false);
+
+    // The verdict, with a time of the worker's own an hour on: the API's time is kept.
+    const said = review({ verdict: "approve", at: new Date(NOW + 3_600_000).toISOString() });
+    expect((await call(deps, said)).statusCode).toBe(200);
+    expect(saved.get(KEY_7)).toEqual(said);
+    expect(readCodexWord(saved.get(WORD_7))).toEqual({ v: 1, repo: REPO, pull: 7, runId: RUN, by: "run", sha: SHA, verdict: "approve", at: new Date(NOW).toISOString(), replaced: [] });
+
+    // The same word sent again later keeps the time it was first kept; a new one takes its place.
+    deps.now = () => NOW + 60_000;
+    expect((await call(deps, said)).statusCode).toBe(200);
+    expect(readCodexWord(saved.get(WORD_7))?.at).toBe(new Date(NOW).toISOString());
+    expect((await call(deps, review({ verdict: "request_changes" }))).statusCode).toBe(200);
+    expect(readCodexWord(saved.get(WORD_7))).toMatchObject({ verdict: "request_changes", at: new Date(NOW + 60_000).toISOString() });
+    // A verdict it does not know is refused.
+    expect((await call(deps, { ...review(), verdict: "maybe" })).statusCode).toBe(400);
+  });
+
+  it("refuses a review of a pull request Autopilot opened for another ticket, and keeps one of its own ticket's or of none", async () => {
+    const { deps } = setup();
+    const { saved } = withBucket(deps);
+    const WORD_7 = codexWordKey({ owner: OWNER, name: NAME }, 7);
+    const opened = (ticket: string) => saved.set(ownPullKey(OWNER, NAME, 7)!, { v: 1, repo: REPO, number: 7, ticket, run: "eeeeeeeeeeee", as: { app: true, why: "no person" }, at: NOW });
+    // #7 was opened for ENG-77: this run is ENG-42's, and opened no pull request it adds to.
+    opened("ENG-77");
+    const refused = await call(deps, review({ verdict: "approve" }));
+    expect([refused.statusCode, bodyOf(refused)]).toEqual([403, { error: "this pull request is another ticket's" }]);
+    expect(saved.has(KEY_7)).toBe(false);
+    expect(saved.has(WORD_7)).toBe(false);
+    expect(deps.recent.list().map((each) => each.outcome).join("\n")).toContain("handed in a review of acme/site#7, ENG-77's pull request: refused");
+    // Opened for this run's own ticket: kept, with its word.
+    const mine = setup();
+    const ours = withBucket(mine.deps);
+    ours.saved.set(ownPullKey(OWNER, NAME, 7)!, { v: 1, repo: REPO, number: 7, ticket: "ENG-42", run: "eeeeeeeeeeee", as: { app: true, why: "no person" }, at: NOW });
+    expect((await call(mine.deps, review({ verdict: "approve" }))).statusCode).toBe(200);
+    expect(readCodexWord(ours.saved.get(WORD_7))).toMatchObject({ by: "run", runId: RUN });
   });
 
   it("cleans what agents wrote of anything shaped like a credential", async () => {
@@ -212,6 +259,8 @@ describe("the ticket page's code review", () => {
       open: 1,
       at: new Date(NOW).toISOString(),
       sha: SHA,
+      // The run whose review it is: the page names it when it sends findings back.
+      review: RUN,
       // What each open finding takes in a request for changes: the page fits them before the press.
       sizes: { F3: expect.any(Number), F4: expect.any(Number) },
     });

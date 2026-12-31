@@ -11,8 +11,8 @@ import { claudeTokenKind } from "@autopilot/core";
  * on to the Claude API. A command the agent runs can still use the sign-in through the relay
  * while the task lasts; it can no longer read it, or take it away.
  *
- * Never a general proxy: only two paths, only POST, only to the one host below, with its
- * certificate checked. The request's own Host and any address in its request line are not used.
+ * Never a general proxy: only the Messages API's paths (isRelayedPath), only POST, only to the
+ * one host below, with its certificate checked. The request's own Host and any address in its request line are not used.
  * Bodies stream both ways as they come, nothing is decompressed, and no time limit is added:
  * a run has none (docs/sessions.md).
  *
@@ -27,8 +27,24 @@ import { claudeTokenKind } from "@autopilot/core";
 /** Where the relay sends what it takes. A constant: no setting and no environment changes it. */
 export const CLAUDE_API = "https://api.anthropic.com";
 
-/** What Claude Code asks for: the model, and the count of a prompt's tokens. Query strings allowed. */
-export const RELAYED_PATHS: readonly string[] = ["/v1/messages", "/v1/messages/count_tokens"];
+/**
+ * What Claude Code may ask for, by path alone (a query string is allowed after it): the Messages
+ * API itself, `/v1/messages`, and paths under it, `/v1/messages/` and one to four plain segments
+ * (`count_tokens` among them). Claude Code's changelog asks a proxy to pass the whole prefix, as
+ * some of a plan's model requests may go to a path under it, so a newer one is not cut off here.
+ * Never the batches (`/v1/messages/batches...`): their work outlives the task, and Claude Code
+ * does not use them. A segment is letters, digits, `_` and `-` only: no dot, no `%`, none empty,
+ * no slash at the end, so nothing can climb out of the prefix.
+ */
+const RELAYED_SEGMENT = /^[A-Za-z0-9_-]{1,64}$/;
+const MESSAGES = "/v1/messages";
+export function isRelayedPath(path: string): boolean {
+  if (path === MESSAGES) return true;
+  if (!path.startsWith(`${MESSAGES}/`)) return false;
+  const segments = path.slice(MESSAGES.length + 1).split("/");
+  // "Batches" in any case: whether the API tells the cases apart is not the relay's to rely on.
+  return segments.length <= 4 && segments.every((segment) => RELAYED_SEGMENT.test(segment)) && segments[0]!.toLowerCase() !== "batches";
+}
 
 /**
  * Headers that belong to one connection, not to the request: never passed on (RFC 9110, 7.6.1).
@@ -190,7 +206,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     const pathOnly = url.split("?")[0] ?? "";
     // Only the path and query of the request are used: an absolute address in the request line
     // ("POST http://elsewhere/v1/messages") is refused, as is every other path and method.
-    if (req.method !== "POST" || !url.startsWith("/") || !RELAYED_PATHS.includes(pathOnly)) {
+    if (req.method !== "POST" || !url.startsWith("/") || !isRelayedPath(pathOnly)) {
       countRefused(req.method, url);
       req.resume();
       answer(res, 404, "Not something the relay passes on.");

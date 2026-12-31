@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
 import {
   CONFLICTS_CLAUDE,
+  currentClaudeModel,
   head,
   isAutopilotBranch,
   isClaudeEffort,
-  isClaudeModel,
+  isModelId,
   isRecord,
   redact,
   repoFullName,
@@ -19,7 +20,7 @@ import { TASK_MINUTES, launchTask, type TaskOutcome } from "../../launch";
 import type { Deps, WebMemory } from "../../ports";
 import { readPause } from "../../store";
 import type { ConditionalObjects } from "../settings/lease";
-import { targetOf } from "./facts";
+import { byAutopilot, targetOf, type Own } from "./facts";
 import { AGAIN, DraftBusy, oneLine, plainText, untilWritten } from "../tickets/record";
 
 /**
@@ -53,8 +54,10 @@ export const CONFLICTS_BLOCK = "It has merge conflicts with its base branch.";
 /** The merge that follows a fix: Merge was pressed on a pull request that conflicts. */
 export interface MergeAfter {
   state: "waiting" | "merged" | "stopped";
-  /** Who pressed Merge. */
+  /** Who pressed Merge: their login, and GitHub's number for them, which the merge goes out as. */
   by: string;
+  /** Left out by a fix kept before merges went out in the person's name: found by `by` then. */
+  byId?: number;
   /**
    * What the press named: every pull request of the feature still to merge then, in the plan's
    * order, each with the commit and the marks the page showed.
@@ -200,7 +203,8 @@ function isConflictRecord(value: unknown, repo: string, pull: number): value is 
     isText(value.headSha) &&
     typeof value.startedAt === "number" &&
     isRecord(value.claude) &&
-    isClaudeModel(value.claude.model) &&
+    // The model it was started on, whether or not it is on the list now (Settings, Models).
+    isModelId(value.claude.model) &&
     isClaudeEffort(value.claude.effort) &&
     isRecord(value.ticket) &&
     isText(value.ticket.key) &&
@@ -253,34 +257,38 @@ export async function fixAtWork(deps: Deps, objects: ConditionalObjects, target:
 
 /**
  * Why Autopilot does not fix a pull request's conflicts, in a few words; null when it may. It
- * has to be open, not a draft, opened by Autopilot's own account on one of Autopilot's branches,
- * and at the commit the person saw, when one is named. Its checks do not count: they are of a
- * commit the fix puts another on top of, and the merge after looks at that one's.
+ * has to be open, not a draft, one of Autopilot's own (byAutopilot) on one of Autopilot's
+ * branches, and at the commit the person saw, when one is named. Its checks do not count: they
+ * are of a commit the fix puts another on top of, and the merge after looks at that one's.
  */
 export function fixBlock(
-  pull: Pick<PullDetail, "state" | "draft" | "author" | "branch" | "headSha"> | null,
-  login: string | null,
+  pull: Pick<PullDetail, "state" | "draft" | "author" | "branch" | "headSha" | "url"> | null,
+  own: Own,
   sha?: string,
 ): string | null {
   if (!pull) return "GitHub has no such pull request.";
   if (pull.state === "merged") return "It is merged already.";
   if (pull.state === "closed") return "It is closed.";
   if (pull.draft) return "It is a draft.";
-  if (login === null) return "Autopilot could not tell its own pull requests apart just now.";
-  if (!pull.author?.bot || pull.author.login.toLowerCase() !== login.toLowerCase()) {
-    return "Autopilot did not open it: fix its conflicts on GitHub.";
+  if (!byAutopilot(pull, own)) {
+    return own.app === null ? "Autopilot could not tell its own pull requests apart just now." : "Autopilot did not open it: fix its conflicts on GitHub.";
   }
   if (!isAutopilotBranch(pull.branch)) return "Its branch is not one of Autopilot's: fix its conflicts on GitHub.";
   if (sha !== undefined && pull.headSha !== sha) return "It changed since this page read it. Look again first.";
   return null;
 }
 
-/** The model and effort a request picks for a fix: the default for what it leaves out. Null when it names one a person may not pick. */
+/**
+ * The model and effort a request picks for a fix: the default for what it leaves out. An earlier
+ * model is the one that took its place (core's currentClaudeModel), and one added in Settings,
+ * Models and since removed is the default. Null when it names a model Autopilot does not know, or
+ * an effort a person may not pick.
+ */
 export function conflictsPick(body: unknown): ConflictsClaude | null {
   const asked = isRecord(body) ? body : {};
-  const model = asked.model === undefined ? CONFLICTS_CLAUDE.model : asked.model;
+  const model = currentClaudeModel(asked.model === undefined ? CONFLICTS_CLAUDE.model : asked.model);
   const effort = asked.effort === undefined ? CONFLICTS_CLAUDE.effort : asked.effort;
-  return isClaudeModel(model) && isClaudeEffort(effort) ? { model, effort } : null;
+  return model !== null && isClaudeEffort(effort) ? { model, effort } : null;
 }
 
 /** How much of the ticket's description the task is told. */
@@ -506,7 +514,7 @@ export interface FixAsk {
   claude: ConflictsClaude;
   ticket: ConflictRecord["ticket"];
   /** Set when Merge was pressed: the merge that follows the fix. */
-  merge?: Pick<MergeAfter, "by" | "pulls">;
+  merge?: Pick<MergeAfter, "by" | "byId" | "pulls">;
   /** Where the task calls back: the function's own address. */
   baseUrl: string;
 }
@@ -535,7 +543,12 @@ export async function startFix(deps: Deps, objects: ConditionalObjects, ask: Fix
     return { started: false, why: "Autopilot could not tell whether it is paused just now.", record: null };
   }
   const waiting: Waiting = { repo: repoFullName(ask.target), pull: ask.number };
-  const follows = (): MergeAfter => ({ state: "waiting", by: ask.merge!.by, pulls: ask.merge!.pulls });
+  const follows = (): MergeAfter => ({
+    state: "waiting",
+    by: ask.merge!.by,
+    ...(ask.merge!.byId !== undefined ? { byId: ask.merge!.byId } : {}),
+    pulls: ask.merge!.pulls,
+  });
 
   let made: { record: ConflictRecord; fresh: boolean };
   try {

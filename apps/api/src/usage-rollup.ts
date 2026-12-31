@@ -182,18 +182,27 @@ export async function planPeople(deps: Deps): Promise<number[]> {
     .filter((id) => Number.isSafeInteger(id) && id > 0);
 }
 
-/** One plan's sums. Null when there are none yet. Throws when the bucket cannot be read. */
+/**
+ * One plan's sums. Null when there are none yet. Throws when the bucket cannot be read, and when
+ * they are there and do not read: never none, so every page says they could not be read (the next
+ * write copies them aside before it starts them again: changeRollup).
+ */
 export async function readRollup(deps: Deps, plan: PlanId): Promise<UsageRollup | null> {
   const objects = deps.ui.development.writes;
   if (!objects) return null;
-  const there = await objects.getJsonTagged(planRollupKey(plan));
-  return there === null ? null : readUsageRollup(there.value);
+  const key = planRollupKey(plan);
+  const there = await objects.getJsonTagged(key);
+  if (there === null) return null;
+  const doc = readUsageRollup(there.value);
+  if (doc === null) throw new Error(`${key} is there and does not read`);
+  return doc;
 }
 
 /**
  * Every plan's sums, by plan: the shared token's, and each person's own that has any (Team, step
  * 4). `people` are the GitHub ids that may have a plan of their own: everyone kept in people.json.
- * Throws when the bucket cannot be read.
+ * Throws when the bucket cannot be read, or one plan's sums do not read: the team's totals are
+ * never shown without a plan.
  */
 export async function readAllRollups(deps: Deps, people: readonly number[]): Promise<Map<PlanId, UsageRollup>> {
   const plans: PlanId[] = ["shared", ...new Set(people)];

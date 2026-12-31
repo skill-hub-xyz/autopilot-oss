@@ -59,6 +59,11 @@ export const DIMENSION_NAMES: Readonly<Record<FindingDimension, string>> = {
 /** "approve" or "request_changes" as the block says it; "none" when there is no block to read. */
 export type ReviewVerdictSaid = "approve" | "request_changes" | "none";
 
+/** Codex's word on a pull request, as Autopilot keeps it: the last review's verdict, or that none ran. */
+export type CodexWordVerdict = ReviewVerdictSaid | "did_not_run";
+
+export const CODEX_WORD_VERDICTS: readonly CodexWordVerdict[] = ["approve", "request_changes", "none", "did_not_run"];
+
 /** One finding, as the reviewer wrote it. */
 export interface ReviewFinding {
   severity: FindingSeverity;
@@ -454,6 +459,12 @@ export interface KeptPullReview {
   /** Null when at least one review ran; otherwise why none did, in a sentence. */
   didNotRun: string | null;
   findings: SettledFinding[];
+  /**
+   * The last review's verdict, as the mark of the run's comment on the pull request says it, of
+   * the commit `sha`; "did_not_run" when none ran. The API keeps it as Codex's word on the pull
+   * request (auto-merge.ts). Left out by a worker from before: then no word is kept.
+   */
+  verdict?: CodexWordVerdict;
 }
 
 /** The most findings kept for a pull request: three reviews' worth. */
@@ -466,7 +477,8 @@ const REPO_NAME = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 /** A kept review, when it is one. Null otherwise: the page shows none. */
 export function readKeptPullReview(value: unknown): KeptPullReview | null {
   if (!isRecord(value) || value.v !== 1) return null;
-  const { repo, pull, runId, sha, at, by, rubric, rounds, didNotRun, findings } = value;
+  const { repo, pull, runId, sha, at, by, rubric, rounds, didNotRun, findings, verdict } = value;
+  if (verdict !== undefined && !CODEX_WORD_VERDICTS.includes(verdict as CodexWordVerdict)) return null;
   if (typeof repo !== "string" || !REPO_NAME.test(repo)) return null;
   if (typeof pull !== "number" || !Number.isInteger(pull) || pull < 1) return null;
   if (typeof runId !== "string" || !RUN_ID.test(runId) || typeof sha !== "string" || !SHA.test(sha)) return null;
@@ -484,7 +496,7 @@ export function readKeptPullReview(value: unknown): KeptPullReview | null {
     if (typeof why !== "string" || why.length > FINDING_LIMITS.why || typeof fix !== "string" || fix.length > FINDING_LIMITS.fix) return null;
     read.push({ ...shown, outcome: shown.outcome, round, why, fix });
   }
-  return { v: 1, repo, pull, runId, sha, at, by, rubric, rounds, didNotRun, findings: read };
+  return { v: 1, repo, pull, runId, sha, at, by, rubric, rounds, didNotRun, findings: read, ...(verdict === undefined ? {} : { verdict: verdict as CodexWordVerdict }) };
 }
 
 /** A pull request's code review on its ticket's page (FeatureRepoRow.evidence.findings). */
@@ -501,6 +513,12 @@ export interface PullFindings {
   /** The commit the last review read. The page says when the pull request has moved on since. */
   sha: string;
   /**
+   * The run whose review this is (KeptPullReview.runId). Each run numbers its findings from F1, so
+   * a request for changes names it beside the ids it ticks (RequestedFindings.review). Left out
+   * by an older API.
+   */
+  review?: string;
+  /**
    * How many characters each open finding takes in a request for changes, by id (requestedSizes):
    * the page says before the press how many of those ticked do not fit. Left out by an older API.
    */
@@ -516,6 +534,7 @@ export const pullFindingsOf = (kept: KeptPullReview): PullFindings => ({
   open: openSevere(kept.findings),
   at: kept.at,
   sha: kept.sha,
+  review: kept.runId,
   sizes: requestedSizes(kept.findings),
 });
 
@@ -535,6 +554,12 @@ export interface RequestedFindings {
   /** owner/name */
   repo: string;
   pull: number;
+  /**
+   * The run whose review the page read the ids from (PullFindings.review): the same id in another
+   * run's review is another finding. A page from before pages named it sends none, and the
+   * server reads that as a review that changed since.
+   */
+  review?: string;
   ids: string[];
 }
 
@@ -547,13 +572,14 @@ export function readRequestedFindings(value: unknown): RequestedFindings[] | nul
   const read: RequestedFindings[] = [];
   for (const entry of value) {
     if (!isRecord(entry)) return null;
-    const { repo, pull, ids } = entry;
+    const { repo, pull, review, ids } = entry;
     if (typeof repo !== "string" || !REPO_NAME.test(repo)) return null;
     if (typeof pull !== "number" || !Number.isInteger(pull) || pull < 1) return null;
+    if (review !== undefined && (typeof review !== "string" || !RUN_ID.test(review))) return null;
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > REQUESTED_FINDINGS_LIMITS.ids) return null;
     if (!ids.every((id): id is string => typeof id === "string" && REVIEW_FINDING_ID.test(id)) || new Set(ids).size !== ids.length) return null;
     if (read.some((each) => each.repo.toLowerCase() === repo.toLowerCase() && each.pull === pull)) return null;
-    read.push({ repo, pull, ids: [...ids] });
+    read.push({ repo, pull, ...(review === undefined ? {} : { review }), ids: [...ids] });
   }
   return read;
 }
@@ -593,17 +619,21 @@ export function requestedFindingText(finding: Pick<NumberedFinding, "id" | "seve
 export const CHANGES_HEAD_ROOM = 100;
 
 /**
- * The most characters of one comment of a request for changes that carries findings: what a run
- * reads of one comment (MAX_REQUESTED_CHARS in types.ts, 4,000, which is not imported here: that
- * file reaches code the browser cannot load), less the comment's first line. A test holds the two
- * together.
+ * The most characters of one comment of a request for changes that carries findings: what every
+ * worker reads of one comment (MAX_REQUESTED_CHARS in types.ts, 4,000, which is not imported
+ * here: that file reaches code the browser cannot load), less the comment's first line. The
+ * comments are laid out once, as they are posted, before any worker reads them, so a worker of
+ * any version reads each whole. Only the person's own words may be longer, up to a whole note
+ * (THREAD_POST_MAX): they stand alone, and a worker that takes the wider shape (REQUESTED_WIDE,
+ * types.ts) reads them whole. A test holds these together.
  */
 export const REQUESTED_TEXT_MAX = 4_000 - CHANGES_HEAD_ROOM;
 
 /**
  * The most comments one request for changes is posted as: a run that adds to the pull request is
  * given the newest MAX_REQUESTED (10, types.ts) comments after Autopilot's note on it, so more
- * would not reach it. A test holds the two together.
+ * would not reach a worker of every version; one that takes the wider shape is given the whole
+ * of a request whose first parts are older than those ten. A test holds the two together.
  */
 export const REQUESTED_PARTS_MAX = 10;
 
@@ -633,7 +663,7 @@ type Piece<F> = { kind: "words" } | { kind: "line" } | { kind: "more" } | { kind
  * person's words and the asking line first, then the findings in the groups' order, each group
  * under its pull request when there are several (again at the top of a comment that goes on with
  * it). A comment after the line opens with the "More findings" line. Words longer than a comment
- * stand alone, as they always did.
+ * stand alone, as they always did: a worker that takes the wider shape reads them whole.
  */
 function layOut<F extends Sized>(words: number, groups: readonly RequestedGroup<F>[]): Piece<F>[][] {
   const several = groups.length > 1;

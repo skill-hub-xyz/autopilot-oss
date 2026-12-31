@@ -24,9 +24,12 @@ import type { Deps } from "./ports";
  *
  * Each copy of the function keeps answers from Linear, GitHub and AWS for a short while. A copy
  * that finds the stamp moved treats what it kept until then as old (`sinceChange`), so that a
- * page reading again because of a move is not handed the answer from before it. A copy looks at
- * the stamp before every read a signed-in person makes, and knows the moves it makes itself. It
- * only ever compares its own clock with its own: another copy's clock is never read.
+ * page reading again because of a move is not handed the answer from before it, and a person's
+ * action is not let in on whose a ticket was before it, nor on who was in the organization, and
+ * as what. A copy looks at the stamp before every call a signed-in person makes, a read or a
+ * write, once the session is verified and before it decides who may come in, and knows the moves
+ * it makes itself. It only ever compares its own clock with its own: another copy's clock is
+ * never read.
  */
 
 /** Where the stamp is kept. The function's role may read and write the bucket's `config/` folder. */
@@ -94,12 +97,13 @@ async function lookAtStamp(deps: Deps): Promise<string | null | undefined> {
 }
 
 /**
- * Before a signed-in person's read: learns whether the stamp has moved, so that the read is
- * not answered from before the move. One small read of the bucket. Never fails: a copy that
- * cannot look goes on with what it knows.
+ * Before a signed-in person's call, a read or a write: learns whether the stamp has moved, so
+ * that the call is not answered, or let in, from before the move. One small read of the bucket,
+ * for STAMP_WAIT_MS at most. Never fails: a copy that cannot look goes on with what it knows.
+ * Gives what it read, as lookAtStamp does: the stamp's own route answers with it.
  */
-export async function heedStamp(deps: Deps): Promise<void> {
-  await lookAtStamp(deps);
+export async function heedStamp(deps: Deps): Promise<string | null | undefined> {
+  return await lookAtStamp(deps);
 }
 
 /**
@@ -111,9 +115,11 @@ export function sinceChange(deps: Pick<Deps, "webMemory">, at: number): boolean 
   return at >= (deps.webMemory.changedAt ?? 0);
 }
 
-/** GET /api/stamp, for a signed-in person's page. */
-export async function stampAnswer(deps: Deps): Promise<HttpResponse> {
-  const stamp = await lookAtStamp(deps);
+/**
+ * GET /api/stamp, for a signed-in person's page: the stamp as the call looked at it before the
+ * person was let in (heedStamp, web.ts), so that it is read once for the call.
+ */
+export function stampAnswer(stamp: string | null | undefined): HttpResponse {
   // Not told: the page goes on by its timers, and asks again later.
   if (stamp === undefined) return json(503, { error: "the stamp could not be read" });
   return json(200, { stamp } satisfies StampAnswer);

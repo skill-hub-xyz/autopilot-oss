@@ -39,6 +39,12 @@ writeFileSync(path.join(here, "seen-" + n + ".json"), JSON.stringify({ prompt, a
 const answers = JSON.parse(readFileSync(path.join(here, "answers.json"), "utf8"));
 const answer = answers[Math.min(n, answers.length - 1)];
 if (answer === "exit") { process.stderr.write("stream error: usage limit reached\n"); process.exit(1); }
+if (answer === "quote" || answer === "quote-limit") {
+  // As a fooled model's partial answer before the call fails: the prompt, quoted, on both outputs.
+  process.stdout.write(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: prompt.slice(-3000) } }) + "\n");
+  process.stderr.write(prompt.slice(-3000) + (answer === "quote-limit" ? "\nstream error: usage limit reached\n" : "\n"));
+  process.exit(2);
+}
 writeFileSync(args[args.indexOf("--output-last-message") + 1], typeof answer === "string" ? answer : JSON.stringify(answer));
 `;
 
@@ -120,6 +126,22 @@ describe("what changed, asked of Codex", () => {
     expect(seen.args.some((arg) => arg.startsWith("model_catalog_json="))).toBe(true);
     // Nothing of the skill in the log or the events.
     expect([...t.printed, ...t.events].join("\n")).not.toContain("example.com");
+  });
+
+  it("puts nothing Codex printed in the log when it fails: it may quote the difference", async () => {
+    // The new copy speaks of limits itself: quoted back, those are its words, not Codex's.
+    const after = [{ ...AFTER[0]!, data: enc("---\nname: safe-migrations\ndescription: x\n---\n\nFill it in batches of 10,000.\nWhen the service answers 429 Too Many Requests, or says its rate limit or quota is reached, wait.\n") }, ...AFTER.slice(1)];
+    const input = { kind: "skill-change", from: key(BEFORE), to: key(after), before: makeSkillCopy(BEFORE), after: makeSkillCopy(after) };
+    for (const [answer, why] of [["quote", "failed"], ["quote-limit", "limit"]] as const) {
+      const t = task([answer], input);
+      expect(await runSkillReading(t.ctx)).toBe(1);
+      expect(t.results[0]).toMatchObject({ status: "failed", why });
+      // What was quoted did hold the copy's words on limits: the stand-in was given them.
+      expect(t.seen(0).prompt.slice(-3000)).toContain("429 Too Many Requests");
+      const said = [...t.printed, ...t.events, JSON.stringify(t.results)].join("\n");
+      expect(said).toContain("Codex exited with 2");
+      expect(said).not.toContain("example.com");
+    }
   });
 
   it("asks once more for an answer out of shape, then fails as unreadable", async () => {

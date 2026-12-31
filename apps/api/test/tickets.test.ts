@@ -47,6 +47,14 @@ const asApp = (method: string, path: string, body: unknown = undefined) =>
     ...(body === undefined ? {} : { "content-type": "application/json" }),
   });
 
+/** As another signed-in account, or the same one under another login. */
+const asSomeone = (change: Partial<SessionClaims>, method: string, path: string, body: unknown = undefined) =>
+  httpEvent(method, path, body === undefined ? "" : JSON.stringify(body), {
+    origin: ORIGIN,
+    authorization: `Bearer ${sessionFor(change)}`,
+    ...(body === undefined ? {} : { "content-type": "application/json" }),
+  });
+
 const asTask = (path: string, token: string, body: unknown = undefined) =>
   httpEvent("POST", path, body === undefined ? "" : JSON.stringify(body), {
     authorization: `Bearer ${token}`,
@@ -362,6 +370,7 @@ describe("drafting a ticket", () => {
       id: DRAFT_ID,
       state: "drafting",
       by: "octo-cat",
+      byId: ADMIN.id,
       salt: expect.stringMatching(/^[0-9a-f]{32}$/),
       startedAt: NOW,
       request: {
@@ -455,6 +464,35 @@ describe("drafting a ticket", () => {
     expect(response.statusCode).toBe(409);
     expect(bodyOf(response)).toEqual({ error: "that draft is somebody else's" });
     expect(launches).toEqual([]);
+  });
+
+  it("starts its person's unstarted draft by their GitHub account after they renamed it, and nobody else's under the old name", async () => {
+    // Two admins, so both are let in: even an admin starts no draft that is not theirs.
+    const { deps, launches, saved, world } = ready({ running: 2, web: { state: "on", config: { origin: ORIGIN, adminIds: [ADMIN.id, 5151] } } });
+    expect((await http(asApp("POST", "/api/drafts", asking()), deps)).statusCode).toBe(409);
+    expect(recordIn(saved)).toMatchObject({ by: "octo-cat", byId: ADMIN.id, state: "failed", unstarted: true });
+    world.running = 1;
+    // Another account that took the name the draft was asked under: not theirs.
+    const other = await http(asSomeone({ id: 5151, login: "octo-cat" }, "POST", "/api/drafts", asking()), deps);
+    expect(other.statusCode).toBe(409);
+    expect(bodyOf(other)).toEqual({ error: "that draft is somebody else's" });
+    expect(launches).toEqual([]);
+    // The same account under its new name: theirs, and it starts.
+    const renamed = await http(asSomeone({ login: "octo-cat-renamed" }, "POST", "/api/drafts", asking()), deps);
+    expect(renamed.statusCode).toBe(200);
+    expect(launches).toHaveLength(1);
+    expect(recordIn(saved)).toMatchObject({ state: "drafting", by: "octo-cat", byId: ADMIN.id, taskArn: taskArn(1) });
+  });
+
+  it("goes by login for a draft kept before the account's id was, as the other doors do", async () => {
+    const { deps, launches, saved, world } = ready({ running: 2 });
+    expect((await http(asApp("POST", "/api/drafts", asking()), deps)).statusCode).toBe(409);
+    const { byId: _byId, ...older } = recordIn(saved);
+    saved.set(`drafts/${DRAFT_ID}.json`, { ...older, by: "Octo-Cat" });
+    world.running = 1;
+    const started = await http(asApp("POST", "/api/drafts", asking()), deps);
+    expect(started.statusCode).toBe(200);
+    expect(launches).toHaveLength(1);
   });
 
   it("leaves the draft open when it cannot tell whether ECS started the task, and asks again under the same token", async () => {

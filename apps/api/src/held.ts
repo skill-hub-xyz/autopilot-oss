@@ -1,25 +1,30 @@
 import { randomUUID } from "node:crypto";
-import { STATUS_ORDER, TRIGGER_LABEL, isRecord, type HeldBlocker, type HeldWord, type HomeScreen, type TicketRow } from "@autopilot/core";
+import { STATUS_ORDER, TRIGGER_LABEL, isRecord, type HeldBlocker, type HeldWord, type HomeScreen, type TicketRow, type WaitFrom } from "@autopilot/core";
 import type { BlockingIssue, LinearIssue } from "@autopilot/connectors/linear";
 import { firstOpenPart, readChain } from "./chain";
 import { safeReason } from "./errors";
 import { askGitHub, pullKey, questionsIn, readPullLink, type PullAsk } from "./home";
 import { json, type HttpResponse } from "./http";
-import { NOTE_MARKER, readNotes } from "./messages";
+import { NOTE_MARKER, WEB_POST_HEAD, readNotes, startedOverBy } from "./messages";
 import type { Deps, NextJob, StartJob } from "./ports";
 import { moveStamp } from "./stamp";
 import { readPause } from "./store";
 import type { TaggedObjects } from "./web/ops/port";
 import { runLimit } from "./web/settings/runs-at-once";
 import { readyForToken } from "./web/team/claude-token";
+import { asBlocking, oneList, readWaits, readWaitsRecord, type TicketWaits, type Waited } from "./waits";
+import { orderSettled, type Batch } from "./batch-record";
 
 /**
- * Tickets Autopilot holds because Linear has them as blocked by other tickets.
+ * Tickets Autopilot holds because they wait for other tickets: Linear has them as blocked by
+ * them, or a person set in Autopilot that they start after them (waits.ts).
  *
  * A ticket that needs another ticket's change (its tables, its endpoint) cannot be done before
- * that change is in. Linear says so with a "blocked by" relation. Before any run starts on a
- * ticket, by its label, Send, Create and start, Try again or the next part of a plan, the tickets
- * that block it are read (holdIfBlocked). While one of them is not finished, no run starts: the
+ * that change is in. Linear says so with a "blocked by" relation; a person may say so inside
+ * Autopilot too, and may tell it not to wait for one of Linear's blocks. What a ticket waits for
+ * is one list: Linear's blocks, less those set aside, and Autopilot's own waits, each ticket once
+ * (waits.ts, oneList). Before any run starts on a ticket, by its label, Send, Create and start,
+ * Try again or the next part of a plan, that list is read (holdIfBlocked). While one of them is not finished, no run starts: the
  * ticket is held, which the ticket says once, and Home, the ticket's page and Development show.
  *
  * Finished means its change is in:
@@ -32,8 +37,9 @@ import { readyForToken } from "./web/team/claude-token";
  * - Any other blocker is finished once Linear has it as done.
  *
  * Once a minute the tick looks at each held ticket again (letGoHeld). Nothing blocks it any more
- * (its blockers merged, were cancelled, or a person took the block off in Linear): it starts by
- * itself, once, and says why on the ticket ("Started by itself: ENG-633 merged."). While
+ * (its blockers merged, were cancelled, or a person took the block off in Linear, removed the
+ * wait in Autopilot or set the block aside there): it starts by itself, once, and says why on the
+ * ticket ("Started by itself: ENG-633 merged."). While
  * Autopilot is paused, or every agent slot is in use, it waits its turn and starts when it can.
  * A block added in Linear while it is held holds it on that one too.
  *
@@ -43,11 +49,18 @@ import { readyForToken } from "./web/team/claude-token";
  * A run already going is never stopped by a block, and neither is one that goes on: a run AWS
  * lost that starts again (restart.ts), or a session that picks up with a person's answers.
  *
+ * A ticket sent with others to "Let Autopilot decide" (batches.ts) is held the same way while
+ * their order is worked out: its entry names the batch (`batch`), it is held before its label goes
+ * on, and nothing lets it go until the order is known (or a person starts it anyway, or starts the
+ * tickets together). Then it is looked at as any held ticket is: what it waits for, Autopilot's
+ * new waits among them, holds it, or it starts in its turn. Nothing is said on the ticket while
+ * the order is worked out.
+ *
  * The record is one object in the bucket, config/held.json, changed only by conditional writes:
  * whoever lets a ticket go writes that first, and only the copy of the function whose write
  * lands hands the run on. So two copies of the function never start a held ticket twice. Without
- * the bucket, or when Linear cannot say what blocks a ticket, nothing is held: the run starts as
- * it did before.
+ * the bucket, or when Linear cannot say what blocks a ticket or the bucket what it waits for,
+ * nothing is held: the run starts as it did before.
  */
 
 export const HELD_KEY = "config/held.json";
@@ -71,8 +84,12 @@ export interface HeldEntry {
   /** ISO 8601: when it was held. */
   since: string;
   start: HeldStart;
-  /** What held it when last looked at. */
-  blockers: (HeldBlocker & { id: string })[];
+  /**
+   * What held it when last looked at. `off`: a person took that wait off in Autopilot since
+   * (removed it, or set Linear's block aside), in words: it holds no more, and the next look
+   * lets the ticket go with these words when nothing else holds it.
+   */
+  blockers: HeldEntryBlocker[];
   /**
    * Nothing blocks it any more, and it waits its turn: Autopilot paused, every slot in use, or its
    * person's Claude token ("token": see `token`).
@@ -106,7 +123,23 @@ export interface HeldEntry {
    * the two writes lands (the bucket takes a write that finds what it writes already there).
    */
   released?: { at: string; why: string; by: string | null; claim: string };
+  /**
+   * Sent with others to "Let Autopilot decide": the batch, by its id. Held for it until their order
+   * is worked out (or given up for Start them together), then looked at as any held ticket. Kept
+   * once it was let go, so that a start of its label that comes late starts nothing more
+   * (waitsForOrder).
+   */
+  batch?: string;
+  /**
+   * The batch it was sent in, once it left it with Start them together and no longer waits for its
+   * order: its start is still the hold's to give, and a start of its label that comes late starts
+   * nothing more (waitsForOrder).
+   */
+  sentIn?: string;
 }
+
+/** One ticket that held a held ticket, as the record keeps it. */
+export type HeldEntryBlocker = HeldBlocker & { id: string; off?: string };
 
 /** Whose Claude token a held ticket waits for: by GitHub id, with their login to say it. */
 export interface TokenWait {
@@ -114,7 +147,7 @@ export interface TokenWait {
   login: string | null;
 }
 
-interface HeldList {
+export interface HeldList {
   v: 1;
   tickets: HeldEntry[];
 }
@@ -132,10 +165,27 @@ function startOf(value: unknown): HeldStart | null {
   return null;
 }
 
-function blockerOf(value: unknown): (HeldBlocker & { id: string }) | null {
+function fromOf(value: unknown): WaitFrom | null {
+  if (!isRecord(value)) return null;
+  if (value.where === "linear") return { where: "linear" };
+  if (value.where === "autopilot" && str(value.by) && str(value.at)) return { where: "autopilot", by: value.by, at: value.at };
+  if (value.where === "ordered" && str(value.why) && str(value.at)) return { where: "ordered", why: value.why, at: value.at };
+  return null;
+}
+
+function blockerOf(value: unknown): HeldEntryBlocker | null {
   if (!isRecord(value) || !str(value.id) || !str(value.key) || !str(value.title) || !str(value.url)) return null;
   if (value.waits !== "merge" && value.waits !== "done") return null;
-  return { id: value.id, key: value.key, title: value.title, url: value.url, waits: value.waits };
+  const from = fromOf(value.from);
+  return {
+    id: value.id,
+    key: value.key,
+    title: value.title,
+    url: value.url,
+    waits: value.waits,
+    ...(from ? { from } : {}),
+    ...(str(value.off) ? { off: value.off } : {}),
+  };
 }
 
 function tokenWaitOf(value: unknown): TokenWait | null {
@@ -175,6 +225,8 @@ function entryOf(value: unknown): HeldEntry | null {
     ...(str(value.looked) ? { looked: value.looked } : {}),
     ...(value.due === true ? { due: true as const } : {}),
     ...(released ? { released } : {}),
+    ...(str(value.batch) && value.batch !== "" ? { batch: value.batch } : {}),
+    ...(str(value.sentIn) && value.sentIn !== "" ? { sentIn: value.sentIn } : {}),
   };
 }
 
@@ -184,7 +236,7 @@ export function heldListOf(value: unknown): HeldList {
   return { v: 1, tickets: value.tickets.map(entryOf).filter((entry) => entry !== null) };
 }
 
-const writesOf = (deps: Deps): TaggedObjects | null => deps.ui?.ops?.writes ?? null;
+export const writesOf = (deps: Deps): TaggedObjects | null => deps.ui?.ops?.writes ?? null;
 
 async function readTagged(writes: TaggedObjects): Promise<{ list: HeldList; etag: string | null }> {
   const got = await writes.getJsonTagged(HELD_KEY);
@@ -196,7 +248,7 @@ async function readTagged(writes: TaggedObjects): Promise<{ list: HeldList; etag
  * to leave it. Another copy that wrote in between makes it read and change again. Null when it
  * was left, or another copy kept writing; the record as written otherwise.
  */
-async function changeHeld(writes: TaggedObjects, change: (list: HeldList) => HeldList | null): Promise<HeldList | null> {
+export async function changeHeld(writes: TaggedObjects, change: (list: HeldList) => HeldList | null): Promise<HeldList | null> {
   for (let i = 0; i < TRIES; i++) {
     const { list, etag } = await readTagged(writes);
     const next = change(structuredClone(list));
@@ -217,6 +269,13 @@ export async function readHeld(deps: Deps): Promise<HeldEntry[]> {
     deps.recent.note("held tickets", `the record could not be read: ${safeReason(error)}`);
     return [];
   }
+}
+
+/** The held tickets as the bucket has them. None without the bucket. Throws when it cannot be read: for a caller that must not take that for none. */
+export async function readHeldOrThrow(deps: Deps): Promise<HeldEntry[]> {
+  const writes = writesOf(deps);
+  if (!writes) return [];
+  return (await readTagged(writes)).list.tickets;
 }
 
 /** Where a blocker stands: still holding, and what for; or no longer, and why. */
@@ -259,50 +318,91 @@ const FATE_WORDS: Record<"merged" | "done" | "cancelled", (key: string) => strin
 
 interface Blocking {
   /** The tickets that hold it now. */
-  holding: (HeldBlocker & { id: string })[];
+  holding: HeldEntryBlocker[];
   /** Why each of the others no longer does, by ticket id. */
   over: Map<string, string>;
 }
 
 /**
- * The tickets that block one ticket and where each stands. A blocker that cannot be looked at
- * (Linear or GitHub does not answer) holds it: the tick looks again within a minute. Throws when
- * Linear cannot say what blocks it.
+ * Where one ticket a ticket waits for stands. A wait set in Autopilot on a ticket Linear does not
+ * have as a block is read from Linear first, for its state: one Linear no longer has is over.
+ */
+export async function fateOfWaited(waited: Pick<Waited, "id" | "linear">, deps: Deps): Promise<Fate> {
+  if (waited.linear) return await fateOf(waited.linear, deps);
+  const issue = await (await deps.linear()).getIssue(waited.id);
+  if (!issue || issue.id !== waited.id) return { holds: false, why: "cancelled" };
+  return await fateOf(asBlocking(issue), deps);
+}
+
+/**
+ * The tickets one ticket waits for and where each stands: the one list of Linear's blocks and
+ * Autopilot's waits (waits.ts). A ticket that cannot be looked at (Linear or GitHub does not
+ * answer) holds it: the tick looks again within a minute. Throws when Linear cannot say what
+ * blocks it, or the bucket what it waits for. `kept`: every ticket's waits, when the caller read
+ * them already.
  */
 async function blockingOf(
   issueId: string,
   deps: Deps,
   relations?: readonly BlockingIssue[],
   fates: Map<string, Promise<Fate>> = new Map(),
+  kept?: readonly TicketWaits[],
 ): Promise<Blocking> {
-  const blockers = relations ?? (await (await deps.linear()).blockedBy(issueId));
+  const [blockers, waits] = await Promise.all([
+    relations ?? (async () => await (await deps.linear()).blockedBy(issueId))(),
+    kept ?? readWaits(deps),
+  ]);
+  const mine = waits.find((entry) => entry.issueId === issueId);
   const holding: Blocking["holding"] = [];
   const over = new Map<string, string>();
-  for (const blocker of blockers) {
-    if (blocker.id === issueId) continue;
-    // A blocker of several held tickets is looked at once a tick.
-    let fated = fates.get(blocker.id);
+  for (const waited of oneList(issueId, blockers, mine)) {
+    // A ticket several held tickets wait for is looked at once a tick.
+    let fated = fates.get(waited.id);
     if (!fated) {
-      fated = fateOf(blocker, deps).catch((error: unknown): Fate => {
-        deps.recent.note("held tickets", `${blocker.identifier} could not be looked at: ${safeReason(error)}`);
+      fated = fateOfWaited(waited, deps).catch((error: unknown): Fate => {
+        deps.recent.note("held tickets", `${waited.key} could not be looked at: ${safeReason(error)}`);
         return { holds: true, waits: "merge" };
       });
-      fates.set(blocker.id, fated);
+      fates.set(waited.id, fated);
     }
     const fate = await fated;
     if (fate.holds) {
-      holding.push({ id: blocker.id, key: blocker.identifier, title: blocker.title, url: blocker.url, waits: fate.waits });
+      holding.push({ id: waited.id, key: waited.key, title: waited.title, url: waited.url, waits: fate.waits, from: waited.from });
     } else {
-      over.set(blocker.id, FATE_WORDS[fate.why](blocker.identifier));
+      over.set(waited.id, FATE_WORDS[fate.why](waited.key));
     }
   }
+  // A block set aside here no longer holds it: said as who set it aside.
+  for (const aside of mine?.asides ?? []) if (!over.has(aside.id)) over.set(aside.id, setAsideWords(aside.by, aside.key));
   return { holding, over };
 }
+
+/** Why a ticket no longer waits for one of Linear's blocks: "octo-cat set aside the block by ENG-633 in Autopilot". */
+export const setAsideWords = (by: string, key: string) => `${by} set aside the block by ${key} in Autopilot`;
+
+/** Why a ticket no longer waits for one of Autopilot's waits: "octo-cat removed the wait for ENG-633 in Autopilot". */
+export const removedWords = (by: string, key: string) => `${by} removed the wait for ${key} in Autopilot`;
 
 /** "ENG-633", "ENG-633 and ENG-640", "ENG-633, ENG-640 and ENG-641". */
 export function listed(words: readonly string[]): string {
   if (words.length <= 1) return words[0] ?? "";
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
+/**
+ * Why it is held, true for both kinds of wait: "Linear has it as blocked by ENG-633", "it is set
+ * in Autopilot to start after ENG-640 (by octo-cat)", or both.
+ */
+function heldWhy(blockers: readonly HeldBlocker[]): string {
+  const linear = blockers.filter((b) => b.from === undefined || b.from.where === "linear").map((b) => b.key);
+  const own = blockers.filter((b) => b.from?.where === "autopilot");
+  const by = [...new Set(own.map((b) => (b.from?.where === "autopilot" ? b.from.by : "")))];
+  const set = own.length > 0 ? `it is set in Autopilot to start after ${listed(own.map((b) => b.key))} (by ${listed(by)})` : "";
+  // Set by Autopilot, when it worked out the order of the tickets sent with it: each with why.
+  const ordered = blockers.flatMap((b) => (b.from?.where === "ordered" ? [`${b.key} (${b.from.why})`] : []));
+  const found = ordered.length > 0 ? `Autopilot set it to start after ${listed(ordered)}, as it worked out the order of the tickets sent with it` : "";
+  const parts = [linear.length > 0 ? `Linear has it as blocked by ${listed(linear)}` : "", set, found].filter((part) => part !== "");
+  return parts.join(", and ");
 }
 
 /** What the ticket says once, when it is held. No run line: it is not a run, and names none. */
@@ -314,7 +414,7 @@ export function heldComment(blockers: readonly HeldBlocker[]): string {
     ...(done.length > 0 ? [`${listed(done)} to be done`] : []),
   ];
   return [
-    `${NOTE_MARKER} is holding this ticket: Linear has it as blocked by ${listed(blockers.map((b) => b.key))}. It waits for ${waits.join(", and for ")}.`,
+    `${NOTE_MARKER} is holding this ticket: ${heldWhy(blockers)}. It waits for ${waits.join(", and for ")}.`,
     "",
     "No run starts until then, and then it starts by itself. To start it before, use Start anyway on its page in Autopilot.",
   ].join("\n");
@@ -475,6 +575,130 @@ export async function holdForToken(
   return `held: waits for ${whose}'s Claude token`;
 }
 
+/**
+ * Holds a ticket sent into a batch (batches.ts), before its label goes on: no run of it starts
+ * until the batch's order is known. Nothing is said on the ticket. True when held; false when the
+ * record would not take it (no bucket, a write that failed): then the Send does not go out.
+ */
+export async function holdForBatch(
+  deps: Deps,
+  issue: Pick<LinearIssue, "id" | "identifier" | "title" | "url">,
+  start: HeldStart,
+  batch: string,
+): Promise<boolean> {
+  const writes = writesOf(deps);
+  if (!writes) return false;
+  const now = new Date(deps.now()).toISOString();
+  try {
+    const written = await changeHeld(writes, (list) => {
+      const entry: HeldEntry = { issueId: issue.id, key: issue.identifier, title: issue.title, url: issue.url, since: now, start, blockers: [], turn: null, looked: now, batch };
+      const at = list.tickets.findIndex((each) => each.issueId === issue.id);
+      if (at === -1) list.tickets.push(entry);
+      else list.tickets[at] = entry;
+      return list;
+    });
+    if (written === null) return false;
+  } catch (error) {
+    deps.recent.note("POST /api/send", `${issue.identifier} could not be held for its batch: ${safeReason(error)}`);
+    return false;
+  }
+  await moveStamp(deps);
+  return true;
+}
+
+/** Takes back a hold for a batch whose Send did not go out after all. Never throws: what stays is dropped by its next look, as it has no label. */
+export async function unholdForBatch(deps: Deps, issueId: string, batch: string): Promise<void> {
+  const writes = writesOf(deps);
+  if (!writes) return;
+  await changeHeld(writes, (list) => {
+    const at = list.tickets.findIndex((each) => each.issueId === issueId && each.batch === batch && each.released === undefined);
+    if (at === -1) return null;
+    list.tickets.splice(at, 1);
+    return list;
+  }).catch((error: unknown) => deps.recent.note("POST /api/send", `a hold for a batch could not be taken back: ${safeReason(error)}`));
+}
+
+/**
+ * A start that reaches the function this long after its ticket was let go from a batch, or sooner,
+ * is taken for the label's own, come late: a webhook that was slow, or the look at Linear a minute
+ * on (linear-poll.ts).
+ */
+export const LATE_LABEL_MS = 2 * 60_000;
+
+/**
+ * Whether a start follows a person's press in Autopilot: the newest of the ticket's notes is their
+ * post from the web app (Try again, Changes requested, an answer) or their start over, each written
+ * before the label is moved (web/development/features.ts, postToTicket). A Send writes neither, so
+ * the label's own start never reads as one.
+ */
+export function pressedInAutopilot(said: readonly string[]): boolean {
+  const last = said.at(-1);
+  if (last === undefined) return false;
+  return startedOverBy(last) !== null || WEB_POST_HEAD.test(last.replace(/\r\n?/g, "\n").split("\n")[0]?.trim() ?? "");
+}
+
+/**
+ * Whether a ticket's start is the batch's to give: it was sent into a batch and is held for it, or
+ * left it with Start them together and waits for its next look, so its own start comes from the
+ * hold. Asked before any other hold, by the start its label makes. Once the ticket was let go, only
+ * the label's own start, come late, starts nothing more (LATE_LABEL_MS): work that goes on
+ * (`goesOn`: a run AWS lost that starts again, a session that picks up with a person's answers), a
+ * person's press in Autopilot (`pressed`: Try again, Start over) and a start made later are not the
+ * batch's, and go their own way. Throws when the record cannot be read: a ticket of a batch must
+ * never start because its hold could not be read.
+ */
+export async function waitsForOrder(deps: Deps, issueId: string, job: { receivedAt: number; goesOn: boolean; pressed: boolean }): Promise<boolean> {
+  const writes = writesOf(deps);
+  if (!writes) return false;
+  const { list } = await readTagged(writes);
+  return list.tickets.some((entry) => {
+    if (entry.issueId !== issueId || (entry.batch === undefined && entry.sentIn === undefined)) return false;
+    if (entry.released === undefined) return true;
+    return !job.goesOn && !job.pressed && job.receivedAt <= Date.parse(entry.released.at) + LATE_LABEL_MS;
+  });
+}
+
+/**
+ * The tickets held for a batch, now that its order is settled or they leave it: `which` picks them
+ * (null: all of the batch's). Each is looked at in the next tick; `leave` takes the batch off them,
+ * so they are held only by what they wait for, with the words they then start with. The keys
+ * changed. Throws what the bucket throws.
+ */
+export async function settleBatchHolds(deps: Deps, batch: string, which: ReadonlySet<string> | null, leave: string | null): Promise<string[]> {
+  const writes = writesOf(deps);
+  if (!writes) return [];
+  const changed: string[] = [];
+  await changeHeld(writes, (list) => {
+    changed.length = 0;
+    for (const entry of list.tickets) {
+      if (entry.batch !== batch || entry.released !== undefined || (which !== null && !which.has(entry.key))) continue;
+      // It leaves the batch: what the ticket says when it starts, with nothing holding it.
+      // Looked at in Linear before it starts, as a ticket let go by itself: what it waits for still holds it.
+      // Where it came from is kept: its label's start, should it come late, starts nothing more.
+      if (leave !== null) {
+        entry.sentIn = batch;
+        delete entry.batch;
+        entry.cleared = leave;
+        entry.clearedBy = null;
+      }
+      entry.due = true;
+      changed.push(entry.key);
+    }
+    return changed.length > 0 ? list : null;
+  });
+  if (changed.length > 0) await moveStamp(deps);
+  return changed;
+}
+
+/** Why a ticket taken out of its batch with Start them together starts, once nothing holds it. */
+export const togetherWords = (by: string): string => `${by} chose Start them together in Autopilot, and nothing holds it`;
+
+/** Why a ticket of a batch starts, once nothing holds it: as the ticket says it. */
+export function orderedWords(batch: Batch | undefined): string {
+  if (batch?.state === "together" && batch.ended) return togetherWords(batch.ended.by);
+  return "Autopilot worked out the order of the tickets sent with it, and nothing it waits for is left to merge";
+}
+
 /** The job that starts a held ticket once it is let go. Its delivery is the hold's own, so a second hand-over starts nothing more. */
 function jobOf(entry: HeldEntry, now: number): StartJob | NextJob {
   if (entry.start.kind === "next") {
@@ -572,6 +796,7 @@ export function circlesOf(entries: readonly HeldEntry[]): Map<string, string[]> 
     const seen = new Set<string>();
     const walk = (key: string): boolean => {
       for (const blocker of byKey.get(key)?.blockers ?? []) {
+        if (blocker.off !== undefined) continue;
         if (blocker.key === entry.key) return true;
         if (seen.has(blocker.key) || !byKey.has(blocker.key)) continue;
         seen.add(blocker.key);
@@ -586,20 +811,39 @@ export function circlesOf(entries: readonly HeldEntry[]): Map<string, string[]> 
   return circles;
 }
 
-/** What the screens show of each held ticket, by key. A ticket that was let go is not held. */
-export function heldWords(entries: readonly HeldEntry[]): Map<string, HeldWord> {
+/**
+ * What the screens show of each held ticket, by key. A ticket that was let go is not held. A wait
+ * taken off since the last look is not shown. `kept`: every ticket's waits, for the blocks in
+ * Linear each was told not to wait for.
+ */
+export function heldWords(entries: readonly HeldEntry[], kept: readonly TicketWaits[] = [], batches: readonly Batch[] | null = null): Map<string, HeldWord> {
   const circles = circlesOf(entries);
+  // Held for a batch whose order is not settled: being worked out, or not to be (failed, or a
+  // batch no longer kept). Batches not read (null): it is said to be worked out, never failed on a guess.
+  const orderingOf = (entry: HeldEntry): "working" | "failed" | null => {
+    if (entry.batch === undefined) return null;
+    if (batches === null) return "working";
+    const batch = batches.find((each) => each.id === entry.batch);
+    if (orderSettled(batch)) return null;
+    return batch === undefined || batch.state === "failed" ? "failed" : "working";
+  };
+  const asidesOf = (issueId: string) =>
+    (kept.find((each) => each.issueId === issueId)?.asides ?? []).map(({ key, title, url, by, at }) => ({ key, title, url, by, at }));
   return new Map(
     entries
       .filter((entry) => entry.released === undefined)
       .map((entry) => [
         entry.key,
         {
-          blockers: entry.blockers.map(({ key, title, url, waits }) => ({ key, title, url, waits })),
+          blockers: entry.blockers
+            .filter((blocker) => blocker.off === undefined)
+            .map(({ key, title, url, waits, from }) => ({ key, title, url, waits, from: from ?? { where: "linear" as const } })),
           circle: circles.get(entry.key) ?? null,
+          ...(asidesOf(entry.issueId).length > 0 ? { setAside: asidesOf(entry.issueId) } : {}),
           turn: entry.turn,
           ...(entry.turn === "token" && entry.token ? { token: { login: entry.token.login } } : {}),
           since: entry.since,
+          ...(orderingOf(entry) !== null ? { ordering: orderingOf(entry)! } : {}),
         },
       ]),
   );
@@ -666,6 +910,13 @@ export async function letGoHeld(deps: Deps): Promise<string> {
     for (const id of memory.keys()) if (!list.tickets.some((entry) => entry.issueId === id)) memory.delete(id);
 
     const pending = list.tickets.filter((entry) => entry.released === undefined);
+    // What each waits for in Autopilot, read once for the minute. Not read: nothing is let go
+    // on a guess, and the next minute reads again (the catch below).
+    const record = pending.length > 0 ? await readWaitsRecord(deps) : { tickets: [], batches: [] as Batch[] };
+    const kept = record.tickets;
+    // Held for a batch whose order is not settled: not looked at, and nothing lets it go (batches.ts).
+    const batchById = new Map(record.batches.map((batch) => [batch.id, batch]));
+    const forOrder = (entry: HeldEntry): boolean => entry.batch !== undefined && !orderSettled(batchById.get(entry.batch));
     // Waiting for a person's Claude token: which of those people have one now (claude-token.ts).
     // One that is not there yet holds the ticket as a blocker would: it starts no turn, and the
     // ticket is looked at in Linear now and then, so one closed or taken off Autopilot goes.
@@ -707,7 +958,7 @@ export async function letGoHeld(deps: Deps): Promise<string> {
     const toLook = [
       ...turnComes,
       ...pending
-        .filter((entry) => !waitsNow(entry))
+        .filter((entry) => !waitsNow(entry) && !forOrder(entry))
         .filter((entry) => entry.due === true || nowMs - lastLooked(deps, entry) >= LOOK_EVERY_MS)
         .sort((a, b) => Number(b.due === true) - Number(a.due === true) || lastLooked(deps, a) - lastLooked(deps, b)),
     ].slice(0, LOOKS_PER_TICK);
@@ -729,7 +980,7 @@ export async function letGoHeld(deps: Deps): Promise<string> {
             looked.set(entry.issueId, { drop: true });
             continue;
           }
-          looked.set(entry.issueId, { blocking: await blockingOf(entry.issueId, deps, ticket.blockers, fates) });
+          looked.set(entry.issueId, { blocking: await blockingOf(entry.issueId, deps, ticket.blockers, fates, kept) });
         } catch (error) {
           unsaid.add(entry.issueId);
           deps.recent.note(where, `${entry.key} could not be looked at: ${safeReason(error)}`);
@@ -748,6 +999,8 @@ export async function letGoHeld(deps: Deps): Promise<string> {
     if (mayGo && !gateRead) await readGate();
 
     const before = JSON.stringify(list);
+    // Each entry as this tick read it, before its looks: one changed since is not judged on them.
+    const asRead = new Map(list.tickets.map((entry) => [entry.issueId, JSON.stringify(entry)]));
     const claim = randomUUID();
     const lookedAt = new Date(nowMs).toISOString();
     const gone: HeldEntry[] = [];
@@ -765,7 +1018,19 @@ export async function letGoHeld(deps: Deps): Promise<string> {
           if (nowMs - Date.parse(entry.released.at) < RELEASED_KEPT_MS) kept.push(entry);
           continue;
         }
+        // Its batch's order is not known yet: it stays as it is.
+        if (forOrder(entry)) {
+          kept.push(entry);
+          continue;
+        }
         const seen = looked.get(entry.issueId);
+        // Changed since this tick read it (a wait added or taken off in the Queue, a start, a word
+        // that it may have changed): what the look found may be out of date. It stays as it is,
+        // marked to be looked at again in the next tick.
+        if (seen && asRead.get(entry.issueId) !== JSON.stringify(entry)) {
+          kept.push(entry.due === true ? entry : { ...entry, due: true });
+          continue;
+        }
         if (seen && "drop" in seen) {
           dropped.push(entry.key);
           continue;
@@ -786,9 +1051,10 @@ export async function letGoHeld(deps: Deps): Promise<string> {
           return withoutLook(rest) === withoutLook(entry) ? entry : { ...rest, looked: lookedAt };
         };
         if (holding.length > 0) {
-          const { cleared: _cleared, clearedBy: _clearedBy, token: _token, ...rest } = entry;
+          // Held for its batch until now: from here it is held by what it waits for, and says so once.
+          const { cleared: _cleared, clearedBy: _clearedBy, token: _token, batch: _batch, ...rest } = entry;
           const next = after({ ...rest, blockers: holding, turn: null });
-          if (waitsTurn(entry)) again.push(next);
+          if (waitsTurn(entry) || entry.batch !== undefined) again.push(next);
           kept.push(next);
           continue;
         }
@@ -799,11 +1065,12 @@ export async function letGoHeld(deps: Deps): Promise<string> {
         }
         // Why, from what held it: each blocker that merged or was dropped, or whose block was taken off;
         // or, waiting for a Claude token, that it is there.
-        const reasons = seen ? entry.blockers.map((b) => seen.blocking.over.get(b.id) ?? `the block by ${b.key} was removed`) : [];
+        const reasons = seen ? entry.blockers.map((b) => seen.blocking.over.get(b.id) ?? b.off ?? `the block by ${b.key} was removed`) : [];
         const why =
           entry.turn === "token"
             ? `${entry.token?.login ?? "its person"} has a Claude token now`
-            : (entry.cleared ?? (reasons.length > 0 ? listed(reasons) : "nothing blocks it any more"));
+            : (entry.cleared ??
+              (reasons.length > 0 ? listed(reasons) : entry.batch !== undefined ? orderedWords(batchById.get(entry.batch)) : "nothing blocks it any more"));
         // Who let it go: kept from the letting go it waits after, else this look, by itself.
         const by = entry.cleared === undefined ? { clearedBy: null } : entry.clearedBy === undefined ? {} : { clearedBy: entry.clearedBy };
         if (paused || slots <= 0) {
@@ -924,7 +1191,12 @@ export async function startAnyway(key: string, login: string, baseUrl: string | 
       const blockers = entry.blockers.map((b) => b.key);
       entry.released = {
         at: new Date(deps.now()).toISOString(),
-        why: blockers.length > 0 ? `It did not wait for ${listed(blockers)}` : "Nothing blocked it any more",
+        why:
+          blockers.length > 0
+            ? `It did not wait for ${listed(blockers)}`
+            : entry.batch !== undefined && entry.due === undefined
+              ? "It did not wait for Autopilot to work out the order of the tickets sent with it"
+              : "Nothing blocked it any more",
         by: login,
         claim: randomUUID(),
       };
@@ -951,8 +1223,8 @@ export async function startAnyway(key: string, login: string, baseUrl: string | 
  * Home with its held tickets: each one shows as held (Queued, with what it waits for), and makes
  * no card in Needs you: there is nothing for a person to do. A run that goes is shown as going.
  */
-export function withHeld<T extends HomeScreen>(home: T, entries: readonly HeldEntry[]): T {
-  const words = heldWords(entries);
+export function withHeld<T extends HomeScreen>(home: T, entries: readonly HeldEntry[], batches: readonly Batch[] | null = null): T {
+  const words = heldWords(entries, [], batches);
   if (words.size === 0) return home;
   const tickets = home.tickets.map((row): TicketRow => {
     const word = words.get(row.key);

@@ -119,10 +119,13 @@ export const hasHomeLine = (doc: InsightsDays | null, nowMs: number): boolean =>
 
 /**
  * A pull request's merge, as Autopilot saw it (config/insights/pulls/<owner>/<name>/<number>.json):
- * who merged it and how. A press of Merge in Autopilot shows on GitHub as the App's bot, so the
- * person is kept here as they press (`how` "autopilot"), or as they pressed before its conflicts
- * were fixed ("after_fix"). A merge made on GitHub is kept as GitHub says it ("github"). Written
- * once: the first write stays.
+ * who merged it and how. A press of Merge in Autopilot is kept here as the person presses (`how`
+ * "autopilot"), or as they pressed before its conflicts were fixed ("after_fix"): GitHub names
+ * them too since Autopilot merges in their name, and named the App's bot before that, or still
+ * does on an install that keeps no one's GitHub permission. A merge Autopilot made by itself
+ * (Settings, Runs' "Merge automatically") is "auto": nobody pressed, and `mergedBy` is the person
+ * it went out in the name of (the run's), or the App's bot. A merge made on GitHub is kept as
+ * GitHub says it ("github"). Written once: the first write stays.
  */
 export interface PullMerge {
   v: 1;
@@ -135,8 +138,14 @@ export interface PullMerge {
   mergedAt: number;
   /** GitHub login. Null: GitHub did not say. */
   mergedBy: string | null;
-  how: "autopilot" | "after_fix" | "github";
+  how: MergeHow;
+  /** The commit the merge made on the base branch, when Autopilot merged it. Left out before it was kept. */
+  sha?: string;
 }
+
+/** How a merge came about: a press in Autopilot, the merge after a fix of conflicts, Autopilot by itself, or on GitHub. */
+export type MergeHow = "autopilot" | "after_fix" | "auto" | "github";
+export const MERGE_HOWS: readonly MergeHow[] = ["autopilot", "after_fix", "auto", "github"];
 
 const OWNER = /^[\w.-]{1,100}$/;
 const LOGIN = /^[\w.@-]{1,100}$/;
@@ -157,7 +166,7 @@ export function readPullMerge(value: unknown): PullMerge | null {
   const mergedAt = value.mergedAt;
   if (typeof number !== "number" || !Number.isInteger(number) || number < 1) return null;
   if (typeof mergedAt !== "number" || !Number.isFinite(mergedAt) || mergedAt <= 0) return null;
-  if (value.how !== "autopilot" && value.how !== "after_fix" && value.how !== "github") return null;
+  if (!MERGE_HOWS.includes(value.how as MergeHow)) return null;
   return {
     v: 1,
     repo: value.repo,
@@ -165,6 +174,7 @@ export function readPullMerge(value: unknown): PullMerge | null {
     ticket: typeof value.ticket === "string" && TICKET.test(value.ticket) ? value.ticket : null,
     mergedAt,
     mergedBy: typeof value.mergedBy === "string" && LOGIN.test(value.mergedBy) ? value.mergedBy : null,
-    how: value.how,
+    how: value.how as MergeHow,
+    ...(typeof value.sha === "string" && /^[0-9a-f]{40}$/.test(value.sha) ? { sha: value.sha } : {}),
   };
 }

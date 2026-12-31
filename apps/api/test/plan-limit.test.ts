@@ -4,6 +4,7 @@ import {
   USAGE_ROLLUP_KEY,
   readUsagePage,
   readUsageRollup,
+  planLimitKey,
   readPlanLimitDoc,
   readRunRecord,
   runRecordKey,
@@ -15,11 +16,11 @@ import {
 import type { BoardIssue, BoardNote } from "@autopilot/connectors/linear";
 import { SENT_WITHIN_MS, sentOf } from "../src/claude-choice";
 import * as say from "../src/messages";
-import { keepReadings, planLimitView } from "../src/plan-limit";
+import { keepReadings, limitOfPlan, planLimitView, usagePageView } from "../src/plan-limit";
 import type { Deps } from "../src/ports";
 import { keepRunEnd, keepRunStart } from "../src/run-record";
 import { FAILED_TRIES } from "../src/try-again";
-import { closeStoppedRun, keepTaskUsage, keepUsage, openRun } from "../src/usage-rollup";
+import { closeStoppedRun, keepTaskUsage, keepUsage, openRun, readUsageWindow } from "../src/usage-rollup";
 import { WEB_ROUTES } from "../src/web";
 import { BRANCH, ISSUE_ID, NOW, REPO, RUN_KEY, http, httpEvent, setup, taggedObjects } from "./world";
 
@@ -130,6 +131,54 @@ describe("the plan's limit, kept as runs hand it in", () => {
     await keepRunEnd(deps, RUN, [], []);
     expect(await planLimitView(deps)).toEqual({ billing: "subscription", reading: null, from: null, fresh: { state: "idle", at: null, failed: null }, read: false });
   });
+
+  it("says kept readings that do not read could not be read, and keeps a copy of them before it starts again", async () => {
+    const { deps } = setup({});
+    const bucket = taggedObjects();
+    withBucket(deps, bucket);
+    const later = { v: 2, held: "by a later version" };
+    bucket.saved.set(PLAN_LIMIT_KEY, structuredClone(later));
+    // Not "no reading yet": the same as a bucket that cannot be read.
+    expect(await planLimitView(deps)).toEqual({ billing: "subscription", reading: null, from: null, fresh: { state: "idle", at: null, failed: null }, read: false });
+    await keepReadings(deps, RUN, [work([reading(5, 0.41)])]);
+    const copies = [...bucket.saved.keys()].filter((key) => key.startsWith("config/insights/limit-unreadable-"));
+    expect(copies).toHaveLength(1);
+    expect(bucket.saved.get(copies[0]!)).toEqual(later);
+    expect(deps.recent.list().some((one) => one.outcome.includes(`kept as ${copies[0]}`))).toBe(true);
+    expect(readPlanLimitDoc(bucket.saved.get(PLAN_LIMIT_KEY))!.ids).toEqual([RUN]);
+    expect(await planLimitView(deps)).toMatchObject({ reading: reading(5, 0.41), read: true });
+
+    // A person's own plan: the copy is kept beside theirs.
+    const person = 4242;
+    bucket.saved.set(planLimitKey(person), { v: 1, readings: "not a list" });
+    expect(await limitOfPlan(deps, person, "subscription")).toMatchObject({ reading: null, read: false });
+    await keepReadings(deps, EARLIER, [work([reading(5, 0.2)])], { plan: person });
+    expect([...bucket.saved.keys()].filter((key) => key.startsWith(`config/usage/plans/${person}/limit-unreadable-`))).toHaveLength(1);
+    expect(await limitOfPlan(deps, person, "subscription")).toMatchObject({ reading: reading(5, 0.2), read: true });
+  });
+
+  it("leaves kept readings that do not read as they are when no copy of them can be kept", async () => {
+    const { deps } = setup({});
+    const bucket = taggedObjects();
+    withBucket(deps, bucket);
+    bucket.saved.set(PLAN_LIMIT_KEY, { v: 2 });
+    const put = bucket.putJsonIf.bind(bucket);
+    bucket.putJsonIf = async (key, value, condition) => {
+      if (key.includes("unreadable")) throw new Error("no room");
+      return put(key, value, condition);
+    };
+    await keepReadings(deps, RUN, [work([reading(5, 0.41)])]);
+    expect(bucket.saved.get(PLAN_LIMIT_KEY)).toEqual({ v: 2 });
+    expect(deps.recent.list().some((one) => one.outcome.includes("nor kept aside"))).toBe(true);
+    // A copy that is there already, and is not this one, is not this one kept.
+    const taken = taggedObjects();
+    withBucket(deps, taken);
+    taken.saved.set(PLAN_LIMIT_KEY, { v: 2 });
+    const putTaken = taken.putJsonIf.bind(taken);
+    taken.putJsonIf = async (key, value, condition) => (key.includes("unreadable") ? null : putTaken(key, value, condition));
+    await keepReadings(deps, RUN, [work([reading(5, 0.41)])]);
+    expect(taken.saved.get(PLAN_LIMIT_KEY)).toEqual({ v: 2 });
+  });
 });
 
 describe("the Usage page's one read", () => {
@@ -185,6 +234,20 @@ describe("the Usage page's one read", () => {
     };
     const body = JSON.parse((await call(deps, "30")).body);
     expect(body.page).toBeNull();
+  });
+
+  it("says sums that are there and do not read could not be read, never that nothing was used", async () => {
+    const { deps } = setup({});
+    const bucket = taggedObjects();
+    withBucket(deps, bucket);
+    const later = { v: 2, held: "by a later version" };
+    bucket.saved.set(USAGE_ROLLUP_KEY, structuredClone(later));
+    expect(JSON.parse((await call(deps, "30")).body).page).toBeNull();
+    expect((await usagePageView(deps, 30)).page).toBeNull();
+    // Runners' last 30 days: could not be read, not zero.
+    expect(await readUsageWindow(deps)).toBeNull();
+    // Reading writes nothing: the next run's hand-in keeps a copy before it starts them again.
+    expect(bucket.saved.get(USAGE_ROLLUP_KEY)).toEqual(later);
   });
 });
 
@@ -375,11 +438,11 @@ describe("who sent a run", () => {
     const pick = (minutesAgo: number) => ({ v: 1, model: "claude-opus-5-5", effort: "max", by: "sample-person", at: new Date(NOW - minutesAgo * 60_000).toISOString() });
     let kept: unknown = pick(2);
     (deps.ui as { objects: unknown }).objects = { getJson: async () => kept };
-    expect(await sentOf(deps, "ENG-42")).toEqual({ by: "sample-person", at: NOW - 120_000 });
+    expect(await sentOf(deps, "ENG-42", "aaaaaaaaaaaa")).toEqual({ by: "sample-person", at: NOW - 120_000 });
     // A Send long before: a later run of the ticket, started some other way.
     kept = pick(SENT_WITHIN_MS / 60_000 + 5);
-    expect(await sentOf(deps, "ENG-42")).toBeNull();
+    expect(await sentOf(deps, "ENG-42", "aaaaaaaaaaaa")).toBeNull();
     kept = null;
-    expect(await sentOf(deps, "ENG-42")).toBeNull();
+    expect(await sentOf(deps, "ENG-42", "aaaaaaaaaaaa")).toBeNull();
   });
 });

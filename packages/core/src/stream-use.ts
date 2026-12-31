@@ -1,6 +1,6 @@
-import { isClaudeEffort, isClaudeModel } from "./claude";
+import { isClaudeEffort } from "./claude";
 import { limitReadingOf, type LimitReading } from "./plan-limit";
-import { NO_TOKENS, addTokens, type SessionUsage, type UsageStep, type UsageTokens } from "./usage";
+import { NO_TOKENS, addTokens, isClaudeModelId, type SessionUsage, type UsageStep, type UsageTokens } from "./usage";
 import { apiKeySourceKind } from "./usage-status";
 import type { SignInKind } from "./usage-view";
 
@@ -196,7 +196,7 @@ export class StreamUse {
 }
 
 const minus = (now: number, before: number) => Math.max(0, now - before);
-/** A model's name as Claude Code gives it, without the context's mark: "claude-opus-5-5[1m]". */
+/** A model's name as Claude Code gives it, without the context's mark: "claude-opus-5-6[1m]". */
 const plainModel = (model: string) => model.replace(/\[[^\]]*\]$/, "");
 
 /**
@@ -242,7 +242,8 @@ export function sessionsUsed(
     used.push({
       company: "anthropic",
       step: run.step,
-      model: isClaudeModel(plain) ? plain : null,
+      // One an admin added in Settings, Models is kept under its own id too.
+      model: isClaudeModelId(plain) ? plain : null,
       effort: isClaudeEffort(run.effort) ? run.effort : null,
       costUsd,
       tokens,

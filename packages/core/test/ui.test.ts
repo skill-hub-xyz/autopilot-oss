@@ -290,6 +290,7 @@ describe("a live run's events", () => {
       "repos.ts",
       "web.ts",
       "claude.ts",
+      "codex-models.ts",
       "skills.ts",
       "screenshots.ts",
       "usage.ts",
@@ -309,13 +310,14 @@ describe("a live run's events", () => {
       "claude-plan.ts",
       "usage-people.ts",
       "whose.ts",
+      "github-person.ts",
       ...readdirSync(path.join(src, "screens")).map((name) => `screens/${name}`),
     ];
     for (const file of files) {
       const text = readFileSync(path.join(src, file), "utf8");
       const imports = [...text.matchAll(/from\s+"([^"]+)"/g)].map((match) => match[1]);
       for (const name of imports) {
-        expect(name, `${file} imports ${name}`).toMatch(/^\.\.?\/(?:web|events|ask|ansi|readiness|repos|screenshots|claude|skills|usage|usage-rollup|plan-limit|weekly-ledger|usage-page|usage-view|usage-plans|usage-people|whose|shell|runs|development|conflicts|search|tickets|settings|ops|security|skill-library|review-findings|skill-events|skill-import|skill-reading|skill-newer|bucket|insights|openai-billing|team|repo-settings|claude-plan|setup|runner-check)$/);
+        expect(name, `${file} imports ${name}`).toMatch(/^\.\.?\/(?:web|events|ask|ansi|readiness|repos|screenshots|claude|skills|usage|usage-rollup|plan-limit|weekly-ledger|usage-page|usage-view|usage-plans|usage-people|whose|shell|runs|development|conflicts|search|tickets|settings|ops|security|skill-library|codex-models|review-findings|skill-events|skill-import|skill-reading|skill-newer|bucket|insights|openai-billing|team|repo-settings|claude-plan|github-person|setup|runner-check|reviews|models|queue|screens\/models)$/);
       }
     }
   });

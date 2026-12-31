@@ -1,4 +1,8 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
+import { isRecord } from "@autopilot/core";
 import { FILES_PATH, MAX_EXACT_UPLOAD_BYTES, MAX_UPLOAD_BYTES, type FileStore } from "@autopilot/connectors/file-store";
 import { safeReason } from "./errors";
 import { announceSetup } from "./first-run";
@@ -16,11 +20,13 @@ import { runtimeOf, selfHostParts, type DockerParts } from "./runtime";
  *
  * - Each request is handed over in the shape of a Lambda function URL's event, and its answer
  *   written back as such an answer is: status, headers, cookies, body.
- * - A job the function hands itself (start a run, start a plan's next part, watch a task) runs in
- *   this process, a moment later; one that fails is run again twice, as Lambda runs a failed
- *   asynchronous call again.
- * - The tick runs here, once a minute, one at a time; before it, the workers that ended are
- *   tidied away (docker.ts, kubernetes.ts).
+ * - A job the function hands itself (start a run, start a plan's next part, watch a task) is kept
+ *   on the data volume before the hand-over returns, and runs in this process a moment later; one
+ *   that fails is run again twice, as Lambda runs a failed asynchronous call again. It is removed
+ *   once done, so a stop in between (an upgrade, a restart, a crash) loses none: the next start
+ *   takes it up (keptJobs).
+ * - The tick runs here, once a minute, one at a time; before it, the jobs kept and not running are
+ *   taken up, and the workers that ended are tidied away (docker.ts, kubernetes.ts).
  * - `/health` answers at once, for the container's health check, without reading anything.
  * - `/files/` serves the bucket's signed addresses (file-store.ts): a worker's uploads and the
  *   downloads of a worker or a browser.
@@ -145,31 +151,173 @@ export async function serveFile(objects: FileStore, request: IncomingMessage, re
   response.end();
 }
 
+/** Where the jobs handed over are kept until they are done, under the data directory. */
+export const JOBS_DIR = "jobs";
+
+/** One job as it is kept: the job, and how many tries of it have begun. */
+interface KeptJob {
+  v: 1;
+  job: Job;
+  tries: number;
+}
+
+const KEPT_NAME = /^[0-9a-z]{1,13}-[0-9a-f]{12}\.json$/;
+
+function readKept(value: unknown): KeptJob | null {
+  if (!isRecord(value) || value.v !== 1 || !isRecord(value.job) || typeof value.tries !== "number" || !Number.isInteger(value.tries) || value.tries < 0) return null;
+  const kind = value.job.kind;
+  if (kind !== "start" && kind !== "next" && kind !== "watch") return null;
+  return { v: 1, job: value.job as unknown as Job, tries: value.tries };
+}
+
+/**
+ * A job no try has begun on, as handed over now. It waited on the volume while Autopilot was
+ * stopped, and is not late for that (start.ts, next.ts). One that was tried keeps its time: a
+ * try may have started its worker, and the same job again must ask for the very same worker.
+ */
+const asOfNow = (job: Job, at: number): Job => (job.kind === "watch" ? job : { ...job, receivedAt: at });
+
+export interface KeptJobs {
+  /** Keeps the job on the volume, then runs it a moment later. Throws when it could not be kept: nothing was handed over. */
+  enqueue(job: Job): Promise<void>;
+  /** Takes up the jobs kept on the volume that this process is not running: after a start, and each minute. How many. */
+  takeUp(): Promise<number>;
+}
+
 /**
  * Runs each job in this process, a moment after it was handed over: the request that handed it is
  * answered first, as Lambda's asynchronous call lets it be. A job that throws is run again after
  * JOB_RETRY_MS, twice at most.
+ *
+ * Unlike Lambda's queue, this process can stop at any moment (an upgrade, a restart, a crash), so
+ * each job is written to `dir` before the hand-over returns, and removed only once it is done or
+ * has had its last try. Each try is counted before it begins: a job whose tries a stop cut short
+ * is taken up again with the tries it has left, and one that stops the process each time is not
+ * run for ever. Running a job twice does no harm: a start job's run comes from its delivery, a
+ * part's from its plan, and each stops when it finds its run on the ticket (start.ts, next.ts).
+ *
+ * While `held` says the install is being stopped (stop-workers), a job is kept and not tried: a
+ * run its worker's stop starts again would otherwise start a new worker as the install goes down.
+ * The next start takes it up, as handed over then.
  */
-export function inProcessJobs(run: (job: Job) => Promise<unknown>, note: (line: string) => void, retryMs: readonly number[] = JOB_RETRY_MS) {
-  const attempt = (job: Job, tries: number) => {
-    run(job).catch((error: unknown) => {
+export function keptJobs(options: {
+  dir: string;
+  run: (job: Job) => Promise<unknown>;
+  note: (line: string) => void;
+  retryMs?: readonly number[];
+  now?: () => number;
+  held?: () => Promise<boolean>;
+}): KeptJobs {
+  const { dir, run, note } = options;
+  const retryMs = options.retryMs ?? JOB_RETRY_MS;
+  const now = options.now ?? Date.now;
+  const held = options.held ?? (async () => false);
+  /** The jobs this process runs or waits to try again. */
+  const mine = new Set<string>();
+  const fileOf = (id: string) => path.join(dir, `${id}.json`);
+
+  // Written beside its file, made to last, then renamed over it: a reader sees the old or the new.
+  const keep = async (id: string, kept: KeptJob): Promise<void> => {
+    await mkdir(dir, { recursive: true });
+    const temp = `${fileOf(id)}.${randomBytes(6).toString("hex")}.part`;
+    const file = await open(temp, "w", 0o600);
+    try {
+      await file.writeFile(JSON.stringify(kept));
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temp, fileOf(id));
+  };
+  // A job done that could not be removed is taken up after the next start, and finds itself done.
+  const drop = async (id: string): Promise<void> => {
+    mine.delete(id);
+    await rm(fileOf(id), { force: true }).catch((error: unknown) => note(`A finished job could not be removed: ${safeReason(error)}`));
+  };
+
+  const attempt = async (id: string, job: Job, tries: number): Promise<void> => {
+    // Left kept and untried, for the next start, or for a tick once the install is no longer stopping.
+    if (await held().catch(() => false)) {
+      mine.delete(id);
+      note(`A ${job.kind} job waits for Autopilot to start again`);
+      return;
+    }
+    await keep(id, { v: 1, job, tries: tries + 1 }).catch((error: unknown) => note(`A ${job.kind} job's try could not be counted: ${safeReason(error)}`));
+    try {
+      await run(job);
+      await drop(id);
+    } catch (error) {
       const wait = retryMs[tries];
       note(`A ${job.kind} job failed${wait === undefined ? " for the last time" : ", tried again soon"}: ${safeReason(error)}`);
-      if (wait !== undefined) setTimeout(() => attempt(job, tries + 1), wait).unref();
-    });
+      if (wait === undefined) await drop(id);
+      else setTimeout(() => void attempt(id, job, tries + 1), wait).unref();
+    }
   };
-  return async (job: Job): Promise<void> => {
-    setImmediate(() => attempt(job, 0));
+
+  return {
+    async enqueue(job: Job): Promise<void> {
+      // Named by the time, so that jobs are taken up in the order they were handed over.
+      const id = `${now().toString(36).padStart(9, "0")}-${randomBytes(6).toString("hex")}`;
+      mine.add(id);
+      try {
+        await keep(id, { v: 1, job, tries: 0 });
+      } catch (error) {
+        mine.delete(id);
+        throw error;
+      }
+      setImmediate(() => void attempt(id, job, 0));
+    },
+
+    async takeUp(): Promise<number> {
+      const names = (await readdir(dir).catch(() => [] as string[])).filter((name) => KEPT_NAME.test(name)).sort();
+      let taken = 0;
+      for (const name of names) {
+        const id = name.slice(0, -".json".length);
+        if (mine.has(id)) continue;
+        mine.add(id);
+        let kept: KeptJob | null;
+        try {
+          kept = readKept(JSON.parse(await readFile(fileOf(id), "utf8")) as unknown);
+        } catch (error) {
+          // Done and removed since the folder was read: nothing to take up.
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            mine.delete(id);
+            continue;
+          }
+          kept = null;
+        }
+        if (kept === null) {
+          note("A kept job could not be read, and was removed");
+          await drop(id);
+          continue;
+        }
+        if (kept.tries > retryMs.length) {
+          note(`A ${kept.job.kind} job was not taken up again: its ${kept.tries} tries were cut short`);
+          await drop(id);
+          continue;
+        }
+        const job = kept.tries === 0 ? asOfNow(kept.job, now()) : kept.job;
+        const tries = kept.tries;
+        taken += 1;
+        setImmediate(() => void attempt(id, job, tries));
+      }
+      return taken;
+    },
   };
 }
 
-/** The tick, once a minute and never two at once: the ended workers tidied away first, then the function's own. */
-export function startTicks(parts: Pick<DockerParts, "runner">, deps: Deps, note: (line: string) => void): () => void {
+/**
+ * The tick, once a minute and never two at once: the jobs kept and not running taken up, the ended
+ * workers tidied away, then the function's own.
+ */
+export function startTicks(parts: Pick<DockerParts, "runner">, deps: Deps, note: (line: string) => void, jobs?: Pick<KeptJobs, "takeUp">): () => void {
   let going = false;
   const once = async () => {
     if (going) return;
     going = true;
     try {
+      const taken = jobs ? await jobs.takeUp().catch((error: unknown) => (note(`Kept jobs could not be taken up: ${safeReason(error)}`), 0)) : 0;
+      if (taken > 0) note(`Took up ${taken} kept job(s)`);
       const tidied = await parts.runner.sweep().catch((error: unknown) => {
         note(`Ended workers could not be tidied away: ${safeReason(error)}`);
         return "";
@@ -197,8 +345,16 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   process.on("unhandledRejection", (reason) => say(`Something failed with no one waiting on it: ${safeReason(reason)}`));
   const parts = await selfHostParts(runtime, env, BUILD, say);
   let deps: Deps | undefined;
-  const jobs = inProcessJobs((job) => handle(job, deps!), say);
-  deps = buildDeps({ docker: parts, enqueue: jobs });
+  const runner = parts.runner;
+  const jobs = keptJobs({
+    dir: path.join(parts.settings.dataDir, JOBS_DIR),
+    run: (job) => handle(job, deps!),
+    note: say,
+    ...(runner.installStopping ? { held: () => runner.installStopping!() } : {}),
+  });
+  deps = buildDeps({ docker: parts, enqueue: (job) => jobs.enqueue(job) });
+  // The install is up again, before anything is taken: what it is handed from now on runs.
+  await runner.installStarted?.().catch((error: unknown) => say(`The install's stop could not be marked as over: ${safeReason(error)}`));
 
   const server = createServer((request, response) => {
     void (async () => {
@@ -232,7 +388,11 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   // First-run setup: an install with no GitHub App yet prints its one-time setup code here, before
   // anyone opens the page (first-run.ts). It never throws.
   await announceSetup(deps, say);
-  const stopTicks = startTicks(parts, deps, say);
+  // What was held while the install stopped, and what a stop cut short, is taken up now, before the
+  // first tick.
+  const taken = await jobs.takeUp().catch((error: unknown) => (say(`Kept jobs could not be taken up: ${safeReason(error)}`), 0));
+  if (taken > 0) say(`Took up ${taken} job(s) handed over before Autopilot last stopped.`);
+  const stopTicks = startTicks(parts, deps, say, jobs);
 
   const stop = () => {
     say("Stopping: no new requests are taken. Runs go on in their own workers.");

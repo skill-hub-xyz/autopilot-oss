@@ -52,7 +52,10 @@ import { answering, changeDoc, readDoc, readManifest, readSettings, readSummary,
  *
  * No scan starts while LOST_SCANS_HOLD or more scans given up as lost have a task not known to
  * have stopped (SummaryDoc.lostTasks): a person is told so (SECURITY_SAID.lostStopping), and the
- * schedule waits. Once the tick has seen enough of them stop, scans start again by themselves.
+ * schedule waits. It is asked before GitHub is, and again in the claim's own write, so a tick that
+ * gives up one more scan in between is seen. Once the tick has seen enough of them stop, scans
+ * start again by themselves. The hold is about scans alone: the gathering and a pull request's
+ * check start no scan task and are not held by it.
  *
  * The gathering is one at a time too. Whether one is going is kept at SECURITY_KEYS.gathering
  * (GatheringDoc): it is claimed there as a scan is in the summary (changeDoc with isGathering),
@@ -93,6 +96,9 @@ export const GATHERING_LOST = "The gathering never reported: its worker was lost
 
 const iso = (at: number) => new Date(at).toISOString();
 
+/** Whether every scan is held back: LOST_SCANS_HOLD or more lost scans have a task not known to have stopped. */
+const held = (summary: Readonly<SummaryDoc>): boolean => (summary.lostTasks ?? []).length >= LOST_SCANS_HOLD;
+
 /** The commit the branch scans read is at, with a token that reads the repository alone. */
 async function headOf(deps: Deps, repository: SeenRepository): Promise<string | null> {
   try {
@@ -123,7 +129,7 @@ export async function launchScan(deps: Deps, ask: ScanAsk): Promise<ScanStart> {
   const summary = await readSummary(deps);
   const before = summary.repositories[String(repository.id)];
   if (before && isGoing(before.going, deps.now())) return refused("scanning");
-  if ((summary.lostTasks ?? []).length >= LOST_SCANS_HOLD) return refused("lostStopping");
+  if (held(summary)) return refused("lostStopping");
 
   const commit = await headOf(deps, repository);
   if (commit === null) return refused("nothingToScan");
@@ -142,11 +148,14 @@ export async function launchScan(deps: Deps, ask: ScanAsk): Promise<ScanStart> {
     data: null,
   };
   // The claim, with its trigger and its time, is written before the task is asked for: a caller
-  // that fails half way and asks again sees the scan as going, and starts none.
-  const claimed = await changeRepoSummary(deps, repository.id, repository.fullName, (entry, now) =>
-    isGoing(entry.going, now) ? SECURITY_SAID.scanning : { ...entry, going: scan },
-  );
-  if (typeof claimed === "string") return refused("scanning");
+  // that fails half way and asks again sees the scan as going, and starts none. The hold is
+  // asked again here, on every try of the write: a tick may have given up a scan since the read.
+  let refusal: ScanRefusal | null = null;
+  const claimed = await changeRepoSummary(deps, repository.id, repository.fullName, (entry, now, kept) => {
+    refusal = isGoing(entry.going, now) ? "scanning" : held(kept) ? "lostStopping" : null;
+    return refusal === null ? { ...entry, going: scan } : SECURITY_SAID[refusal];
+  });
+  if (typeof claimed === "string") return refused(refusal ?? "scanning");
 
   // The data first: a scan matches against what is kept, and the gathering brings in the rest.
   await ensureFreshData(deps, ask.baseUrl);

@@ -4,7 +4,8 @@ import { DataAge } from "../../components/DataAge";
 import { ExternalLink } from "../../components/ExternalLink";
 import { formatAgo, plural } from "../../lib/format";
 import { repoLabel } from "../../lib/labels";
-import { PHASES, SIGN_IN_WITHIN_REACH, claudeChoiceName, signInWithinReachLine, usageTotal } from "@autopilot/core/screens";
+import { PHASES, SIGN_IN_WITHIN_REACH, signInWithinReachLine, usageTotal } from "@autopilot/core/screens";
+import { choiceNameIn, useModels } from "../../lib/models";
 import { UsedFacts } from "./Used";
 import { changesOf, checklistOf, endOf, sourcesOf, type FileChange, type StepsRead } from "./derive";
 import { PlanMark, type PlanMarkStatus } from "./marks";
@@ -257,6 +258,7 @@ export function WorkingFrom({
   eventsAge: Age;
   now: number;
 }) {
+  const models = useModels();
   const planning = run.planning === true;
   // What its Claude Code used: as the ticket records it, or, while it goes, as its sessions said on ending.
   const used = run.usage ?? usageTotal(events.flatMap((event) => (event.used === undefined ? [] : [event.used])));
@@ -279,7 +281,7 @@ export function WorkingFrom({
         <dt>Kind</dt>
         <dd>{planning ? "Repository check: finds which repositories the ticket needs" : "Coding: changes the code and opens a pull request"}</dd>
         <dt>Model</dt>
-        <dd>{run.claude ? claudeChoiceName(run.claude) : UNKNOWN}</dd>
+        <dd>{run.claude ? choiceNameIn(models, run.claude) : UNKNOWN}</dd>
         <dt>Repository</dt>
         <dd>{run.repo === null ? UNKNOWN : repoLabel(run.repo)}</dd>
         {!planning && (

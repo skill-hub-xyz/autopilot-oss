@@ -6,20 +6,23 @@ import type { Params } from "../../lib/router";
 import { Account } from "./Account";
 import { AgentTools } from "./AgentTools";
 import { Connectors } from "./Connectors";
+import { Models } from "./Models";
 import { SecuritySettings } from "../security/SecuritySettings";
 import { Repositories } from "./Repositories";
+import { RunAuto } from "./RunAuto";
 import { RunsAtOnce } from "./RunsAtOnce";
 import { Skills } from "./Skills";
 import { Team } from "./Team";
 import "./settings.css";
 
-type TabKey = "connectors" | "repositories" | "tools" | "skills" | "runs" | "security" | "team" | "account";
+type TabKey = "connectors" | "repositories" | "tools" | "skills" | "models" | "runs" | "security" | "team" | "account";
 
 const TABS = [
   { key: "connectors", label: "Connectors" },
   { key: "repositories", label: "Repositories" },
   { key: "tools", label: "Agent tools" },
   { key: "skills", label: "Skills" },
+  { key: "models", label: "Models" },
   { key: "runs", label: "Runs" },
   { key: "security", label: "Security" },
   { key: "team", label: "Team" },
@@ -40,6 +43,7 @@ function tabInAddress(): TabKey {
   return named === "connectors" ||
     named === "repositories" ||
     named === "skills" ||
+    named === "models" ||
     named === "runs" ||
     named === "security" ||
     named === "team" ||
@@ -58,8 +62,8 @@ function putInAddress(tab: TabKey): void {
 
 /**
  * Settings. An admin has the organization's: Connectors, Repositories (the repositories
- * Autopilot works on), Agent tools, Skills (the library, roles and reviews per repository), Runs
- * (how many may go at once), Security (when scans run) and Team (who may sign in, their roles
+ * Autopilot works on), Agent tools, Skills (the library, roles and reviews per repository), Models
+ * (the Claude models a ticket can be sent with), Runs (how many may go at once), Security (when scans run) and Team (who may sign in, their roles
  * and Linear accounts), and their own account last. A member has their own account, and the
  * skills to read: only an admin changes them.
  */
@@ -115,8 +119,13 @@ function OrganizationSettings(_props: { params: Params }) {
             <Repositories />
           ) : tab === "skills" ? (
             <Skills />
+          ) : tab === "models" ? (
+            <Models />
           ) : tab === "runs" ? (
-            <RunsAtOnce />
+            <div className="settings__section">
+              <RunsAtOnce />
+              <RunAuto />
+            </div>
           ) : tab === "security" ? (
             <SecuritySettings />
           ) : tab === "team" ? (

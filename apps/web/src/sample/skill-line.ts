@@ -17,6 +17,9 @@
  * - ENG-945: a backend run with safe-migrations picked on the Send sheet: it loads it first.
  * - ENG-946: a backend run with safe-migrations picked, whose copy did not match: the missed pick
  *   is said once, with why, and the run went as if nothing was picked.
+ * - ENG-948: a backend run that started after its default import, safe-migrations, was removed
+ *   from the library: the line says it was left out and why, and Claude picked among the
+ *   repository's own skills.
  * ENG-942's sheet offers the backend's imported group too, and its line for "Autopilot decides"
  * names the default import.
  * Settings → Skills' Repository part reads the same skills, with their files and what else each
@@ -28,6 +31,7 @@
  */
 import {
   bindingName,
+  currentClaudeModel,
   bindingsRefusal,
   chooseSkill,
   skillLineText,
@@ -43,6 +47,7 @@ import {
 import type { SampleAnswer, SampleCall, SampleRoute } from "./registry";
 import { HOME_SAMPLES } from "./home";
 import { RUNS_SAMPLES } from "./runs";
+import { sampleAuthor } from "./models";
 import { SAMPLE_LIBRARY, sampleSkillsOf } from "./skills-settings";
 import { sampleImportLive, sampleImportOf, sampleImportSummary } from "./skill-import";
 import { TICKETS_SAMPLES } from "./tickets";
@@ -94,6 +99,7 @@ const IMPORTED_RUN = { ticket: "ENG-943", runId: "a1b2c3d4e943" };
 const LEFT_OUT_RUN = { ticket: "ENG-944", runId: "a1b2c3d4e944" };
 const PICKED_IMPORT_RUN = { ticket: "ENG-945", runId: "a1b2c3d4e945" };
 const PICK_LEFT_OUT_RUN = { ticket: "ENG-946", runId: "a1b2c3d4e946" };
+const REMOVED_DEFAULT_RUN = { ticket: "ENG-948", runId: "a1b2c3d4e948" };
 
 const TICKETS: Record<string, Omit<TicketView, "generatedAt">> = {
   [NEW_TICKET]: {
@@ -111,8 +117,8 @@ const TICKETS: Record<string, Omit<TicketView, "generatedAt">> = {
 
 /**
  * Each run's line, as the worker would say it from its repository's settings, chosen the way the
- * worker chooses (chooseSkill): web has the defaults (ap-feature, Opus 5.5 at max); mobile has
- * ap-feature off and ap-bug as its default, written by Sonnet 5.5 at high effort, and its pick,
+ * worker chooses (chooseSkill): web has the defaults (ap-feature, Opus 5.6 at max); mobile has
+ * ap-feature off and ap-bug as its default, written by Sonnet 5.6 at high effort, and its pick,
  * ui-review, was not on the commit; the backend has safe-migrations on and as its default import.
  */
 function lineOf(runId: string): SkillLine | null {
@@ -192,6 +198,14 @@ const RUNS: Record<string, SampleRun> = {
     picked: "safe-migrations",
     imported: "safe-migrations",
     leftOut: "copy",
+  },
+  [REMOVED_DEFAULT_RUN.ticket]: {
+    runId: REMOVED_DEFAULT_RUN.runId,
+    title: "Backfill the archived_at column in batches",
+    repo: "backend",
+    pull: 220,
+    imported: "safe-migrations",
+    leftOut: "removed",
   },
   [LIBRARY_RUN.ticket]: { runId: LIBRARY_RUN.runId, title: "Show the empty state on the projects page", repo: "web", pull: 41 },
   [MISSED_RUN.ticket]: {
@@ -281,8 +295,10 @@ export const SKILL_LINE_SAMPLES: readonly SampleRoute[] = [
       if (ticket === undefined || ticket.repo === null) return onward(HOME_SAMPLES, "POST", "/api/send", call);
       const settings = sampleSkillsOf(ticket.repo);
       if (settings === null) return { status: 404, body: { error: "no such ticket" } };
-      if (call.scenario === "refused") settings.bindings.codeReviewer = { model: "claude-sonnet-5-5", effort: "high" };
-      const author = { model: String(asked.model ?? settings.bindings.author.model), effort: String(asked.effort ?? settings.bindings.author.effort) };
+      if (call.scenario === "refused") settings.bindings.codeReviewer = { model: "claude-sonnet-5-6", effort: "high" };
+      // As the server takes a send: an earlier model is the one that took its place.
+      const model = asked.model ?? settings.bindings.author.model;
+      const author = { model: currentClaudeModel(model) ?? String(model), effort: String(asked.effort ?? settings.bindings.author.effort) };
       const refused = bindingsRefusal({ ...settings.bindings, author }, settings.sameKindAllowed);
       return refused === null ? { status: 200, body: { ok: true } } : { status: 400, body: { error: refused } };
     },
@@ -290,7 +306,7 @@ export const SKILL_LINE_SAMPLES: readonly SampleRoute[] = [
   {
     method: "GET",
     path: "/api/repos/:repo/skills",
-    answer({ params }) {
+    answer({ params, scenario }) {
       const repo = params.repo ?? "";
       const own = OWN_SKILLS[repo];
       const settings = sampleSkillsOf(repo);
@@ -310,7 +326,7 @@ export const SKILL_LINE_SAMPLES: readonly SampleRoute[] = [
           ...(imported.length > 0 ? { imported } : {}),
           defaultSkill: settings.defaultSkill,
           ...(settings.defaultImport !== undefined && imported.some((one) => one.name === settings.defaultImport) ? { defaultImport: settings.defaultImport } : {}),
-          author: { ...settings.bindings.author },
+          author: sampleAuthor(settings.bindings.author, scenario),
           generatedAt: new Date().toISOString(),
         },
       };

@@ -9,6 +9,7 @@ import type { RepoKey } from "./web";
 import type { RunSkills } from "./skill-library";
 import type { SignInSeen } from "./usage-status";
 import type { ClaudePlan } from "./claude-plan";
+import type { LinkedTicket, OtherRepository } from "./run-context";
 
 /** What the control function hands a worker when the worker asks for its input. */
 export type WorkerInput = RunInput | PlanInput;
@@ -41,7 +42,9 @@ export interface RunInput {
   /**
    * With `continues`: what people asked of that pull request on the ticket since Autopilot last
    * wrote that it opened it or added to it, oldest first. Ticket comments, untrusted like the
-   * ticket: the newest MAX_REQUESTED of them, each cut to MAX_REQUESTED_CHARS.
+   * ticket: the newest MAX_REQUESTED of them, each cut to MAX_REQUESTED_CHARS; for a worker
+   * that says it takes the wider shape (RequestedTakes), a request for changes in several
+   * comments whole besides, and each cut to REQUESTED_WIDE.chars.
    */
   requested?: string[];
   github: GitHubAccess;
@@ -99,11 +102,43 @@ export interface RunInput {
   settingsOf?: string;
   /** The ticket's own pick chose the task's model and effort: they hold, whatever session the run picks up. */
   authorPicked?: true;
+  /**
+   * The tickets linked to this one (run-context.ts): Linear's blocks and related links, and the
+   * tickets it starts after in Autopilot, each with where it stands. At most CONTEXT_LIMITS.linked.
+   * Left out when there are none, or they could not be read: they never hold a start back.
+   */
+  linked?: LinkedTicket[];
+  /** The other repositories in Settings, which the run may read and never change (run-context.ts). Left out when there are none. */
+  others?: OtherRepository[];
 }
 
-/** The most comments RunInput.requested carries, and the most characters of each. */
+/**
+ * The most comments RunInput.requested carries, and the most characters of each, for every
+ * worker: one that does not say what it takes (a worker from before workers said), or says less
+ * than REQUESTED_WIDE, is given exactly this.
+ */
 export const MAX_REQUESTED = 10;
 export const MAX_REQUESTED_CHARS = 4_000;
+
+/**
+ * How much of RunInput.requested a worker takes: how many texts, and how many characters of
+ * one. A worker says so in the body of its POST /runs/input ({ requested: RequestedTakes }),
+ * and holds its input to it.
+ */
+export interface RequestedTakes {
+  texts: number;
+  chars: number;
+}
+
+/**
+ * The most a control function sends a worker that says it takes it, and never more, whatever
+ * the worker says: the newest MAX_REQUESTED comments and, where the oldest of them is a later
+ * part of a request for changes posted as several, the parts before it back to its first (a
+ * request is at most REQUESTED_PARTS_MAX comments, review-findings.ts); each long enough for a
+ * comment's first line (CHANGES_HEAD_ROOM) and a whole note (THREAD_POST_MAX). A test holds the
+ * numbers to those.
+ */
+export const REQUESTED_WIDE: Readonly<RequestedTakes> = { texts: 19, chars: 4_100 };
 
 /**
  * An MCP server a coding run may use, as a person set it up in Settings. Its token is not

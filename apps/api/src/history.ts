@@ -109,7 +109,16 @@ async function wholeAnswers(
  */
 export async function historyFor(
   objects: SessionObjects | null,
-  at: { ticket: string; runId: string; title: string; description: string; said: readonly string[]; now: number },
+  at: {
+    ticket: string;
+    runId: string;
+    title: string;
+    description: string;
+    said: readonly string[];
+    now: number;
+    /** A ticket started over: only these runs' entries are handed over (sinceStartOver in messages.ts). */
+    since?: ReadonlySet<string>;
+  },
   deps: Pick<Deps, "recent">,
 ): Promise<TicketHistory | undefined> {
   let ledger = readLedger(null, at.ticket);
@@ -120,6 +129,7 @@ export async function historyFor(
       deps.recent.note("GET /runs/input", `${at.ticket}'s history could not be read: ${safeReason(error)}`);
     }
   }
+  if (at.since) ledger = { ...ledger, entries: ledger.entries.filter((entry) => at.since!.has(entry.runId)) };
   const handed = handover(ledger, earlierEnds(at.said, at.runId), at, at.runId) ?? undefined;
   const whole = handed && objects ? await wholeAnswers(objects, at.ticket, handed, deps) : [];
   const history = handed && whole.length > 0 ? { ...handed, whole } : handed;

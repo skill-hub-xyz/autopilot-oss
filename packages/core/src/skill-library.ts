@@ -12,8 +12,19 @@
  * Browser-safe.
  */
 
-import { CLAUDE_EFFORTS, CLAUDE_EFFORT_NAMES, CLAUDE_MODELS, DEFAULT_CLAUDE, claudeModelName, isClaudeEffort, isClaudeModel } from "./claude";
-import { MAX_IMPORTED_ON, readRunImports, type ImportLeftOut, type RunImport } from "./skill-import";
+import { CLAUDE_EFFORT_NAMES, DEFAULT_CLAUDE, claudeModelName, currentClaudeModel, defaultClaude, isClaudeEffort, isClaudeModel } from "./claude";
+import { CODEX_MODELS, isCodexModel, type CodexModel } from "./codex-models";
+import {
+  MAX_IMPORTED_ON,
+  boundImports,
+  importIdOf,
+  readImportsMissing,
+  readRunImports,
+  type ImportedDoc,
+  type ImportLeftOut,
+  type ImportMissing,
+  type RunImport,
+} from "./skill-import";
 import { SKILL_FILE_NAME } from "./skills";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -201,13 +212,8 @@ export type ModelKind = (typeof MODEL_KINDS)[number];
 
 export const MODEL_KIND_NAMES: Readonly<Record<ModelKind, string>> = { claude: "Claude", codex: "Codex" };
 
-/**
- * The Codex models a reviewer may be bound to. "default" is the worker's own (its
- * AUTOPILOT_CODEX_MODEL, or Codex's default when that is not set): what reviews use today. A
- * model is added here, one line, once it is known to work with an API key.
- */
-export const CODEX_MODELS = [{ id: "default", name: "Codex" }] as const;
-export type CodexModel = (typeof CODEX_MODELS)[number]["id"];
+/** The Codex models a reviewer may be bound to: in codex-models.ts, which claude.ts reads too. */
+export { CODEX_MODELS, isCodexModel, type CodexModel };
 
 /** Codex's reasoning efforts, as its `model_reasoning_effort` takes them, the most first. */
 export const CODEX_EFFORTS = ["xhigh", "high", "medium", "low"] as const;
@@ -220,7 +226,6 @@ export const CODEX_EFFORT_NAMES: Readonly<Record<CodexEffort, string>> = {
   low: "Low effort",
 };
 
-export const isCodexModel = (value: unknown): value is CodexModel => CODEX_MODELS.some((model) => model.id === value);
 export const isCodexEffort = (value: unknown): value is CodexEffort => (CODEX_EFFORTS as readonly unknown[]).includes(value);
 
 /** The kind a model is, by the lists it is in. Null for a model no list has. */
@@ -246,16 +251,16 @@ export interface RoleBindings {
   codeReviewer: RoleBinding;
 }
 
-/** Out of the box: the author is Opus 5.5 at max, both reviewers Codex at high effort. */
+/** Out of the box: the author is Opus 5.6 at max, both reviewers Codex at high effort. */
 export const DEFAULT_BINDINGS: Readonly<RoleBindings> = {
   author: { model: DEFAULT_CLAUDE.model, effort: DEFAULT_CLAUDE.effort },
   planReviewer: { model: "default", effort: "high" },
   codeReviewer: { model: "default", effort: "high" },
 };
 
-/** A copy of the defaults, safe to change. */
+/** A copy of the defaults, safe to change. The author is the default Settings, Models keeps (defaultClaude). */
 export const defaultBindings = (): RoleBindings => ({
-  author: { ...DEFAULT_BINDINGS.author },
+  author: { ...defaultClaude() },
   planReviewer: { ...DEFAULT_BINDINGS.planReviewer },
   codeReviewer: { ...DEFAULT_BINDINGS.codeReviewer },
 });
@@ -279,12 +284,25 @@ export function readBindings(value: unknown): RoleBindings | null {
   return author && planReviewer && codeReviewer ? { author, planReviewer, codeReviewer } : null;
 }
 
-/** A binding as people say it: "Opus 5.5 · Max effort", "Codex · High effort". */
+/** A binding as a new choice takes it: an earlier Claude model is the one that took its place (core's claude.ts), its effort kept. */
+export const currentBinding = (binding: RoleBinding): RoleBinding => ({
+  model: modelKind(binding.model) === "claude" ? (currentClaudeModel(binding.model) ?? binding.model) : binding.model,
+  effort: binding.effort,
+});
+
+/** Each role's binding as a new choice takes it (currentBinding). */
+export const currentBindings = (bindings: RoleBindings): RoleBindings => ({
+  author: currentBinding(bindings.author),
+  planReviewer: currentBinding(bindings.planReviewer),
+  codeReviewer: currentBinding(bindings.codeReviewer),
+});
+
+/** A binding as people say it: "Opus 5.6 · Max effort", "Opus 5.5 · Max effort" for one kept from before, "Codex · High effort". */
 export function bindingName(binding: RoleBinding): string {
   const kind = modelKind(binding.model);
   if (kind === "claude") {
     const effort = isClaudeEffort(binding.effort) ? CLAUDE_EFFORT_NAMES[binding.effort] : binding.effort;
-    return `${claudeModelName(binding.model as (typeof CLAUDE_MODELS)[number]["id"])} · ${effort}`;
+    return `${claudeModelName(binding.model)} · ${effort}`;
   }
   const model = CODEX_MODELS.find((known) => known.id === binding.model)?.name ?? binding.model;
   const effort = isCodexEffort(binding.effort) ? CODEX_EFFORT_NAMES[binding.effort] : binding.effort;
@@ -357,6 +375,18 @@ export interface RepoSkillSettings {
    */
   imported?: string[];
   /**
+   * For each import on, the record it was switched on for (core's importIdOf): a removal and a
+   * later add of the same name never share it, so the later one is off until a person switches
+   * it on. Written by the control function on each save, never taken from the browser as it is.
+   * Left out by settings from before: their names then stand for importedUpTo's rule.
+   */
+  importedIds?: Record<string, string>;
+  /**
+   * Not kept: filled in as a repository's settings from before ids are read (repoSkillSettingsIn),
+   * as when they were saved. Each name on stands for the record of that name added by then.
+   */
+  importedUpTo?: string;
+  /**
    * The imported skill "Autopilot decides" falls to, by name: one of `imported`. Left out when
    * none, so settings from before read the same. It guides the writer only: `defaultSkill` stays,
    * its rubrics judge every run, and a run falls to it when the import cannot be given. An import
@@ -400,9 +430,19 @@ export const MAX_SKILLS_REPOS = 200;
 /**
  * What a person asked for one repository, checked: every library skill named exists, the default
  * is on, the path is plain, and the bindings are not refused (bindingsRefusal). The refusal is a
- * sentence for the person.
+ * sentence for the person. A choice as it comes in, and the kept settings as a new start reads
+ * them: an earlier Claude model is the one that took its place (currentBindings), and the
+ * judge-and-author rule is checked on the models after that.
  */
 export function checkRepoSkillSettings(value: unknown): { ok: true; value: RepoSkillSettings } | { ok: false; why: string } {
+  return checkSettings(value, "current");
+}
+
+/**
+ * checkRepoSkillSettings, with the bindings as a new choice takes them (`current`), or as they
+ * were kept (`kept`: what a run was started with, read for that run or to say what it used).
+ */
+function checkSettings(value: unknown, models: "current" | "kept"): { ok: true; value: RepoSkillSettings } | { ok: false; why: string } {
   if (!isRecord(value)) return { ok: false, why: SKILLS_SAID.unreadable };
   const { off, defaultSkill, bindings, invariants, sameKindAllowed } = value;
   if (!Array.isArray(off) || off.length > LIBRARY_SKILLS.length || !off.every((name) => typeof name === "string")) {
@@ -423,13 +463,28 @@ export function checkRepoSkillSettings(value: unknown): { ok: true; value: RepoS
     }
     if (new Set(imported).size > MAX_IMPORTED_ON) return { ok: false, why: SKILLS_SAID.importedTooMany };
   }
+  const { importedIds, importedUpTo } = value;
+  let ids: Record<string, string> | undefined;
+  if (importedIds !== undefined) {
+    if (!isRecord(importedIds) || Object.keys(importedIds).length > MAX_IMPORTED_ON) return { ok: false, why: SKILLS_SAID.unreadable };
+    ids = {};
+    for (const [name, id] of Object.entries(importedIds)) {
+      if (typeof id !== "string" || !IMPORT_ID_TEXT.test(id)) return { ok: false, why: SKILLS_SAID.unreadable };
+      // Only the names on: an id of one switched off is dropped.
+      if (Array.isArray(imported) && imported.includes(name)) ids[name] = id;
+    }
+  }
+  if (importedUpTo !== undefined && (typeof importedUpTo !== "string" || importedUpTo.length > 40 || Number.isNaN(Date.parse(importedUpTo)))) {
+    return { ok: false, why: SKILLS_SAID.unreadable };
+  }
   const { defaultImport } = value;
   if (defaultImport !== undefined) {
     if (typeof defaultImport !== "string") return { ok: false, why: SKILLS_SAID.unreadable };
     if (!Array.isArray(imported) || !imported.includes(defaultImport)) return { ok: false, why: SKILLS_SAID.defaultImportOff };
   }
-  const read = readBindings(bindings);
-  if (read === null) return { ok: false, why: SKILLS_SAID.bindings };
+  const given = readBindings(bindings);
+  if (given === null) return { ok: false, why: SKILLS_SAID.bindings };
+  const read = models === "current" ? currentBindings(given) : given;
   const refused = bindingsRefusal(read, sameKindAllowed);
   if (refused !== null) return { ok: false, why: refused };
   return {
@@ -443,10 +498,15 @@ export function checkRepoSkillSettings(value: unknown): { ok: true; value: RepoS
       // Off is left out: settings and inputs from before read the same.
       ...(reviewersReadRepository === true ? { reviewersReadRepository: true } : {}),
       ...(Array.isArray(imported) && imported.length > 0 ? { imported: [...new Set(imported as string[])].sort() } : {}),
+      ...(ids !== undefined && Object.keys(ids).length > 0 ? { importedIds: ids } : {}),
+      ...(typeof importedUpTo === "string" && Array.isArray(imported) && imported.length > 0 ? { importedUpTo } : {}),
       ...(typeof defaultImport === "string" ? { defaultImport } : {}),
     },
   };
 }
+
+/** An import's id as a setting keeps it: an add's own (16 hex digits), or a record from before's addedAt. */
+const IMPORT_ID_TEXT = /^[0-9A-Za-z:.+-]{1,40}$/;
 
 /** The sentences a save of Settings → Skills is refused with, word for word. */
 export const SKILLS_SAID = {
@@ -483,7 +543,8 @@ export function readSkillsSettings(value: unknown): SkillsSettingsDoc | null {
     const defaultSkill = typeof kept.defaultSkill === "string" && librarySkill(kept.defaultSkill) ? kept.defaultSkill : DEFAULT_LIBRARY_SKILL;
     // A default import that is not on (which a save refuses) is read as none.
     const defaultImport = Array.isArray(kept.imported) && kept.imported.includes(kept.defaultImport) ? kept.defaultImport : undefined;
-    const checked = checkRepoSkillSettings({ ...kept, off: (off ?? []).filter((name) => name !== defaultSkill), defaultSkill, defaultImport });
+    // importedUpTo is never kept: it is filled in as the settings are read (repoSkillSettingsIn).
+    const checked = checkRepoSkillSettings({ ...kept, off: (off ?? []).filter((name) => name !== defaultSkill), defaultSkill, defaultImport, importedUpTo: undefined });
     if (off === null || !checked.ok) return null;
     repos[key] = { ...checked.value, by: kept.by, at: kept.at };
   }
@@ -494,12 +555,33 @@ export function readSkillsSettings(value: unknown): SkillsSettingsDoc | null {
 export function repoSkillSettingsIn(doc: SkillsSettingsDoc | null, repo: string): RepoSkillSettings {
   const kept = doc?.repos[repoSkillsKey(repo)];
   if (!kept) return defaultRepoSkillSettings();
-  const { by: _by, at: _at, ...settings } = kept;
+  const { by: _by, at, ...settings } = kept;
   return {
     ...settings,
     off: [...settings.off],
     bindings: readBindings(settings.bindings) ?? defaultBindings(),
     ...(settings.imported ? { imported: [...settings.imported] } : {}),
+    ...(settings.importedIds ? { importedIds: { ...settings.importedIds } } : {}),
+    // Saved before ids: each name stands for the record of that name in the library when it was saved.
+    ...(settings.imported && settings.imported.length > 0 && settings.importedIds === undefined ? { importedUpTo: at } : {}),
+  };
+}
+
+/**
+ * A repository's settings with only the switches bound to the records they were turned on for
+ * (core's boundImport): a name with no live record, or whose live record is a later add, is off,
+ * and so is a default import that is. What the form shows and saves from, and where an import is
+ * said to be on.
+ */
+export function boundSettings(settings: RepoSkillSettings, doc: ImportedDoc | null): RepoSkillSettings {
+  const { imported: _imported, importedIds: _ids, importedUpTo: _upTo, defaultImport, ...rest } = settings;
+  const on = boundImports(settings, doc);
+  const names = on.map((record) => record.name);
+  return {
+    ...rest,
+    off: [...settings.off],
+    ...(names.length > 0 ? { imported: names, importedIds: Object.fromEntries(on.map((record) => [record.name, importIdOf(record)])) } : {}),
+    ...(defaultImport !== undefined && names.includes(defaultImport) ? { defaultImport } : {}),
   };
 }
 
@@ -519,29 +601,49 @@ export interface RunSkills extends RepoSkillSettings {
    * before has none, and the worker then behaves as it always did.
    */
   runImports?: RunImport[];
+  /**
+   * The imported skills switched on that the run could not be given, said as it started: its
+   * default import gone from the library, or every one when the library could not be read. The
+   * run's page says each as left out, and a run that goes on from this one says the same. Left out
+   * when none: a run from before has none.
+   */
+  importsMissing?: ImportMissing[];
 }
 
 export const defaultRunSkills = (picked: string | null = null): RunSkills => ({ ...defaultRepoSkillSettings(), picked });
 
-/** RunInput.skills, when it is well formed. Otherwise undefined, and the worker goes by the defaults. */
+/**
+ * RunInput.skills, when it is well formed. Otherwise undefined, and the worker goes by the
+ * defaults. Read as they were kept: an earlier model in them stays as it is, for the run they
+ * were kept for (a new start goes by currentRunSkills).
+ */
 export function readRunSkills(value: unknown): RunSkills | undefined {
   if (!isRecord(value)) return undefined;
   const { picked } = value;
   if (picked !== null && (typeof picked !== "string" || !SKILL_FILE_NAME.test(picked))) return undefined;
-  const checked = checkRepoSkillSettings(value);
+  const checked = checkSettings(value, "kept");
   if (!checked.ok) return undefined;
-  if (value.runImports === undefined) return { ...checked.value, picked };
-  const runImports = readRunImports(value.runImports);
-  if (runImports === null) return undefined;
-  return { ...checked.value, picked, ...(runImports.length > 0 ? { runImports } : {}) };
+  const runImports = value.runImports === undefined ? [] : readRunImports(value.runImports);
+  const importsMissing = value.importsMissing === undefined ? [] : readImportsMissing(value.importsMissing);
+  if (runImports === null || importsMissing === null) return undefined;
+  return { ...checked.value, picked, ...(runImports.length > 0 ? { runImports } : {}), ...(importsMissing.length > 0 ? { importsMissing } : {}) };
 }
 
+/** A run's kept skills as a new run that goes on from it takes them: its bindings as a new choice takes them (currentBindings). */
+export const currentRunSkills = (skills: RunSkills): RunSkills => ({ ...skills, bindings: currentBindings(skills.bindings) });
+
 /** The RunInput.skills of a run: the repository's settings and the ticket's pick. */
-export const runSkillsOf = (settings: RepoSkillSettings, picked: string | null | undefined, runImports: readonly RunImport[] = []): RunSkills => ({
+export const runSkillsOf = (
+  settings: RepoSkillSettings,
+  picked: string | null | undefined,
+  runImports: readonly RunImport[] = [],
+  importsMissing: readonly ImportMissing[] = [],
+): RunSkills => ({
   ...settings,
   off: [...settings.off],
   ...(settings.imported ? { imported: [...settings.imported] } : {}),
   ...(runImports.length > 0 ? { runImports: runImports.map((one) => ({ ...one })) } : {}),
+  ...(importsMissing.length > 0 ? { importsMissing: importsMissing.map((one) => ({ ...one })) } : {}),
   bindings: { author: { ...settings.bindings.author }, planReviewer: { ...settings.bindings.planReviewer }, codeReviewer: { ...settings.bindings.codeReviewer } },
   picked: picked ?? null,
 });
@@ -567,7 +669,7 @@ export type SkillWhy = "picked" | "repository" | "default" | "none";
  */
 export type PickMissed = "gone" | "off" | "removed" | Exclude<ImportLeftOut, "repository">;
 
-export const PICK_MISSED: readonly PickMissed[] = ["gone", "off", "removed", "relay", "copy", "autopilot"];
+export const PICK_MISSED: readonly PickMissed[] = ["gone", "off", "removed", "relay", "copy", "autopilot", "unread"];
 
 export interface SkillUse {
   /** The skill Claude loads first. Null under `repository` (Claude picks) and `none`. */

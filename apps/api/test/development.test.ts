@@ -7,6 +7,8 @@ import {
   INSIGHTS_TICKETS_KEY,
   signRunToken,
   signSession,
+  signTaskToken,
+  type ReviewClaims,
   verifyTaskToken,
   type CommitsPage,
   type ConflictFix,
@@ -14,6 +16,7 @@ import {
   type ExplainInput,
   type FeatureConflicts,
   type FeatureDetail,
+  type TicketGate,
   type FeatureExplanations,
   type FeatureFiles,
   type FeatureMergeResult,
@@ -28,36 +31,43 @@ import {
   type SearchResults,
   type ShellData,
   type TicketsPage,
+  pullMergeKey,
+  type PullMerge,
 } from "@autopilot/core";
-import type {
-  CheckEntry,
-  CheckSet,
-  ChecksWord,
-  CommitEntry,
-  MergeOutcome,
-  OpenPull,
-  PullDetail,
-  PullsReader,
-  RepoTokens,
-  SuiteSet,
-  TokenKind,
+import {
+  rulesOf,
+  type BranchRules,
+  type CheckEntry,
+  type CheckSet,
+  type ChecksWord,
+  type CommitEntry,
+  type MergeOutcome,
+  type OpenPull,
+  type PullDetail,
+  type PullGates,
+  type PullsReader,
+  type RepoTokens,
+  type SuiteSet,
+  type TokenKind,
 } from "@autopilot/connectors/github-pulls";
 import type { TaskSummary } from "@autopilot/connectors/aws";
 import type { MergedPull, PullState } from "@autopilot/connectors/github";
 import type { BoardIssue, BoardNote, OpenIssue } from "@autopilot/connectors/linear";
 import * as say from "../src/messages";
 import { HttpError, type FetchLike } from "@autopilot/connectors/http";
-import { mergeFeature, postComment, postId, readPost } from "../src/web/development/features";
+import { POST_HELD, START_OVER_PULL_OPEN, mergeFeature, postComment, postId, readPost } from "../src/web/development/features";
 import { CONFLICTS_NO_BUCKET, FIXES_KEY, MERGING_KEY, conflictKey, type ConflictRecord } from "../src/web/development/conflict-fixes";
 import { MERGE_GIVE_UP_MS } from "../src/web/development/conflicts";
 import { tick } from "../src/tick";
 import type { ObjectStorePort } from "../src/ports";
 import { STAMP_KEY } from "../src/stamp";
+import { keepingPosts } from "../src/own-notes";
 import { HELD_KEY } from "../src/held";
 import { COMMENT_PAGES, COMMENT_PAGES_MS, FeatureLinearClient, TicketClosed, type FeatureComment, type FeatureIssue } from "../src/web/development/linear";
 import type { ConditionalObjects } from "../src/web/settings/lease";
 import type { SessionObjects } from "../src/web/runs/sessions";
-import { codexOf, forgetPull } from "../src/web/development/facts";
+import { appOnly, codexOf, forgetPull, targetOf } from "../src/web/development/facts";
+import { NO_RULES, RULES_TTL_MS, githubNeeds } from "../src/web/development/gates";
 import {
   AUTO_BY,
   AUTO_RETRY_MS,
@@ -73,15 +83,18 @@ import {
 import { emptyWebMemory } from "../src/ports";
 import { MAX_EXPLAIN_DIFF } from "../src/tasks/explain";
 import { SHA_KEPT, SHA_LOOKUPS_PER_MINUTE, keepNewest } from "../src/web/home/search";
-import { judgeTriggers, runsOnChanges } from "../src/repo-checks";
+import { judgeTriggers, runsOnChanges, runsWorkflowsOnChanges } from "../src/repo-checks";
 import { canReview } from "../src/web/development/lists";
 import type { DevelopmentPort } from "../src/web/development/port";
 import { canStop } from "../src/web/home/screen";
 import { UpstreamError } from "../src/home";
 import { upstreamAnswer } from "../src/web";
-import { BASE, NOW, RUN_KEY, checkedKey, http, httpEvent, noted, setup, taskArn, type World } from "./world";
+import { BASE, ISSUE, NOW, RUN_KEY, checkedKey, http, httpEvent, madeUpOrg, madeUpTokenSecrets, noted, setup, taggedObjects, taskArn, teamPortWith, type World } from "./world";
+import { dropGrant, keepGrant } from "../src/web/team/github-token";
+import { keepOwnPull, ownPullKey, ownPullOf, type OwnPull } from "../src/web/development/own-pulls";
+import type { UserGrant } from "@autopilot/connectors/github-user";
 import { pushing } from "./push-support";
-import { watchReady } from "../src/web/alerts/moments";
+import { offerOf, watchReady } from "../src/web/alerts/moments";
 import {
   MAX_REQUESTED,
   MAX_REQUESTED_CHARS,
@@ -92,6 +105,52 @@ import {
   type SettledFinding,
 } from "@autopilot/core";
 import { TEST_REPOS } from "../../../packages/core/test/repositories";
+import {
+  APPROVED_BEFORE,
+  APPROVED_WHEN_UNKNOWN,
+  ALONE_TTL_MS,
+  AUTO_BUDGET_MS,
+  AUTO_CHANGED,
+  AUTO_LEASE_MS,
+  MARK_UNWRITTEN,
+  AUTO_MERGE_KEY,
+  AUTO_PAUSED,
+  AUTO_SENT_MS,
+  FIXING_UNREAD,
+  NOT_MATCHING,
+  NOT_TICKETS_RUN,
+  NOT_ON_RECORD,
+  NO_PERSON,
+  PAUSE_UNREAD,
+  REVIEWS_PARTIAL,
+  RULES_UNKNOWN,
+  RUNS_UNREAD,
+  RUN_SINCE,
+  SIGNATURE_UNREAD,
+  TURNED_ON_UNKNOWN,
+  WORD_UNREAD,
+  WORKER_GOING,
+  autoMergeComment,
+  autoMergeLine,
+  autoMergeRule,
+  autoMergeTicket,
+  autoMerges,
+  autoRunsOf,
+  signatureFor,
+  autoSignature,
+  notInAutopilot,
+  waitAfter,
+  type AutoPart,
+  type AutoRun,
+  type AutoTicket,
+  type AutoVerdict,
+} from "../src/web/development/auto-merge";
+import { codexWordKey, readCodexWord, type CodexWord } from "../src/web/development/codex-word";
+import { refreshMembers } from "../src/web/team/members";
+import { writeRunAuto } from "../src/web/settings/run-auto";
+import { AFTER_STOP_WORDS, AUTO_MERGING } from "../src/web/development/features";
+import { takePostLease } from "../src/web/development/posts";
+import { runRecordKey, type FeatureRun, type GitHubNeeds } from "@autopilot/core";
 
 /**
  * Development, Feature detail and what Home adds: the endpoints, against made-up Linear
@@ -385,6 +444,13 @@ interface Hub {
   committed: Record<string, string>;
   /** What happens on GitHub or in Linear once a merge is done, as "name#number". */
   afterMerge?: (merged: string) => void;
+  /**
+   * What GitHub's merge rules look at on each pull request, as "name#number"; an Error is a read
+   * that fails. Left out: the reader cannot tell, as before GitHub's rules were read.
+   */
+  gates?: Record<string, PullGates | Error>;
+  /** Each repository's rules on its base branch, by its name: null where it cannot have any; an Error fails. */
+  rules?: Record<string, BranchRules | null | Error>;
 }
 
 /** A pull request without its checks: as the reader's list or pull gives it. */
@@ -514,14 +580,31 @@ function world(change: Partial<World> = {}, hubChange: Partial<Hub> = {}, issues
         const head = Object.entries(hub.details).find(([key, pull]) => key.startsWith(`${name}#`) && pull.headSha === wanted)?.[1];
         return head ? { ...commit(head.headSha, head.title, 30), at: hub.committed[head.headSha] ?? at(30) } : null;
       },
+      // GitHub's merge rules, only where the test gives them.
+      ...(hub.gates || hub.rules
+        ? {
+            gates: async (number: number) => {
+              await up("gates", `gates #${number}`);
+              const found = hub.gates?.[`${name}#${number}`];
+              if (found instanceof Error) throw found;
+              return found ? structuredClone(found) : null;
+            },
+            rules: async (branch: string) => {
+              await up("gates", `rules ${branch}`);
+              const found = hub.rules?.[name];
+              if (found instanceof Error) throw found;
+              return found === undefined ? rulesOf([]) : structuredClone(found);
+            },
+          }
+        : {}),
     };
   };
   const issueOn = (id: string) => desk.issues.find((issue) => issue.id === id);
   const port: DevelopmentPort = {
     github: (_owner, name, tokens) => reader(name, tokens),
     githubToMerge: (_owner, name, token) => ({
-      merge: async (number, head) => {
-        log.push(`merge ${name}#${number} at ${head} with ${token}`);
+      merge: async (number, head, method) => {
+        log.push(`merge ${name}#${number} at ${head} with ${token}${method ? ` by ${method}` : ""}`);
         const outcome = hub.outcomes[`${name}#${number}`] ?? { merged: true, sha: "f".repeat(40) };
         if (outcome.merged) hub.afterMerge?.(`${name}#${number}`);
         return outcome;
@@ -807,7 +890,7 @@ describe("a ticket as GitHub and Linear have it, on Development and its page", (
     expect(response.statusCode).toBe(200);
     return bodyOf(response) as FeatureDetail;
   };
-  const NOTHING_TO_DO = { merge: [], mergeWait: null, answer: false, requestChanges: false, retry: false, drop: false };
+  const NOTHING_TO_DO = { merge: [], mergeWait: null, answer: false, requestChanges: false, retry: false, drop: false, startOver: false, startOverWait: null };
 
   it("lists ENG-634 as merged with its pull request, not as cancelled with none", async () => {
     const { deps } = world({ board: [T634(stopped634(), DONE)], pulls: { 120: MERGED_120 } });
@@ -896,6 +979,17 @@ describe("a ticket as GitHub and Linear have it, on Development and its page", (
       const asked = { repo: BACKEND, number: 120, sha: sha(120) };
       const merge = bodyOf(await http(asApp("POST", "/api/features/ENG-634/merge", { pulls: [asked] }), shown.deps)) as FeatureMergeResult;
       expect(merge).toMatchObject({ merged: [{ repo: BACKEND, number: 120 }], refused: null });
+    });
+
+    it("does not start over while its pull request is open: the page says why in the button's place, and the press is refused", async () => {
+      const shown = world({}, { details: { "api#120": open120() } }, [issueOf(T634(followUp(FAILED)))]);
+      const detail = await page(shown.deps, "ENG-634");
+      expect(detail.can).toMatchObject({ retry: true, startOver: false, startOverWait: "backend #120 is open: merge or close it first." });
+      const refused = await http(asApp("POST", "/api/features/ENG-634/start-over", { key: "post-0001" }), shown.deps);
+      expect(refused.statusCode).toBe(409);
+      expect(bodyOf(refused)).toEqual({ error: START_OVER_PULL_OPEN });
+      expect(shown.log).toEqual([]);
+      expect(shown.posted()).toEqual([]);
     });
 
     it("says what the run was asked, and whether it pushed anything before it stopped", async () => {
@@ -1366,6 +1460,8 @@ describe("Feature detail", () => {
       requestChanges: true,
       retry: false,
       drop: false,
+      startOver: false,
+      startOverWait: null,
     });
   });
 
@@ -1382,6 +1478,8 @@ describe("Feature detail", () => {
       requestChanges: true,
       retry: false,
       drop: false,
+      startOver: false,
+      startOverWait: null,
     });
     // Codex's word is shown, and not asked for: the person's click is the approval.
     const unreviewed = world({}, { details: readyPulls({ "site#48": { comments: [] } }) }, [issue310()]);
@@ -1447,8 +1545,8 @@ describe("Feature detail", () => {
     const { deps } = world({}, {}, [issueOf(T320())]);
     const detail = bodyOf(await http(asApp("GET", "/api/features/ENG-320"), deps)) as FeatureDetail;
     expect(detail.questions).toEqual(["Which columns?", "Cancelled orders too?"]);
-    // Questions are answered, not tried again; the ticket may still be taken off Autopilot.
-    expect(detail.can).toEqual({ merge: [], mergeWait: null, answer: true, requestChanges: false, retry: false, drop: true });
+    // Questions are answered, not tried again; the ticket may still be taken off Autopilot, or started over.
+    expect(detail.can).toEqual({ merge: [], mergeWait: null, answer: true, requestChanges: false, retry: false, drop: true, startOver: true, startOverWait: null });
     expect(detail.thread.at(-1)).toMatchObject({ kind: "question", items: ["Which columns?", "Cancelled orders too?"] });
   });
 
@@ -2067,6 +2165,8 @@ describe("merging a feature", () => {
       requestChanges: true,
       retry: false,
       drop: false,
+      startOver: false,
+      startOverWait: null,
     });
     expect(bodyOf(await mergeOne(apart.deps, { repo: WEB, number: 48, sha: sha(48) }))).toEqual({ merged: true, sha: "f".repeat(40) });
     expect(apart.log).toEqual([
@@ -2741,6 +2841,167 @@ describe("a ticket that stopped", () => {
     expect(bodyOf(response)).toEqual({ error: "the ticket has not stopped" });
     expect(log).toEqual([]);
   });
+
+  describe("started over", () => {
+    const over = (deps: Parameters<typeof http>[1], key = "ENG-330", post: unknown = "post-0001") =>
+      http(asApp("POST", `/api/features/${key}/start-over`, { key: post }), deps);
+    const OVER_NOTE = "**Autopilot** will start this ticket over, as octo-cat asked in Autopilot: the next run starts afresh on a new branch.";
+
+    it("is offered to a ticket that stopped, and with Claude's questions waiting, but not to one that waits on a merge or is off Autopilot", async () => {
+      const page = async (deps: Parameters<typeof http>[1], key: string) => bodyOf(await http(asApp("GET", `/api/features/${key}`), deps)) as FeatureDetail;
+      expect((await page(world({}, {}, [issueOf(T330())]).deps, "ENG-330")).can).toMatchObject({ startOver: true, startOverWait: null });
+      expect((await page(world({}, {}, [issueOf(T320())]).deps, "ENG-320")).can).toMatchObject({ retry: false, startOver: true });
+      expect((await page(world({}, { details: readyPulls() }, [issueOf(T310())]).deps, "ENG-310")).can).toMatchObject({ startOver: false, startOverWait: null });
+      const off = issueOf(T330(), [], { labels: [{ id: "label-bug", name: "Bug" }] });
+      expect((await page(world({}, {}, [off]).deps, "ENG-330")).can).toMatchObject({ startOver: false, startOverWait: null });
+    });
+
+    it("writes its note, then moves the label as Try again does; sent again, it writes nothing twice", async () => {
+      const { deps, log, descriptions, posted } = world({}, {}, [issueOf(T330())]);
+      deps.webMemory.home = { at: NOW, data: {} as HomeScreen };
+      const response = await over(deps);
+      expect(response.statusCode).toBe(200);
+      expect(bodyOf(response)).toEqual({ ok: true, restarted: true });
+      expect(log).toEqual(["comment", "unlabel label-autopilot", "label autopilot"]);
+      expect(posted()).toEqual([OVER_NOTE]);
+      expect(descriptions).toEqual([]);
+      expect(deps.webMemory.home).toBeUndefined();
+      expect((await over(deps)).statusCode).toBe(200);
+      expect(log).toEqual(["comment", "unlabel label-autopilot", "label autopilot"]);
+      // A press from a page read before it: the ticket no longer stands as stopped.
+      const late = await over(deps, "ENG-330", "post-0002");
+      expect(late.statusCode).toBe(409);
+      expect(posted()).toEqual([OVER_NOTE]);
+    });
+
+    it("reads as a newly sent ticket afterwards, its earlier run still listed and the note in the thread", async () => {
+      const { deps } = world({}, {}, [issueOf(T330())]);
+      const before = bodyOf(await http(asApp("GET", "/api/features/ENG-330"), deps)) as FeatureDetail;
+      expect(before.status).toBe("blocked");
+      expect((await over(deps)).statusCode).toBe(200);
+      const after = bodyOf(await http(asApp("GET", "/api/features/ENG-330"), deps)) as FeatureDetail;
+      expect(after).toMatchObject({ status: "queued", stopped: null, account: null, questions: [] });
+      expect(after.can).toMatchObject({ retry: false, drop: false, startOver: false, startOverWait: null });
+      expect(after.runs.map((run) => run.runId)).toEqual([STOP_RUN]);
+      expect(after.thread.at(-1)).toMatchObject({ kind: "start_over", who: { kind: "person", name: "octo-cat" } });
+    });
+
+    it("shows on Home as newly sent, waiting on nobody, its earlier run still in the activity", async () => {
+      const home = async (board: BoardIssue) =>
+        bodyOf(await http(asApp("GET", "/api/home"), world({ board: [board] }).deps)) as HomeScreen;
+      const before = await home(T330());
+      expect(before.tickets.find((row) => row.key === "ENG-330")).toMatchObject({ status: "blocked" });
+      expect(before.gates.map((gate) => gate.ticketKey)).toEqual(["ENG-330"]);
+      const stopped = T330();
+      const after = await home({ ...stopped, notes: [...stopped.notes, note(OVER_NOTE, 0.5)], updatedAt: at(0.5) });
+      expect(after.tickets.find((row) => row.key === "ENG-330")).toMatchObject({ status: "queued" });
+      expect(after.gates).toEqual([]);
+      const lines = (screen: HomeScreen) => screen.activity.filter((event) => event.ticketKey === "ENG-330").map((event) => event.text);
+      expect(lines(after)).toEqual(lines(before));
+      expect(lines(after).length).toBeGreaterThan(0);
+    });
+
+    it("hides, and withdraws, the question the run before left for later", async () => {
+      const { deps } = world({}, {}, [issueOf(T320())]);
+      const parked = { ...left({ runId: ASK_RUN, ticket: "ENG-320" }) };
+      const kept = new Map<string, unknown>([[`transcripts/sessions/${ASK_RUN}/pending.json`, parked]]);
+      deps.ui.runs = {
+        ...deps.ui.runs,
+        sessions: {
+          getJson: async (key) => kept.get(checkedKey(key)) ?? null,
+          getJsonTagged: async (key) => (kept.has(checkedKey(key)) ? { value: kept.get(key), etag: '"v1"' } : null),
+          putJsonIf: async (key, value) => (kept.set(checkedKey(key), value), '"v2"'),
+        },
+      };
+      expect((bodyOf(await http(asApp("GET", "/api/features/ENG-320"), deps)) as FeatureDetail).pending).toEqual(parked);
+      expect((await over(deps, "ENG-320")).statusCode).toBe(200);
+      expect(kept.get(`transcripts/sessions/${ASK_RUN}/pending.json`)).toMatchObject({ v: 1, withdrawn: parked.askId });
+      // Put back by anything, it is still not shown: it is from before the start over.
+      kept.set(`transcripts/sessions/${ASK_RUN}/pending.json`, parked);
+      const after = bodyOf(await http(asApp("GET", "/api/features/ENG-320"), deps)) as FeatureDetail;
+      expect(after.pending).toBeNull();
+      expect(after.questions).toEqual([]);
+      expect(after.can.answer).toBe(false);
+    });
+
+    it("writes no second note when the label did not go back on, whether sent again with its key or a new one", async () => {
+      const same = world({}, {}, [issueOf(T330())]);
+      same.desk.labelFailures = 2;
+      expect((await over(same.deps)).statusCode).toBe(502);
+      expect(same.posted()).toEqual([OVER_NOTE]);
+      expect((await over(same.deps)).statusCode).toBe(200);
+      expect(same.posted()).toEqual([OVER_NOTE]);
+      expect(same.log.filter((step) => step === "label autopilot")).toHaveLength(3);
+
+      // The page was read again, and pressed with a new key once the ticket stood as not started.
+      const fresh = world({}, {}, [issueOf(T330())]);
+      fresh.desk.labelFailures = 2;
+      expect((await over(fresh.deps)).statusCode).toBe(502);
+      fresh.later(10 * 60_000);
+      const again = await over(fresh.deps, "ENG-330", "post-0002");
+      expect(again.statusCode).toBe(200);
+      expect(fresh.posted()).toEqual([OVER_NOTE]);
+      expect(fresh.log.at(-1)).toBe("label autopilot");
+    });
+
+    it("sent again when its note was written and the label would not come off, moves the label at once: its note is the newest", async () => {
+      const made = world({}, {}, [issueOf(T330())]);
+      made.desk.unlabelFailures = 2;
+      expect((await over(made.deps)).statusCode).toBe(502);
+      expect(made.posted()).toEqual([OVER_NOTE]);
+      expect(made.log).toEqual(["comment"]);
+      // The ticket reads as just sent, its label still on: another press, with a new key, may not tell
+      // whether it was put back, and waits.
+      expect(bodyOf(await over(made.deps, "ENG-330", "post-0002"))).toEqual({ error: "Autopilot is working on this ticket" });
+      // The same press again knows its own note: nothing came after it, and it never moved the label.
+      const again = await over(made.deps);
+      expect(again.statusCode).toBe(200);
+      expect(bodyOf(again)).toEqual({ ok: true, restarted: true });
+      expect(made.posted()).toEqual([OVER_NOTE]);
+      expect(made.log).toEqual(["comment", "unlabel label-autopilot", "label autopilot"]);
+    });
+
+    it("is refused while a run goes, while it is held, once closed, and to a ticket that has not stopped", async () => {
+      const going = world({ recentTasks: running(SOLO_RUN) }, {}, [issueOf(T616())]);
+      expect(bodyOf(await over(going.deps, "ENG-616"))).toEqual({ error: "Autopilot is working on this ticket" });
+      const held = world({}, {}, [issueOf(T330())]);
+      (held.deps.ui.ops.writes as unknown as { saved: Map<string, unknown> }).saved.set(HELD_KEY, {
+        v: 1,
+        tickets: [
+          {
+            issueId: "issue-ENG-330",
+            key: "ENG-330",
+            title: "[BE] Check the Mac app",
+            url: "https://linear.app/acme/issue/ENG-330/some-title",
+            since: at(5),
+            start: { kind: "start", baseUrl: BASE },
+            blockers: [{ id: "issue-ENG-633", key: "ENG-633", title: "[BE] Add the orders tables", url: "https://linear.app/acme/issue/ENG-633/x", waits: "merge" }],
+            turn: null,
+          },
+        ],
+      });
+      const heldPage = bodyOf(await http(asApp("GET", "/api/features/ENG-330"), held.deps)) as FeatureDetail;
+      expect(heldPage.can).toMatchObject({ startOver: false, startOverWait: null });
+      const done = world({}, {}, [issueOf(T330(), [], { stateType: "completed" })]);
+      const merging = world({}, { details: readyPulls() }, [issueOf(T310())]);
+      const refusals = [
+        [held, "ENG-330"],
+        [done, "ENG-330"],
+        [merging, "ENG-310"],
+      ] as const;
+      const said: unknown[] = [];
+      for (const [made, key] of refusals) {
+        const answer = await over(made.deps, key);
+        expect(answer.statusCode).toBe(409);
+        said.push((bodyOf(answer) as { error: string }).error);
+      }
+      expect(said).toEqual([POST_HELD, "the ticket is closed", "the ticket has not stopped"]);
+      for (const made of [going, held, done, merging]) {
+        expect(made.log).toEqual([]);
+        expect(made.posted()).toEqual([]);
+      }
+    });
+  });
 });
 
 describe("asking for changes", () => {
@@ -2875,6 +3136,9 @@ describe("asking for changes with the code review's findings", () => {
     ...change,
   });
 
+  /** The run whose review the page read: the page names it beside the ids it sends. */
+  const REVIEW = "0123456789ab";
+
   /** A run's code review of an open pull request, kept as the worker keeps it. */
   const keep = (bucket: ReturnType<typeof world>["bucket"], repo: string, pull: number, findings: SettledFinding[], change: Partial<KeptPullReview> = {}) => {
     const [owner, name] = repo.split("/") as [string, string];
@@ -2882,7 +3146,7 @@ describe("asking for changes with the code review's findings", () => {
       v: 1,
       repo,
       pull,
-      runId: "0123456789ab",
+      runId: REVIEW,
       sha: "a".repeat(40),
       at: iso(NOW - 3_600_000),
       by: "Codex · High effort",
@@ -2906,7 +3170,7 @@ describe("asking for changes with the code review's findings", () => {
     const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
     keep(made.bucket, WEB, 48, WEB_FINDINGS);
     // The browser's words for a finding are not read: only its id.
-    const response = await ask(made.deps, { text: "Keep the old route.", findings: [{ repo: WEB, pull: 48, ids: ["F3", "F2"], title: "ignored" }] });
+    const response = await ask(made.deps, { text: "Keep the old route.", findings: [{ repo: WEB, pull: 48, review: REVIEW, ids: ["F3", "F2"], title: "ignored" }] });
     expect(response.statusCode).toBe(200);
     expect(bodyOf(response)).toEqual({ ok: true, restarted: true });
     expect(made.log).toEqual(["comment", "unlabel label-autopilot", "label autopilot"]);
@@ -2939,8 +3203,8 @@ describe("asking for changes with the code review's findings", () => {
     keep(made.bucket, WEB, 48, WEB_FINDINGS);
     const response = await ask(made.deps, {
       findings: [
-        { repo: BACKEND, pull: 31, ids: ["F1"] },
-        { repo: WEB, pull: 48, ids: ["F2"] },
+        { repo: BACKEND, pull: 31, review: REVIEW, ids: ["F1"] },
+        { repo: WEB, pull: 48, review: REVIEW, ids: ["F2"] },
       ],
     });
     expect(response.statusCode).toBe(200);
@@ -2965,7 +3229,7 @@ describe("asking for changes with the code review's findings", () => {
     const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
     keep(made.bucket, WEB, 48, WEB_FINDINGS);
     expect((await ask(made.deps, { findings: [] })).statusCode).toBe(400);
-    const bad = await ask(made.deps, { findings: [{ repo: WEB, pull: 48, ids: ["The F2 finding"] }] });
+    const bad = await ask(made.deps, { findings: [{ repo: WEB, pull: 48, review: REVIEW, ids: ["The F2 finding"] }] });
     expect(bad.statusCode).toBe(400);
     expect(bodyOf(bad)).toEqual({ error: "send the findings by pull request and id" });
     expect(made.log).toEqual([]);
@@ -2973,10 +3237,10 @@ describe("asking for changes with the code review's findings", () => {
 
   it("refuses a finding that is unknown, already fixed, or not on an open pull request, and writes nothing", async () => {
     const asked = [
-      { repo: WEB, pull: 48, ids: ["F9"] },
-      { repo: WEB, pull: 48, ids: ["F1"] },
-      { repo: WEB, pull: 47, ids: ["F2"] },
-      { repo: BACKEND, pull: 31, ids: ["F1"] },
+      { repo: WEB, pull: 48, review: REVIEW, ids: ["F9"] },
+      { repo: WEB, pull: 48, review: REVIEW, ids: ["F1"] },
+      { repo: WEB, pull: 47, review: REVIEW, ids: ["F2"] },
+      { repo: BACKEND, pull: 31, review: REVIEW, ids: ["F1"] },
     ];
     for (const findings of asked) {
       const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
@@ -2990,7 +3254,42 @@ describe("asking for changes with the code review's findings", () => {
     // A review that did not run has nothing open.
     const none = world({}, { details: fullPulls() }, [issueOf(T310())]);
     keep(none.bucket, WEB, 48, [], { rounds: 0, didNotRun: "No Codex API key is set." });
-    expect((await ask(none.deps, { findings: [{ repo: WEB, pull: 48, ids: ["F1"] }] })).statusCode).toBe(409);
+    expect((await ask(none.deps, { findings: [{ repo: WEB, pull: 48, review: REVIEW, ids: ["F1"] }] })).statusCode).toBe(409);
+  });
+
+  it("refuses ticks read from an earlier review: a newer run numbers its findings from F1 again", async () => {
+    const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
+    keep(made.bucket, WEB, 48, WEB_FINDINGS);
+    // The page read this review, and shows it.
+    const page = bodyOf(await http(asApp("GET", "/api/features/ENG-310"), made.deps)) as FeatureDetail;
+    expect(page.repos.find((row) => row.pull?.repo === WEB)?.evidence?.findings?.review).toBe(REVIEW);
+    // A newer run reviewed the pull request since: its F2 is another finding altogether.
+    keep(made.bucket, WEB, 48, [settled("F2", "low", { title: "Another finding" })], { runId: "fedcba987654" });
+    const response = await ask(made.deps, { text: "Also this.", findings: [{ repo: WEB, pull: 48, review: REVIEW, ids: ["F2"] }] });
+    expect(response.statusCode).toBe(409);
+    expect(bodyOf(response)).toEqual({ error: "the code review has changed" });
+    expect(made.log).toEqual([]);
+    expect(made.posted()).toEqual([]);
+    // Nothing was kept of it either: the page that reads again sends anew.
+    expect([...made.bucket.kept.keys()].some((key) => key.startsWith("config/posts/") && key.endsWith(".json"))).toBe(false);
+    // Named by the review it now has, it goes.
+    expect((await ask(made.deps, { findings: [{ repo: WEB, pull: 48, review: "fedcba987654", ids: ["F2"] }] })).statusCode).toBe(200);
+    expect(made.posted()[0]).toContain("**F2 · Low: Another finding**");
+    expect([...made.bucket.kept.keys()].some((key) => key.startsWith("config/posts/") && key.endsWith(".json"))).toBe(true);
+  });
+
+  it("refuses ticks from a page loaded before pages named the review, as a review that changed", async () => {
+    const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
+    keep(made.bucket, WEB, 48, WEB_FINDINGS);
+    const response = await ask(made.deps, { text: "Also this.", findings: [{ repo: WEB, pull: 48, ids: ["F2"] }] });
+    expect(response.statusCode).toBe(409);
+    expect(bodyOf(response)).toEqual({ error: "the code review has changed" });
+    expect(made.log).toEqual([]);
+    // Its words alone, with nothing ticked, go as they always did.
+    expect((await ask(made.deps, { text: "Also this." })).statusCode).toBe(200);
+    // A review named in some other shape is not a request at all.
+    const bad = await ask(made.deps, { findings: [{ repo: WEB, pull: 48, review: "run 1", ids: ["F2"] }] });
+    expect(bad.statusCode).toBe(400);
   });
 
   const long = (id: string, severity: SettledFinding["severity"]) => settled(id, severity, { why: "w".repeat(900), fix: "f".repeat(900) });
@@ -2998,7 +3297,7 @@ describe("asking for changes with the code review's findings", () => {
   it("posts a request too long for one comment as several, in order, every one before the label", async () => {
     const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
     keep(made.bucket, WEB, 48, [long("F1", "low"), long("F2", "medium"), long("F3", "critical"), long("F4", "high"), long("F5", "high")]);
-    const response = await ask(made.deps, { text: "Keep the old route.", findings: [{ repo: WEB, pull: 48, ids: ["F1", "F2", "F3", "F4", "F5"] }] });
+    const response = await ask(made.deps, { text: "Keep the old route.", findings: [{ repo: WEB, pull: 48, review: REVIEW, ids: ["F1", "F2", "F3", "F4", "F5"] }] });
     expect(response.statusCode).toBe(200);
     // Every ticked finding went.
     expect(bodyOf(response)).toEqual({ ok: true, restarted: true });
@@ -3041,7 +3340,7 @@ describe("asking for changes with the code review's findings", () => {
         },
       };
     };
-    const findings = [{ repo: WEB, pull: 48, ids: ["F1", "F2", "F3"] }];
+    const findings = [{ repo: WEB, pull: 48, review: REVIEW, ids: ["F1", "F2", "F3"] }];
     expect((await ask(made.deps, { findings })).statusCode).toBe(502);
     expect(made.log).toEqual(["comment", "comment"]);
     // The review moves on meanwhile: the send again posts what it began with.
@@ -3062,7 +3361,7 @@ describe("asking for changes with the code review's findings", () => {
     const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
     const many = Array.from({ length: 23 }, (_, i) => long(`F${i + 1}`, i < 3 ? "low" : "high"));
     keep(made.bucket, WEB, 48, many);
-    const response = await ask(made.deps, { findings: [{ repo: WEB, pull: 48, ids: many.map((each) => each.id) }] });
+    const response = await ask(made.deps, { findings: [{ repo: WEB, pull: 48, review: REVIEW, ids: many.map((each) => each.id) }] });
     expect(response.statusCode).toBe(200);
     // Two to a comment, ten comments: twenty go.
     expect(bodyOf(response)).toEqual({ ok: true, restarted: true, left: 3 });
@@ -3071,10 +3370,76 @@ describe("asking for changes with the code review's findings", () => {
     for (const id of ["F1", "F2", "F3"]) expect(all).not.toContain(`**${id} ·`);
   });
 
+  it("says how many ticked findings stayed behind on every answer of the press: a send again, one still starting, one done before", async () => {
+    const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
+    const many = Array.from({ length: 23 }, (_, i) => long(`F${i + 1}`, i < 3 ? "low" : "high"));
+    keep(made.bucket, WEB, 48, many);
+    const findings = [{ repo: WEB, pull: 48, review: REVIEW, ids: many.map((each) => each.id) }];
+    // Linear refuses the fifth comment: the texts are kept, four of them posted.
+    const port = made.deps.ui.development;
+    const linear = port.linear;
+    let failing = true;
+    port.linear = async () => {
+      const client = await linear();
+      return {
+        ...client,
+        postComment: async (id, commentId, body) => {
+          if (failing && made.desk.posts.size === 4) throw new Error("Linear refused the comment");
+          return client.postComment(id, commentId, body);
+        },
+      };
+    };
+    expect((await ask(made.deps, { findings })).statusCode).toBe(502);
+    expect(made.bucket.record("issue-ENG-310", "changes")).toMatchObject({ posted: 4, left: 3 });
+    failing = false;
+    // Sent again, the function stops once the label is back on, before it keeps that.
+    let stopped = false;
+    made.bucket.hooks.beforePut = (key, value) => {
+      if (stopped || key.endsWith(".lock") || !(value as Record<string, unknown>).cycled) return;
+      stopped = true;
+      throw new Error("the function stopped");
+    };
+    expect((await ask(made.deps, { findings })).statusCode).toBe(502);
+    expect(made.posted()).toHaveLength(MAX_REQUESTED);
+    // Sent again while Autopilot may still be starting: nothing moves, and it still says how many.
+    made.later(30_000);
+    expect(bodyOf(await ask(made.deps, { findings }))).toEqual({ ok: true, restarted: false, starting: true, left: 3 });
+    // Autopilot answered with a run.
+    made.desk.issues[0]!.comments.push({
+      id: "note-run-again",
+      body: say.startedComment({ repo: WEB, branch: "autopilot/eng-310-x", runId: "ffffffffffff", taskId: TASK_ID }),
+      createdAt: new Date(made.deps.now()).toISOString(),
+      user: { name: "Autopilot", avatarUrl: null, me: true },
+    });
+    made.later(30_000);
+    expect(bodyOf(await ask(made.deps, { findings }))).toEqual({ ok: true, restarted: true, left: 3 });
+    // Done before: the same.
+    expect(bodyOf(await ask(made.deps, { findings }))).toEqual({ ok: true, restarted: true, left: 3 });
+    expect(made.posted()).toHaveLength(MAX_REQUESTED);
+  });
+
+  it("reads a post's record kept before it noted what stayed behind as it did then", async () => {
+    const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
+    keep(made.bucket, WEB, 48, WEB_FINDINGS);
+    // A press that kept two comments and posted the first, before records noted what stayed behind.
+    const texts = ["First part.", "More findings from the code review to fix, part 2 of 2:\n\nSecond part."];
+    made.bucket.kept.set("config/posts/issue-ENG-310/changes-post-0001.json", { value: { v: 1, started: iso(NOW - 60_000), texts, posted: 1 }, etag: '"old"' });
+    const id = postId("changes", "issue-ENG-310", "post-0001");
+    const words = postComment("changes", "octo-cat", texts[0]!);
+    made.desk.posts.set(id, words);
+    made.desk.issues[0]!.comments.push({ id, body: words, createdAt: iso(NOW - 60_000), user: { name: "Autopilot", avatarUrl: null, me: true } });
+    const response = await ask(made.deps, { findings: [{ repo: WEB, pull: 48, review: REVIEW, ids: ["F2"] }] });
+    expect(response.statusCode).toBe(200);
+    // The rest of what it kept is posted, and the answer says nothing stayed behind, as before.
+    expect(bodyOf(response)).toEqual({ ok: true, restarted: true });
+    expect(made.posted()).toEqual([words, postComment("changes", "octo-cat", texts[1]!)]);
+    expect(made.bucket.record("issue-ENG-310", "changes")).not.toHaveProperty("left");
+  });
+
   it("sends once for the same post key, whatever the review says by then", async () => {
     const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
     keep(made.bucket, WEB, 48, WEB_FINDINGS);
-    const findings = [{ repo: WEB, pull: 48, ids: ["F2"] }];
+    const findings = [{ repo: WEB, pull: 48, review: REVIEW, ids: ["F2"] }];
     expect((await ask(made.deps, { findings })).statusCode).toBe(200);
     // The review has moved on: the post went through before, and nothing is refused or done again.
     keep(made.bucket, WEB, 48, [settled("F2", "critical", { outcome: "fixed" })]);
@@ -3087,7 +3452,7 @@ describe("asking for changes with the code review's findings", () => {
     const made = world({}, { details: fullPulls() }, [issueOf(T310())]);
     keep(made.bucket, WEB, 48, WEB_FINDINGS);
     made.desk.labelFailures = 2;
-    const findings = [{ repo: WEB, pull: 48, ids: ["F2"] }];
+    const findings = [{ repo: WEB, pull: 48, review: REVIEW, ids: ["F2"] }];
     expect((await ask(made.deps, { findings })).statusCode).toBe(502);
     expect(made.posted()).toHaveLength(1);
     // The review is gone now; the comment is there, so the send goes on.
@@ -3705,7 +4070,7 @@ describe("merging one pull request", () => {
 
 describe("Codex's word in a pull request Autopilot opened", () => {
   const reviewed = (section: string[]) =>
-    codexOf(openPull(BACKEND, 31, { body: ["## Summary", "", "Done.", "", "## Review by Codex", "", ...section].join("\n") }), APP)?.verdict;
+    codexOf(openPull(BACKEND, 31, { body: ["## Summary", "", "Done.", "", "## Review by Codex", "", ...section].join("\n") }), appOnly(APP))?.verdict;
 
   it("is the section's last line, exactly as the worker writes it", () => {
     expect(reviewed(["Fine.", "", "Verdict: approve"])).toBe("approve");
@@ -3723,26 +4088,26 @@ describe("Codex's word in a pull request Autopilot opened", () => {
   it("is read from the last section of that name: what the worker copied in comes before it", () => {
     const body = (last: string[]) =>
       ["## Summary", "", "Done.", "", "## Review by Codex", "", "Verdict: approve", "", "## Review by Codex", "", ...last].join("\n");
-    expect(codexOf(openPull(BACKEND, 31, { body: body(["Fix the route.", "", "Verdict: request changes"]) }), APP)?.verdict).toBe(
+    expect(codexOf(openPull(BACKEND, 31, { body: body(["Fix the route.", "", "Verdict: request changes"]) }), appOnly(APP))?.verdict).toBe(
       "request_changes",
     );
-    expect(codexOf(openPull(BACKEND, 31, { body: body(["Did not run: no key"]) }), APP)?.verdict).toBe("did_not_run");
+    expect(codexOf(openPull(BACKEND, 31, { body: body(["Did not run: no key"]) }), appOnly(APP))?.verdict).toBe("did_not_run");
   });
 
   it("names the commit Codex read when its comment says, and none when it is from before that was kept", () => {
     const head = "d".repeat(40);
     const withSha = { ...codexSays("approve", "Sound."), body: `Sound.\n\n<!-- autopilot:codex-review verdict=approve run=0123456789ab sha=${head} -->` };
-    expect(codexOf(openPull(BACKEND, 31, { comments: [withSha] }), APP)).toMatchObject({ verdict: "approve", text: "Sound.", sha: head });
-    const older = codexOf(openPull(BACKEND, 31, { comments: [codexSays("approve", "Sound.")] }), APP);
+    expect(codexOf(openPull(BACKEND, 31, { comments: [withSha] }), appOnly(APP))).toMatchObject({ verdict: "approve", text: "Sound.", sha: head });
+    const older = codexOf(openPull(BACKEND, 31, { comments: [codexSays("approve", "Sound.")] }), appOnly(APP));
     expect(older).toMatchObject({ verdict: "approve" });
     expect(older!.sha).toBeUndefined();
-    expect(codexOf(openPull(BACKEND, 31, { body: "## Review by Codex\n\nVerdict: approve" }), APP)!.sha).toBeUndefined();
+    expect(codexOf(openPull(BACKEND, 31, { body: "## Review by Codex\n\nVerdict: approve" }), appOnly(APP))!.sha).toBeUndefined();
   });
 
   it("is not read from another account's pull request, nor while the App's name is not known", () => {
     const section = "## Review by Codex\n\nVerdict: approve";
-    expect(codexOf(openPull(BACKEND, 31, { body: section, author: { login: "octo-cat", bot: false } }), APP)).toBeNull();
-    expect(codexOf(openPull(BACKEND, 31, { body: section }), null)).toBeNull();
+    expect(codexOf(openPull(BACKEND, 31, { body: section, author: { login: "octo-cat", bot: false } }), appOnly(APP))).toBeNull();
+    expect(codexOf(openPull(BACKEND, 31, { body: section }), appOnly(null))).toBeNull();
   });
 });
 
@@ -5067,7 +5432,7 @@ describe("a coding run's own explanation", () => {
 const CONFLICTS = "/api/features/ENG-310/conflicts";
 /** Where the fix of #31's conflicts is kept. */
 const KEY_FIX_31 = conflictKey({ owner: "acme", name: "api" }, 31);
-const SONNET = { model: "claude-sonnet-5-5", effort: "high" } as const;
+const SONNET = { model: "claude-sonnet-5-6", effort: "high" } as const;
 const BOTH = { pulls: [{ repo: BACKEND, number: 31, sha: sha(31) }, { repo: WEB, number: 48, sha: sha(48) }] };
 const FIX_31 = { repo: BACKEND, number: 31 };
 const REST_48 = { repo: WEB, number: 48 };
@@ -5201,7 +5566,7 @@ describe("a pull request's merge conflicts, on Feature detail", () => {
       AUTOPILOT_TASK_KIND: "conflicts",
       AUTOPILOT_CONTROL_URL: BASE,
       AUTOPILOT_DEADLINE_MINUTES: "45",
-      AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-5",
+      AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-6",
       AUTOPILOT_CLAUDE_EFFORT: "high",
     });
     const runId = env.AUTOPILOT_RUN_ID;
@@ -5234,9 +5599,25 @@ describe("a pull request's merge conflicts, on Feature detail", () => {
 
     // The person's pick goes to the task.
     const picked = conflictWorld();
-    await http(askToFix({ repo: BACKEND, number: 31, sha: sha(31), model: "claude-opus-5-5", effort: "max" }), picked.deps);
-    expect(picked.launches[0]!.environment).toMatchObject({ AUTOPILOT_CLAUDE_MODEL: "claude-opus-5-5", AUTOPILOT_CLAUDE_EFFORT: "max" });
-    expect(keptFix(picked.bucket)!.claude).toEqual({ model: "claude-opus-5-5", effort: "max" });
+    await http(askToFix({ repo: BACKEND, number: 31, sha: sha(31), model: "claude-opus-5-6", effort: "max" }), picked.deps);
+    expect(picked.launches[0]!.environment).toMatchObject({ AUTOPILOT_CLAUDE_MODEL: "claude-opus-5-6", AUTOPILOT_CLAUDE_EFFORT: "max" });
+    expect(keptFix(picked.bucket)!.claude).toEqual({ model: "claude-opus-5-6", effort: "max" });
+
+    // A pick that names a model no longer offered, from a page open since before: the model that
+    // took its place, at the effort picked.
+    const earlier = conflictWorld();
+    await http(askToFix({ repo: BACKEND, number: 31, sha: sha(31), model: "claude-sonnet-5-5", effort: "low" }), earlier.deps);
+    expect(earlier.launches[0]!.environment).toMatchObject({ AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-6", AUTOPILOT_CLAUDE_EFFORT: "low" });
+    expect(keptFix(earlier.bucket)!.claude).toEqual({ model: "claude-sonnet-5-6", effort: "low" });
+    // One Autopilot does not know is refused.
+    const unknown = conflictWorld();
+    expect((await http(askToFix({ repo: BACKEND, number: 31, sha: sha(31), model: "claude-opus-4-1", effort: "low" }), unknown.deps)).statusCode).toBe(400);
+    // A fix started before the upgrade, on Sonnet 5.5, reads as it was asked: it is at work on it.
+    const before = conflictWorld();
+    await http(askToFix(), before.deps);
+    const kept = keptFix(before.bucket)!;
+    before.bucket.kept.set(KEY_FIX_31, { value: { ...kept, claude: { model: "claude-sonnet-5-5", effort: "high" } }, etag: '"w9"' });
+    expect((await conflictsOf(before.deps)).pulls[0]!.fix).toMatchObject({ state: "fixing", model: "claude-sonnet-5-5", effort: "high" });
   });
 
   it("joins the fix under way on a second press, and starts another once that one stopped", async () => {
@@ -5496,7 +5877,7 @@ describe("pressing Merge on a pull request that conflicts", () => {
     expect(launches[0]!.environment).toMatchObject({
       AUTOPILOT_TASK_KIND: "conflicts",
       AUTOPILOT_CONTROL_URL: BASE,
-      AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-5",
+      AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-6",
       AUTOPILOT_CLAUDE_EFFORT: "high",
     });
     // What the press named is kept with the fix, and the tick knows a merge waits on it.
@@ -5523,7 +5904,8 @@ describe("pressing Merge on a pull request that conflicts", () => {
   it("takes the model picked with the press, and makes a fix asked for alone carry the merge", async () => {
     const picked = conflictWorld();
     expect(bodyOf(await pressMerge(picked.deps, { ...BOTH, model: "claude-opus-5-5", effort: "xhigh" }))).toEqual(fixingFirst);
-    expect(picked.launches[0]!.environment).toMatchObject({ AUTOPILOT_CLAUDE_MODEL: "claude-opus-5-5", AUTOPILOT_CLAUDE_EFFORT: "xhigh" });
+    // Opus 5.5, from a page open since before, is the model that took its place.
+    expect(picked.launches[0]!.environment).toMatchObject({ AUTOPILOT_CLAUDE_MODEL: "claude-opus-5-6", AUTOPILOT_CLAUDE_EFFORT: "xhigh" });
     const unpicked = await pressMerge(picked.deps, { ...BOTH, effort: "extreme" });
     expect([unpicked.statusCode, bodyOf(unpicked)]).toEqual([400, { error: "pick a model and an effort from the list" }]);
 
@@ -6353,5 +6735,2313 @@ describe("a ticket held for the tickets that block it", () => {
     holding(deps, heldFor640({ released: { at: at(1), why: "ENG-633 merged", by: null, claim: "c" } }));
     const home = bodyOf(await http(asApp("GET", "/api/home"), deps)) as HomeScreen;
     expect(home.tickets.find((row) => row.key === "ENG-640")?.held).toBeUndefined();
+  });
+});
+
+describe("GitHub's merge rules", () => {
+  const merge = (deps: Parameters<typeof http>[1], body: unknown) => http(asApp("POST", "/api/features/ENG-310/merge", body), deps);
+  const mergeOne = (deps: Parameters<typeof http>[1], body: unknown) => http(asApp("POST", "/api/pulls/merge", body), deps);
+  const page = async (deps: Parameters<typeof http>[1]) => bodyOf(await http(asApp("GET", "/api/features/ENG-310"), deps)) as FeatureDetail;
+  const both = { pulls: [{ repo: BACKEND, number: 31, sha: sha(31) }, { repo: WEB, number: 48, sha: sha(48) }] };
+  const BACK_31 = { repo: BACKEND, number: 31 };
+  const WEB_48 = { repo: WEB, number: 48 };
+  const result = (change: Partial<FeatureMergeResult>): FeatureMergeResult => ({ merged: [], failed: null, untried: [], refused: null, ...change });
+  const MERGED = [`merge api#31 at ${sha(31)} with token-write`, `merge site#48 at ${sha(48)} with token-write`];
+  /** ENG-310's two pull requests, ready, into main. */
+  const based = (change: Record<string, Partial<PullDetail>> = {}) =>
+    readyPulls({ "api#31": { base: "main", ...change["api#31"] }, "site#48": { base: "main", ...change["site#48"] } });
+  /** A pull request GitHub says nothing stands in the way of. */
+  const clear = (change: Partial<PullGates> = {}): PullGates => ({
+    headSha: null,
+    mergeState: "clean",
+    reviewDecision: null,
+    reviews: [],
+    asked: [],
+    threads: { unresolved: 0, complete: true },
+    checks: { list: [], complete: true },
+    methods: { merge: true, squash: true, rebase: true },
+    queue: false,
+    refused: [],
+    ...change,
+  });
+  /** One approving review, asked for by a ruleset. */
+  const REVIEWED = rulesOf([
+    {
+      type: "pull_request",
+      parameters: {
+        required_approving_review_count: 1,
+        dismiss_stale_reviews_on_push: true,
+        require_code_owner_review: false,
+        require_last_push_approval: false,
+        required_review_thread_resolution: false,
+      },
+    },
+  ]);
+  const checksRequired = (...names: string[]) =>
+    rulesOf([{ type: "required_status_checks", parameters: { required_status_checks: names.map((context) => ({ context })), strict_required_status_checks_policy: false } }]);
+  const approved = (number: number) =>
+    clear({ reviewDecision: "approved", reviews: [{ author: { login: "sample-approver", bot: false }, state: "approved", sha: sha(number) }] });
+  const waitingOnReview = clear({
+    mergeState: "blocked",
+    reviewDecision: "review_required",
+    asked: [{ kind: "person", name: "sample-teammate", codeOwner: false }],
+  });
+
+  it("shows what GitHub needs on each open pull request, and offers no merge while GitHub would refuse it", async () => {
+    const { deps, log } = world(
+      {},
+      { details: based(), gates: { "api#31": approved(31), "site#48": waitingOnReview }, rules: { api: REVIEWED, site: REVIEWED } },
+      [issueOf(T310())],
+    );
+    const detail = await page(deps);
+    expect(detail.repos.map((row) => row.github)).toEqual([
+      { rules: "some", needs: [{ kind: "approvals", state: "met", text: "Approved by sample-approver" }], blocks: null, method: "merge" },
+      {
+        rules: "some",
+        needs: [{ kind: "approvals", state: "missing", text: "Waiting on a review from sample-teammate" }],
+        blocks: "Waiting on a review from sample-teammate.",
+        method: "merge",
+      },
+    ]);
+    expect(detail.can.merge).toEqual([]);
+    expect(detail.can.mergeWait).toBe("web #48: Waiting on a review from sample-teammate.");
+    // A merge asked all the same is refused, before any token that could merge is made.
+    expect(bodyOf(await merge(deps, both))).toEqual(result({ failed: { ...WEB_48, reason: "Waiting on a review from sample-teammate." }, untried: [BACK_31] }));
+    expect(log).toEqual([]);
+  });
+
+  it("puts GitHub's reasons before Autopilot's own, whichever part they are of", async () => {
+    const { deps } = world(
+      {},
+      { details: based({ "api#31": { checks: "running", checkList: checkList("running") } }), gates: { "api#31": clear(), "site#48": waitingOnReview }, rules: { api: REVIEWED, site: REVIEWED } },
+      [issueOf(T310())],
+    );
+    expect((await page(deps)).can.mergeWait).toBe("web #48: Waiting on a review from sample-teammate.");
+  });
+
+  it("refuses a merge past a gate when the page was stale: a feature's pull requests and one alone, before any token can merge", async () => {
+    const { deps, hub, log, writeTokens } = world(
+      {},
+      { details: based(), gates: { "api#31": approved(31), "site#48": approved(48) }, rules: { api: REVIEWED, site: REVIEWED } },
+      [issueOf(T310())],
+    );
+    const offered = (await page(deps)).can.merge;
+    expect(offered).toEqual(both.pulls);
+    // Changes are asked for on GitHub after the page was read.
+    hub.gates!["api#31"] = clear({
+      mergeState: "blocked",
+      reviewDecision: "changes_requested",
+      reviews: [{ author: { login: "sample-teammate", bot: false }, state: "changes", sha: sha(31) }],
+    });
+    expect(bodyOf(await merge(deps, { pulls: offered }))).toEqual(result({ failed: { ...BACK_31, reason: "Changes requested by sample-teammate." }, untried: [WEB_48] }));
+    expect(bodyOf(await mergeOne(deps, { repo: BACKEND, number: 31, sha: sha(31) }))).toEqual({ merged: false, reason: "Changes requested by sample-teammate." });
+    expect(log).toEqual([]);
+    expect(writeTokens()).toEqual([]);
+    // Approved again: it goes, as before.
+    hub.gates!["api#31"] = approved(31);
+    expect(bodyOf(await merge(deps, { pulls: offered }))).toEqual(result({ merged: [BACK_31, WEB_48] }));
+    expect(log).toEqual(MERGED);
+  });
+
+  describe("a request for changes on GitHub", () => {
+    /** sample-teammate asked for changes on backend #31, and GitHub's verdict on the merge is this. */
+    const changesAsked = (mergeState: PullGates["mergeState"]) =>
+      clear({ mergeState, reviewDecision: "changes_requested", reviews: [{ author: { login: "sample-teammate", bot: false }, state: "changes", sha: sha(31) }] });
+    const asked = (mergeState: PullGates["mergeState"], api: BranchRules) =>
+      world({}, { details: based(), gates: { "api#31": changesAsked(mergeState), "site#48": clear() }, rules: { api, site: rulesOf([]) } }, [issueOf(T310())]);
+
+    it("is no rule where none asks for reviews and GitHub lets the merge go: one pull request and a ticket's several merge", async () => {
+      const alone = asked("clean", rulesOf([]));
+      const detail = await page(alone.deps);
+      expect(detail.repos.map((row) => row.github)).toEqual([NO_RULES, NO_RULES]);
+      expect(detail.can).toMatchObject({ merge: both.pulls, mergeWait: null });
+      expect(bodyOf(await mergeOne(alone.deps, { repo: BACKEND, number: 31, sha: sha(31) }))).toEqual({ merged: true, sha: "f".repeat(40) });
+      expect(alone.log).toEqual([MERGED[0]]);
+      const several = asked("clean", rulesOf([]));
+      expect(bodyOf(await merge(several.deps, both))).toEqual(result({ merged: [BACK_31, WEB_48] }));
+      expect(several.log).toEqual(MERGED);
+    });
+
+    it("is refused where a ruleset asks for an approval, whatever GitHub's verdict, before any token can merge", async () => {
+      const { deps, log, writeTokens } = asked("clean", REVIEWED);
+      const detail = await page(deps);
+      expect(detail.repos[0]!.github).toMatchObject({ rules: "some", blocks: "Changes requested by sample-teammate." });
+      expect(detail.can).toMatchObject({ merge: [], mergeWait: "backend #31: Changes requested by sample-teammate." });
+      expect(bodyOf(await merge(deps, both))).toEqual(result({ failed: { ...BACK_31, reason: "Changes requested by sample-teammate." }, untried: [WEB_48] }));
+      expect(bodyOf(await mergeOne(deps, { repo: BACKEND, number: 31, sha: sha(31) }))).toEqual({ merged: false, reason: "Changes requested by sample-teammate." });
+      expect(log).toEqual([]);
+      expect(writeTokens()).toEqual([]);
+    });
+
+    it("is refused where no ruleset shows but GitHub blocks the merge, naming who asked", async () => {
+      const { deps, log, writeTokens } = asked("blocked", rulesOf([]));
+      expect((await page(deps)).can).toMatchObject({ merge: [], mergeWait: "backend #31: Changes requested by sample-teammate." });
+      expect(bodyOf(await merge(deps, both))).toEqual(result({ failed: { ...BACK_31, reason: "Changes requested by sample-teammate." }, untried: [WEB_48] }));
+      expect(bodyOf(await mergeOne(deps, { repo: BACKEND, number: 31, sha: sha(31) }))).toEqual({ merged: false, reason: "Changes requested by sample-teammate." });
+      expect(log).toEqual([]);
+      expect(writeTokens()).toEqual([]);
+    });
+  });
+
+  it("checks the second part again after the first merged: a gate that came meanwhile stops it", async () => {
+    const { deps, hub, log } = world(
+      {},
+      { details: based(), gates: { "api#31": approved(31), "site#48": approved(48) }, rules: { api: REVIEWED, site: REVIEWED } },
+      [issueOf(T310())],
+    );
+    hub.afterMerge = (merged) => {
+      if (merged !== "api#31") return;
+      hub.details["api#31"] = { ...hub.details["api#31"]!, state: "merged", mergedAt: at(0), mergedBy: "octo-cat" };
+      hub.gates!["site#48"] = clear({ mergeState: "behind" });
+      hub.rules!.site = checksRequired();
+    };
+    expect(bodyOf(await merge(deps, both))).toEqual(result({ merged: [BACK_31], failed: { ...WEB_48, reason: "Behind main: update the branch on GitHub." } }));
+    expect(log).toEqual([MERGED[0]]);
+  });
+
+  it("goes past a failed check GitHub does not require, and never past one it requires, whatever the page sent", async () => {
+    const failed = { "site#48": { checks: "failed" as const, checkList: checkList("failed") } };
+    // The branch requires "build" only: "test" failing is the person's to merge past, as before.
+    const optional = world({}, { details: based(failed), gates: { "api#31": clear(), "site#48": clear() }, rules: { api: checksRequired(), site: checksRequired("build") } }, [
+      issueOf(T310()),
+    ]);
+    // "build" has not reported: GitHub would not merge it.
+    expect((await page(optional.deps)).can.mergeWait).toBe("web #48: Required check has not reported: build.");
+    optional.hub.rules!.site = checksRequired();
+    optional.later(RULES_TTL_MS);
+    const past = (await page(optional.deps)).can.merge;
+    expect(past[1]).toMatchObject({ failedChecks: ["test"], failedCheckIds: ["run:7001"] });
+    expect(bodyOf(await merge(optional.deps, { pulls: past }))).toEqual(result({ merged: [BACK_31, WEB_48] }));
+
+    // The branch requires "test": nothing is offered, and a press that names it is refused all the same.
+    const required = world({}, { details: based(failed), gates: { "api#31": clear(), "site#48": clear() }, rules: { api: checksRequired(), site: checksRequired("test") } }, [
+      issueOf(T310()),
+    ]);
+    const detail = await page(required.deps);
+    expect(detail.can.merge).toEqual([]);
+    expect(detail.can.mergeWait).toBe("web #48: Required check failed: test.");
+    expect(bodyOf(await merge(required.deps, { pulls: past }))).toEqual(result({ failed: { ...WEB_48, reason: "Required check failed: test." }, untried: [BACK_31] }));
+    expect(required.log).toEqual([]);
+  });
+
+  it("squashes where the repository allows no merge commits, and the page says so", async () => {
+    const off = clear({ methods: { merge: false, squash: true, rebase: true } });
+    const { deps, log } = world({}, { details: based(), gates: { "api#31": clear(), "site#48": off }, rules: { api: rulesOf([]), site: rulesOf([]) } }, [
+      issueOf(T310()),
+    ]);
+    const detail = await page(deps);
+    expect(detail.can.merge).toEqual([both.pulls[0], { ...both.pulls[1], method: "squash" }]);
+    expect(detail.repos[1]!.github).toMatchObject({ rules: "none", needs: [{ kind: "method", state: "met", text: "Merge commits are off: it is squashed into one commit" }] });
+    // The page sends back what it was offered; the server decides the method again.
+    expect(bodyOf(await merge(deps, { pulls: detail.can.merge }))).toEqual(result({ merged: [BACK_31, WEB_48] }));
+    expect(log).toEqual([MERGED[0], `${MERGED[1]} by squash`]);
+  });
+
+  it("leaves a branch with a merge queue to GitHub", async () => {
+    const { deps, log } = world({}, { details: based(), gates: { "api#31": clear(), "site#48": clear({ queue: true }) }, rules: {} }, [issueOf(T310())]);
+    expect((await page(deps)).can.mergeWait).toBe("web #48: It merges through GitHub's merge queue: merge it on GitHub.");
+    expect(bodyOf(await merge(deps, both))).toMatchObject({ failed: { ...WEB_48, reason: "It merges through GitHub's merge queue: merge it on GitHub." } });
+    expect(log).toEqual([]);
+  });
+
+  it("takes GitHub's answer for a private repository on GitHub Free as no rules, asked once an hour", async () => {
+    const { deps, calls, log, later } = world({}, { details: based(), gates: { "api#31": waitingOnReview, "site#48": waitingOnReview }, rules: { api: null, site: null } }, [
+      issueOf(T310()),
+    ]);
+    const detail = await page(deps);
+    expect(detail.repos.map((row) => row.github)).toEqual([NO_RULES, NO_RULES]);
+    // The rest is as it was: the merge is offered, and goes.
+    expect(detail.can).toMatchObject({ merge: both.pulls, mergeWait: null });
+    const asked = () => calls.filter((call) => call.startsWith("rules ")).length;
+    expect(asked()).toBe(2);
+    // Nothing more is read of a repository that cannot have rules.
+    expect(calls.filter((call) => call.startsWith("gates "))).toEqual([]);
+    later(30 * 60_000);
+    await page(deps);
+    expect(bodyOf(await merge(deps, both))).toEqual(result({ merged: [BACK_31, WEB_48] }));
+    expect(asked()).toBe(2);
+    expect(log).toEqual(MERGED);
+    // An hour on, it is asked again (the page's sign-in is over by then: asked as the page would).
+    later(31 * 60_000);
+    await githubNeeds(deps, { owner: "acme", name: "api" }, { number: 31, headSha: sha(31), base: "main", checkList: [] }, false, "test");
+    expect(asked()).toBe(3);
+  });
+
+  it("never holds a merge back for what GitHub did not give, and notes it once", async () => {
+    const refused = clear({ reviewDecision: undefined, reviews: null, asked: null, mergeState: null, refused: ["decision: Resource not accessible by integration"] });
+    const { deps, hub, log } = world(
+      {},
+      { details: based(), gates: { "api#31": new Error("GitHub answered 502"), "site#48": refused }, rules: { api: new Error("GitHub answered 500"), site: REVIEWED } },
+      [issueOf(T310())],
+    );
+    const detail = await page(deps);
+    expect(detail.repos.map((row) => row.github?.rules)).toEqual(["unknown", "some"]);
+    expect(detail.repos[1]!.github!.needs).toEqual([{ kind: "approvals", state: "unknown", text: "Approvals: not known just now" }]);
+    expect(detail.can).toMatchObject({ merge: both.pulls, mergeWait: null });
+    await page(deps);
+    expect(bodyOf(await merge(deps, both))).toEqual(result({ merged: [BACK_31, WEB_48] }));
+    expect(log).toEqual(MERGED);
+    const notes = noted(deps).filter((line) => line.includes("merge rules"));
+    expect(notes.filter((line) => line.includes("refused part of what its merge rules need of site#48"))).toHaveLength(1);
+    expect(notes.filter((line) => line.includes("did not give the merge rules of api"))).toHaveLength(1);
+    expect(hub.gates).toBeDefined();
+  });
+
+  it("is not read, and changes nothing, where GitHub's rules cannot be read at all", async () => {
+    // As every test before these: the reader has no rules to give.
+    const { deps, calls } = world({}, { details: based() }, [issueOf(T310())]);
+    const detail = await page(deps);
+    expect(detail.repos.every((row) => !("github" in row))).toBe(true);
+    expect(calls.filter((call) => call.startsWith("gates ") || call.startsWith("rules "))).toEqual([]);
+  });
+
+  it("says in the Pull requests tab why one of Autopilot's would not merge, in Merge's place", async () => {
+    const { deps } = world(
+      {},
+      {
+        open: {
+          api: [openPull(BACKEND, 31, { base: "main" })],
+          site: [openPull(WEB, 48, { base: "main" })],
+        },
+        gates: { "api#31": waitingOnReview, "site#48": clear({ methods: { merge: false, squash: false, rebase: true } }) },
+        rules: { api: REVIEWED, site: checksRequired() },
+      },
+    );
+    const pulls = (bodyOf(await http(asApp("GET", "/api/development/pulls"), deps)) as PullsPage).pulls;
+    const of = (number: number) => pulls.find((pull) => pull.number === number)!;
+    expect(of(31).githubBlocks).toBe("Waiting on a review from sample-teammate.");
+    expect(of(48).githubBlocks).toBeUndefined();
+    expect(of(48).method).toBe("rebase");
+  });
+
+  it("is respected by the merge that follows a fix of conflicts: a review the fix's commit needs stops it", async () => {
+    const made = conflictWorld({}, conflictPulls());
+    made.hub.gates = { "api#31": approved(31), "site#48": approved(48) };
+    made.hub.rules = { api: REVIEWED, site: REVIEWED };
+    expect(bodyOf(await pressMerge(made.deps))).toMatchObject({ fixing: [FIX_31] });
+    const task = taskOf(made.launches.at(-1)!, made.deps);
+    await task("/runs/input");
+    await task("/runs/token");
+    landed(made);
+    // The fix's commit is a new push: the approval was of the commit before, and stale ones are dismissed.
+    made.hub.gates["api#31"] = clear({
+      mergeState: "blocked",
+      reviewDecision: "review_required",
+      reviews: [{ author: { login: "sample-approver", bot: false }, state: "dismissed", sha: sha(31) }],
+      asked: [{ kind: "person", name: "sample-teammate", codeOwner: false }],
+    });
+    expect(bodyOf(await task("/runs/result", FIXED_31))).toEqual({ ok: true });
+    made.log.length = 0;
+    await tick(made.deps);
+    expect(made.log).toEqual([]);
+    expect(keptFix(made.bucket)!.merge).toMatchObject({ state: "stopped" });
+    expect(keptFix(made.bucket)!.merge!.note).toContain("Waiting on a review from sample-teammate.");
+  });
+});
+
+// --- Acting as the person who presses --------------------------------------------------------
+
+/** The reader of every page here, and who presses: an admin of the made-up organization. */
+const ME = { id: 4242, login: "octo-cat" };
+
+/**
+ * GitHub as people's own permission reaches it: the stand-in tokens it takes, by whose they are,
+ * what it was asked, and a refusal for a call where a test gives one. Its refusals carry the
+ * token they were sent with: none of it may reach an answer, a note or a record.
+ */
+function peopleGitHub() {
+  const live = new Map<string, number>();
+  const asked: { method: string; path: string; body: unknown; token: string }[] = [];
+  const refuse = new Map<string, number>();
+  let made = 0;
+  const github = {
+    live,
+    asked,
+    refuse,
+    issue(person: number): UserGrant {
+      made++;
+      const token = `stand-in-access-${made}`;
+      live.set(token, person);
+      return { accessToken: token, accessExpiresAt: null, refreshToken: null, refreshExpiresAt: null };
+    },
+    /** The merges and updates GitHub was asked for in a person's name, as "PUT owner/name#n sha". */
+    acts: () =>
+      asked
+        .filter((one) => one.method === "PUT")
+        .map((one) => `${one.path.replace(/^\/repos\//, "").replace(/\/pulls\/(\d+)\/(merge|update-branch)$/, "#$1 $2")} ${JSON.stringify(one.body)}`),
+    fetch: (async (url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const token = (headers.authorization ?? "").replace(/^Bearer /, "");
+      const path = url.replace("https://api.github.com", "");
+      const method = init?.method ?? "GET";
+      asked.push({ method, path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null, token });
+      if (!live.has(token)) return new Response(JSON.stringify({ message: `Bad credentials: ${token}` }), { status: 401 });
+      const status = refuse.get(`${method} ${path}`);
+      if (status !== undefined) return new Response(JSON.stringify({ message: `Refused for ${token}` }), { status });
+      if (method === "PUT" && path.endsWith("/merge")) return Response.json({ merged: true, sha: "e".repeat(40), message: "Pull Request successfully merged" });
+      if (method === "PUT" && path.endsWith("/update-branch")) return Response.json({ message: "Updating pull request branch." }, { status: 202 });
+      return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+    }) as FetchLike,
+  };
+  return github;
+}
+
+/**
+ * The world's install keeps people's GitHub permission: a team bucket, the people's secrets and
+ * GitHub for people. `connect`: the reader's permission is kept, as their sign-in keeps it.
+ */
+async function asPeople(made: { deps: Parameters<typeof http>[1] }, connect = true) {
+  const team = taggedObjects();
+  const secrets = madeUpTokenSecrets();
+  made.deps.ui.team = teamPortWith(team, madeUpOrg({ members: [{ id: ME.id, login: ME.login, avatarUrl: null, owner: true }] }), secrets);
+  const github = peopleGitHub();
+  made.deps.fetchGitHubAsPerson = github.fetch;
+  const grant = github.issue(ME.id);
+  if (connect) expect(await keepGrant(made.deps, ME, grant)).toBe(true);
+  return { team, secrets, github, grant };
+}
+
+/** Everything a world answered, noted or kept, but the person's own secret: no stand-in token may be in it. */
+function saidBy(made: ReturnType<typeof world>, people: Awaited<ReturnType<typeof asPeople>>, answers: readonly { body: string }[]): string {
+  return [
+    JSON.stringify(answers),
+    JSON.stringify(made.deps.recent.list()),
+    JSON.stringify([...made.bucket.kept.entries()]),
+    JSON.stringify([...people.team.saved.entries()]),
+    JSON.stringify(made.launches),
+    JSON.stringify(made.comments),
+    JSON.stringify(made.log),
+  ].join("\n");
+}
+
+const MERGE_31_48 = { pulls: [{ repo: BACKEND, number: 31, sha: sha(31) }, { repo: WEB, number: 48, sha: sha(48) }] };
+const keptMerge = (made: ReturnType<typeof world>, name: string, number: number) => made.bucket.kept.get(pullMergeKey("acme", name, number)!)?.value as PullMerge | undefined;
+
+describe("merging in the name of the person who presses", () => {
+  const merge = (deps: Parameters<typeof http>[1], body: unknown = MERGE_31_48) => http(asApp("POST", "/api/features/ENG-310/merge", body), deps);
+  const mergeOne = (deps: Parameters<typeof http>[1], body: unknown) => http(asApp("POST", "/api/pulls/merge", body), deps);
+  const page = async (deps: Parameters<typeof http>[1]) => bodyOf(await http(asApp("GET", "/api/features/ENG-310"), deps)) as FeatureDetail;
+  const BACK_31 = { repo: BACKEND, number: 31 };
+  const WEB_48 = { repo: WEB, number: 48 };
+
+  it("merges each part as them, never with the App's token, and keeps who and the commit it made", async () => {
+    const made = world({}, { details: readyPulls() }, [issueOf(T310())]);
+    const people = await asPeople(made);
+    const response = await merge(made.deps);
+    expect(bodyOf(response)).toEqual({ merged: [BACK_31, WEB_48], failed: null, untried: [], refused: null });
+    expect(people.github.acts()).toEqual([
+      `acme/api#31 merge {"sha":"${sha(31)}","merge_method":"merge"}`,
+      `acme/site#48 merge {"sha":"${sha(48)}","merge_method":"merge"}`,
+    ]);
+    expect(people.github.asked.filter((one) => one.method === "PUT").every((one) => one.token === people.grant.accessToken)).toBe(true);
+    // The App made no token that can merge, and merged nothing.
+    expect(made.log).toEqual([]);
+    expect(made.writeTokens()).toEqual([]);
+    expect(keptMerge(made, "api", 31)).toMatchObject({ mergedBy: "octo-cat", how: "autopilot", sha: "e".repeat(40) });
+    expect(saidBy(made, people, [response])).not.toContain("stand-in-access");
+  });
+
+  it("merges one pull request from the Pull requests tab as them too", async () => {
+    const made = world({}, { details: readyPulls({ "api#31": { state: "merged", mergedAt: at(5), mergedBy: "octo-cat" } }) }, [issueOf(T310())]);
+    const people = await asPeople(made);
+    expect(bodyOf(await mergeOne(made.deps, { repo: WEB, number: 48, sha: sha(48) }))).toEqual({ merged: true, sha: "e".repeat(40) });
+    expect(people.github.acts()).toEqual([`acme/site#48 merge {"sha":"${sha(48)}","merge_method":"merge"}`]);
+    expect(made.log).toEqual([]);
+    expect(keptMerge(made, "site", 48)).toMatchObject({ mergedBy: "octo-cat", sha: "e".repeat(40) });
+  });
+
+  it("merges nothing for a person whose permission it does not hold, says to sign in again, and offers no Merge", async () => {
+    const made = world({}, { details: readyPulls() }, [issueOf(T310())]);
+    const people = await asPeople(made, false);
+    const response = await merge(made.deps);
+    expect(bodyOf(response)).toEqual({ merged: [], failed: { ...BACK_31, reason: "Sign in again to merge." }, untried: [WEB_48], refused: null });
+    expect(bodyOf(await mergeOne(made.deps, { repo: BACKEND, number: 31, sha: sha(31) }))).toEqual({ merged: false, reason: "Sign in again to merge." });
+    expect(made.log).toEqual([]);
+    expect(made.writeTokens()).toEqual([]);
+    expect(people.github.acts()).toEqual([]);
+    const detail = await page(made.deps);
+    expect(detail.can).toMatchObject({ merge: [], mergeWait: "Sign in again to merge.", asYou: "not_connected" });
+  });
+
+  it("says the same once GitHub no longer takes the permission it held, and merges nothing in the App's name", async () => {
+    const made = world({}, { details: readyPulls() }, [issueOf(T310())]);
+    const people = await asPeople(made);
+    // GitHub stopped taking it: the person revoked it on GitHub.
+    people.github.live.clear();
+    const response = await merge(made.deps);
+    expect(bodyOf(response)).toMatchObject({ merged: [], failed: { ...BACK_31, reason: "Sign in again to merge." } });
+    expect(made.log).toEqual([]);
+    expect(made.writeTokens()).toEqual([]);
+    expect((await page(made.deps)).can).toMatchObject({ merge: [], mergeWait: "Sign in again to merge.", asYou: "sign_in_again" });
+    expect(saidBy(made, people, [response])).not.toContain("stand-in-access");
+  });
+
+  it("says GitHub does not let them merge where GitHub refuses them, and falls back to nothing", async () => {
+    for (const status of [403, 404]) {
+      const made = world({}, { details: readyPulls() }, [issueOf(T310())]);
+      const people = await asPeople(made);
+      people.github.refuse.set("PUT /repos/acme/api/pulls/31/merge", status);
+      const response = await merge(made.deps);
+      expect(bodyOf(response)).toEqual({ merged: [], failed: { ...BACK_31, reason: "GitHub does not let you merge here." }, untried: [WEB_48], refused: null });
+      expect(made.log).toEqual([]);
+      expect(made.writeTokens()).toEqual([]);
+      expect(saidBy(made, people, [response])).not.toContain("stand-in-access");
+    }
+  });
+
+  it("merges with the App's token, as before, where the install keeps no one's permission", async () => {
+    const made = world({}, { details: readyPulls() }, [issueOf(T310())]);
+    const people = await asPeople(made, false);
+    // Its AWS role may not keep people's secrets.
+    people.secrets.denied = true;
+    made.deps.webMemory.ownTokensAllowed = undefined;
+    expect(bodyOf(await merge(made.deps))).toEqual({ merged: [BACK_31, WEB_48], failed: null, untried: [], refused: null });
+    expect(made.log).toEqual([`merge api#31 at ${sha(31)} with token-write`, `merge site#48 at ${sha(48)} with token-write`]);
+    expect(people.github.acts()).toEqual([]);
+    expect((await page(made.deps)).can.asYou).toBeUndefined();
+    // Who pressed is kept all the same.
+    expect(keptMerge(made, "api", 31)).toMatchObject({ mergedBy: "octo-cat", how: "autopilot", sha: "f".repeat(40) });
+  });
+
+  it("does not start a fix of conflicts for a press it could not merge after", async () => {
+    const made = conflictWorld();
+    await asPeople(made, false);
+    expect(bodyOf(await pressMerge(made.deps))).toEqual({ merged: [], failed: { ...FIX_31, reason: "Sign in again to merge." }, untried: [REST_48], refused: null });
+    expect(made.launches).toEqual([]);
+    expect(keptFix(made.bucket)).toBeUndefined();
+  });
+
+  describe("after a fix of conflicts, with nobody looking", () => {
+    async function fixedAfterPress(connected = true) {
+      const made = conflictWorld();
+      const people = await asPeople(made);
+      expect(bodyOf(await pressMerge(made.deps))).toMatchObject({ fixing: [FIX_31] });
+      expect(keptFix(made.bucket)!.merge).toMatchObject({ state: "waiting", by: "octo-cat", byId: ME.id });
+      const task = taskOf(made.launches.at(-1)!, made.deps);
+      const input = await task("/runs/input");
+      await task("/runs/token");
+      landed(made);
+      expect(bodyOf(await task("/runs/result", FIXED_31))).toEqual({ ok: true });
+      if (!connected) await dropGrant(made.deps, ME.id, ME.login, "disconnected");
+      return { made, people, input };
+    }
+
+    it("merges every part as the person who pressed", async () => {
+      const { made, people, input } = await fixedAfterPress();
+      expect((await tick(made.deps)).outcome).toContain("merged api#31 after its conflicts were fixed");
+      expect(people.github.acts()).toEqual([
+        `acme/api#31 merge {"sha":"${FIX_SHA}","merge_method":"merge"}`,
+        `acme/site#48 merge {"sha":"${sha(48)}","merge_method":"merge"}`,
+      ]);
+      expect(made.log).toEqual([]);
+      expect(keptFix(made.bucket)!.merge).toMatchObject({ state: "merged", by: "octo-cat" });
+      expect(keptMerge(made, "api", 31)).toMatchObject({ mergedBy: "octo-cat", how: "after_fix" });
+      // The fix's task was given the App's token to push with, and nothing of the person's.
+      expect(saidBy(made, people, [input])).not.toContain("stand-in-access");
+    });
+
+    it("stops with Sign in again when their permission is gone by then, and waits for a press", async () => {
+      const { made, people } = await fixedAfterPress(false);
+      await tick(made.deps);
+      expect(people.github.acts()).toEqual([]);
+      expect(made.log).toEqual([]);
+      expect(keptFix(made.bucket)!.merge).toMatchObject({ state: "stopped" });
+      expect(keptFix(made.bucket)!.merge!.note).toContain("Sign in again to merge.");
+      expect(waitingOn(made.bucket)).toEqual([]);
+    });
+  });
+});
+
+describe("Autopilot's own pull requests, by record", () => {
+  const merge = (deps: Parameters<typeof http>[1], body: unknown = MERGE_31_48) => http(asApp("POST", "/api/features/ENG-310/merge", body), deps);
+  const page = async (deps: Parameters<typeof http>[1]) => bodyOf(await http(asApp("GET", "/api/features/ENG-310"), deps)) as FeatureDetail;
+  /** #48 opened in octo-cat's name, its text saying Codex approved it. */
+  const byHand = () =>
+    readyPulls({
+      "site#48": {
+        author: { login: "octo-cat", bot: false },
+        body: "## Summary\n\nThe page reads it.\n\n## Review by Codex\n\nVerdict: approve",
+        comments: [],
+      },
+    });
+  const record48 = (as: OwnPull["as"] = { person: ME.id, login: ME.login }): OwnPull => ({
+    v: 1,
+    repo: WEB,
+    number: 48,
+    ticket: "ENG-310",
+    run: "bbbbbbbbbbbb",
+    as,
+    at: NOW,
+  });
+
+  it("is not one a person opened by hand on Autopilot's branch: no merge, no Codex word from its text, no fix", async () => {
+    const made = world({}, { details: byHand() }, [issueOf(T310())]);
+    const detail = await page(made.deps);
+    expect(detail.repos[1]).toMatchObject({ review: "none", reviewBy: null });
+    expect(detail.repos[1]!.openedAs).toBeUndefined();
+    expect(detail.repos[1]!.evidence).toMatchObject({ summary: null, codex: null });
+    expect(detail.repos[0]!.openedAs).toEqual({ as: "app" });
+    expect(detail.can.mergeWait).toBe("web #48: Autopilot did not open it: merge it on GitHub.");
+    expect(bodyOf(await merge(made.deps))).toMatchObject({ merged: [], failed: { repo: WEB, number: 48, reason: "Autopilot did not open it: merge it on GitHub." } });
+    expect(made.log).toEqual([]);
+    made.hub.details["site#48"] = { ...made.hub.details["site#48"]!, mergeable: false, base: "main" };
+    forgetPull(made.deps, "acme", "site", 48);
+    expect(bodyOf(await http(askToFix({ repo: WEB, number: 48, sha: sha(48) }), made.deps))).toMatchObject({
+      refused: "Autopilot did not open it: fix its conflicts on GitHub.",
+    });
+    // The page's read may start explanations: no fix of conflicts.
+    expect(made.launches.filter((launch) => (launch as { task?: string }).task !== "explain")).toEqual([]);
+  });
+
+  it("is one in a person's name that Autopilot opened and recorded: merged, its Codex word read, its name shown", async () => {
+    const made = world({}, { details: byHand() }, [issueOf(T310())]);
+    await keepOwnPull(made.deps, record48());
+    const detail = await page(made.deps);
+    expect(detail.repos[1]!.openedAs).toEqual({ as: "person", login: "octo-cat" });
+    expect(detail.repos[1]!.evidence).toMatchObject({ summary: "The page reads it.", codex: { verdict: "approve" } });
+    expect(detail.can.mergeWait).toBeNull();
+    expect(bodyOf(await merge(made.deps))).toMatchObject({ merged: [{ repo: BACKEND, number: 31 }, { repo: WEB, number: 48 }] });
+  });
+
+  it("says when one was opened in the App's name", async () => {
+    const made = world({}, { details: readyPulls() }, [issueOf(T310())]);
+    await keepOwnPull(made.deps, record48({ app: true, why: "not_connected" }));
+    expect((await page(made.deps)).repos.map((row) => row.openedAs)).toEqual([{ as: "app" }, { as: "app" }]);
+  });
+
+  it("is written once: the first record stays", async () => {
+    const made = world({}, { details: readyPulls() }, [issueOf(T310())]);
+    await keepOwnPull(made.deps, record48());
+    expect(await keepOwnPull(made.deps, record48({ app: true, why: "no person" }))).toEqual(record48());
+    expect(await ownPullOf(made.deps, "acme", "site", 48)).toEqual(record48());
+    expect(ownPullKey("acme", "site", 48)).toBe("config/own-pulls/acme/site/48.json");
+  });
+
+  it("reads Codex's word from a pull request's text only where it is Autopilot's own", () => {
+    const pull = openPull(WEB, 48, { author: { login: "octo-cat", bot: false }, body: "## Review by Codex\n\nVerdict: approve" });
+    expect(codexOf(pull, appOnly(APP))).toBeNull();
+    const own = { app: APP, records: new Map([["acme/site#48", record48()]]) };
+    expect(codexOf(pull, own)?.verdict).toBe("approve");
+  });
+});
+
+describe("Update branch", () => {
+  const page = async (deps: Parameters<typeof http>[1]) => bodyOf(await http(asApp("GET", "/api/features/ENG-310"), deps)) as FeatureDetail;
+  const update = (deps: Parameters<typeof http>[1], body: unknown = { repo: WEB, number: 48, sha: sha(48) }) =>
+    http(asApp("POST", "/api/features/ENG-310/update-branch", body), deps);
+  const clear = (change: Partial<PullGates> = {}): PullGates => ({
+    headSha: null,
+    mergeState: "clean",
+    reviewDecision: null,
+    reviews: [],
+    asked: [],
+    threads: { unresolved: 0, complete: true },
+    checks: { list: [], complete: true },
+    methods: { merge: true, squash: true, rebase: true },
+    queue: false,
+    refused: [],
+    ...change,
+  });
+  const STRICT = rulesOf([{ type: "required_status_checks", parameters: { required_status_checks: [], strict_required_status_checks_policy: true } }]);
+  /** #48 behind main, where its branch must be up to date. */
+  const behind = (change: Partial<PullDetail> = {}) =>
+    world(
+      {},
+      {
+        details: readyPulls({ "api#31": { base: "main" }, "site#48": { base: "main", ...change } }),
+        gates: { "api#31": clear(), "site#48": clear({ mergeState: "behind" }) },
+        rules: { api: STRICT, site: STRICT },
+      },
+      [issueOf(T310())],
+    );
+
+  it("is offered where GitHub needs the branch up to date, and brings the base in as the person, at the commit shown", async () => {
+    const made = behind();
+    const people = await asPeople(made);
+    const detail = await page(made.deps);
+    expect(detail.repos[1]!.update).toBe(true);
+    expect(detail.repos[0]!.update).toBeUndefined();
+    expect(detail.repos[1]!.github!.needs).toContainEqual({ kind: "behind", state: "missing", text: "Behind main" });
+    expect(detail.can).toMatchObject({ merge: [], mergeWait: "web #48: Behind main." });
+    const response = await update(made.deps);
+    expect(bodyOf(response)).toEqual({ updated: true, said: "web #48 is being brought up to date with main. Its checks run again." });
+    expect(people.github.acts()).toEqual([`acme/site#48 update-branch {"expected_head_sha":"${sha(48)}"}`]);
+    expect(made.log).toEqual([]);
+    expect(saidBy(made, people, [response])).not.toContain("stand-in-access");
+  });
+
+  it("is refused when the branch moved since the page read it, and says so where GitHub refuses it", async () => {
+    const made = behind();
+    const people = await asPeople(made);
+    expect(bodyOf(await update(made.deps, { repo: WEB, number: 48, sha: sha(99) }))).toEqual({
+      updated: false,
+      said: "It changed since this page read it. Look again before updating it.",
+    });
+    expect(people.github.acts()).toEqual([]);
+    people.github.refuse.set("PUT /repos/acme/site/pulls/48/update-branch", 422);
+    expect(bodyOf(await update(made.deps))).toEqual({ updated: false, said: "It changed since this page read it. Look again before updating it." });
+  });
+
+  it("is not offered on a branch that conflicts: Merge fixes it, and the call says so", async () => {
+    const made = behind({ mergeable: false });
+    const people = await asPeople(made);
+    expect((await page(made.deps)).repos[1]!.update).toBeUndefined();
+    expect(bodyOf(await update(made.deps))).toEqual({ updated: false, said: "It conflicts with its base branch. Press Merge to fix it." });
+    expect(people.github.acts()).toEqual([]);
+  });
+
+  it("is not offered to a person whose permission it does not hold, nor where the install keeps no one's", async () => {
+    const made = behind();
+    const people = await asPeople(made, false);
+    const detail = await page(made.deps);
+    expect(detail.repos[1]!.update).toBeUndefined();
+    expect(detail.repos[1]!.github!.needs).toContainEqual({ kind: "behind", state: "missing", text: "Behind main: update the branch on GitHub" });
+    expect(bodyOf(await update(made.deps))).toEqual({ updated: false, said: "Sign in again to update the branch." });
+    expect(people.github.acts()).toEqual([]);
+    const plain = behind();
+    expect((await page(plain.deps)).repos[1]!.update).toBeUndefined();
+    expect(bodyOf(await update(plain.deps))).toEqual({ updated: false, said: "Update the branch on GitHub: Autopilot keeps no one's GitHub permission here." });
+  });
+
+  it("is not for a pull request Autopilot did not open", async () => {
+    const made = behind({ author: { login: "octo-cat", bot: false } });
+    await asPeople(made);
+    expect((await page(made.deps)).repos[1]!.update).toBeUndefined();
+    expect(bodyOf(await update(made.deps))).toEqual({ updated: false, said: "Autopilot did not open it: update it on GitHub." });
+  });
+});
+
+// --- Autopilot's own record of its notes, on the owner's screens -----------------------------
+
+describe("the ticket's pages, from Autopilot's own record of its notes", () => {
+  const OURS = "a1b2c3d4e5f6";
+  const THEIR_CHECK = "f00000000001";
+  const THEIR_PART = "f00000000002";
+  const THEIR_RUN = "f00000000003";
+  const NEVER = "The run never reported a result";
+  /** A note another install of Autopilot wrote on the ticket, with the same key: Linear has it, the record never does. */
+  const theirs = (body: string, minutesAgo: number): BoardNote => ({ id: `their-${++count}`, body, createdAt: at(minutesAgo) });
+  const asComment = (each: BoardNote): FeatureComment => ({ ...each, user: { name: "Autopilot", avatarUrl: null, me: true } });
+  const ask = (key: string, over: Partial<PendingAsk> = {}): PendingAsk =>
+    ({
+      v: 1,
+      askId: "a0123456789cd",
+      kind: "questions",
+      questions: [{ question: "Mac or iPad?", header: "Device", options: [{ label: "Mac" }, { label: "iPad" }] }],
+      runId: OURS,
+      askedAt: at(3),
+      waitUntil: new Date(NOW + 2 * 3_600_000).toISOString(),
+      ticket: key,
+      repo: "example-org/backend",
+      ...over,
+    }) as PendingAsk;
+
+  /** The world as the API has it: the ticket's page reads through the record, as buildDeps wires it. */
+  function onRecord(board: BoardIssue, foreign: BoardNote[], pending: PendingAsk, tasks: TaskSummary[], change: Partial<World> = {}) {
+    const others = { [board.id]: { ...ISSUE, id: board.id, identifier: board.identifier, title: board.title, url: board.url } };
+    const made = world({ board: [board], others, recentTasks: tasks, foreign: { [board.id]: foreign }, ...change }, {}, [issueOf(board, foreign.map(asComment))]);
+    const desk = made.deps.ui.development!;
+    const linear = desk.linear;
+    made.deps.ui.development = { ...desk, linear: async () => keepingPosts(await linear(), made.notes) };
+    const objects: SessionObjects = {
+      getJson: async (key) => (checkedKey(key) === `transcripts/sessions/${OURS}/pending.json` ? pending : null),
+      getJsonTagged: async () => {
+        throw new Error("the pages write nothing");
+      },
+      putJsonIf: async () => {
+        throw new Error("the pages write nothing");
+      },
+    };
+    made.deps.ui.runs = { ...made.deps.ui.runs, sessions: objects };
+    return made;
+  }
+
+  /** Autopilot wrote its own notes on the ticket after its record began: the record has them by their ids. */
+  async function written(made: ReturnType<typeof world>, board: BoardIssue) {
+    for (const each of board.notes) await made.notes.write(board.id, { id: each.id, body: each.body });
+  }
+
+  async function screens(made: ReturnType<typeof world>, key: string) {
+    const feature = await http(asApp("GET", `/api/features/${key}`), made.deps);
+    made.deps.webMemory.home = undefined;
+    const home = await http(asApp("GET", "/api/home"), made.deps);
+    const runs = await http(asApp("GET", `/api/tickets/${key}/runs`), made.deps);
+    expect([feature.statusCode, home.statusCode, runs.statusCode]).toEqual([200, 200, 200]);
+    for (const page of [feature, home, runs]) expect(page.body).not.toContain(NEVER);
+    for (const page of [feature, home, runs]) for (const id of [THEIR_CHECK, THEIR_PART, THEIR_RUN]) expect(page.body).not.toContain(id);
+    const homeData = bodyOf(home) as { gates: { ticketKey: string; runId?: string; ask?: PendingAsk }[] };
+    return {
+      detail: bodyOf(feature) as FeatureDetail,
+      gates: homeData.gates.filter((gate) => gate.ticketKey === key),
+      runs: bodyOf(runs) as { current: { runId: string } | null; earlier: { runId: string }[] },
+    };
+  }
+
+  it("gives a working run's question with its choices, one run listed, whatever another install wrote after it, and still does five minutes on", async () => {
+    const board = ticket("ENG-340", "[BE] Show the plan name", [
+      note(say.startedComment({ repo: BACKEND, branch: "autopilot/eng-340-x", runId: OURS, taskId: TASK_ID }), 30),
+    ]);
+    // Another install checked the ticket's repository, picked one, and started its part, after the record began.
+    const foreign = [
+      theirs(say.planStartedComment({ runId: THEIR_CHECK, taskId: TASK_ID, repos: [BACKEND, WEB] }), 12),
+      theirs(
+        say.planComment({ v: 1, issueId: board.id, runId: THEIR_CHECK, plan: { summary: "One part.", parts: [{ repo: "backend", task: "Show it." }], outside: [] } }, RUN_KEY),
+        10,
+      ),
+      theirs(say.startedComment({ repo: BACKEND, branch: "autopilot/eng-340-x", runId: THEIR_PART, taskId: TASK_ID, part: { part: 1, of: 1 } }), 9),
+    ];
+    const tasks: TaskSummary[] = [{ taskId: TASK_ID, runId: OURS, lastStatus: "RUNNING", startedBy: "autopilot/eng-340" }];
+    const made = onRecord(board, foreign, ask("ENG-340"), tasks, { notesSince: at(20) });
+    for (const minutes of [0, 5]) {
+      made.later(minutes * 60_000);
+      const { detail, gates, runs } = await screens(made, "ENG-340");
+      expect(detail.runs.map((run) => run.runId)).toEqual([OURS]);
+      expect(detail.pending).toEqual(ask("ENG-340"));
+      expect(gates).toHaveLength(1);
+      expect(gates[0]).toMatchObject({ runId: OURS, ask: { questions: [{ question: "Mac or iPad?", options: [{ label: "Mac" }, { label: "iPad" }] }] } });
+      expect(runs.current?.runId).toBe(OURS);
+      expect(runs.earlier).toEqual([]);
+    }
+  });
+
+  it("gives a paused run's question with its choices, not its note's words, whatever another install wrote around it", async () => {
+    const paused = say.resultComment(claims(OURS, BACKEND, "ENG-341"), { status: "blocked", summary: "Claude Code needs answers before it can check the device.", details: ["Mac or iPad?"], paused: true });
+    const board = ticket("ENG-341", "[BE] Check the device", [
+      note(say.startedComment({ repo: BACKEND, branch: "autopilot/eng-341-x", runId: OURS, taskId: TASK_ID }), 40),
+      note(paused, 30),
+    ]);
+    const foreign = [
+      theirs(say.startedComment({ repo: BACKEND, branch: "autopilot/eng-341-x", runId: THEIR_RUN, taskId: TASK_ID }), 35),
+      theirs(say.resultComment(claims(THEIR_RUN, BACKEND, "ENG-341"), { status: "blocked", summary: "Claude Code needs answers before it can go on.", details: ["Which branch?"], paused: true }), 25),
+    ];
+    const parked = ask("ENG-341", { askedAt: at(32), parkedAt: at(30) });
+    const made = onRecord(board, foreign, parked, [], { notesSince: at(50) });
+    await written(made, board);
+    const { detail, gates, runs } = await screens(made, "ENG-341");
+    expect(detail.runs.map((run) => run.runId)).toEqual([OURS]);
+    expect(detail.pending).toEqual(parked);
+    expect(gates).toHaveLength(1);
+    expect(gates[0]).toMatchObject({ runId: OURS, ask: { questions: [{ question: "Mac or iPad?", options: [{ label: "Mac" }, { label: "iPad" }] }] } });
+    expect(runs.current).toBeNull();
+    expect(runs.earlier.map((run) => run.runId)).toEqual([OURS]);
+  });
+
+  it("says the storage could not be reached when the record cannot be read, and never shows Linear's notes in its place", async () => {
+    const board = ticket("ENG-342", "[BE] Anything", [note(say.startedComment({ repo: BACKEND, branch: "autopilot/eng-342-x", runId: OURS, taskId: TASK_ID }), 30)]);
+    const made = onRecord(board, [], ask("ENG-342"), [], { copyError: new Error("S3 answered 503: Slow Down") });
+    const response = await http(asApp("GET", "/api/features/ENG-342"), made.deps);
+    expect(response.statusCode).toBe(502);
+    expect(bodyOf(response)).toMatchObject({ error: "upstream", connector: "AWS" });
+  });
+});
+
+// --- Merging by itself (Settings, Runs' "Merge automatically") -----------------------------
+
+/** Codex's approval, as the App's account posts it, of the commit named; or of none, as before 2026-12-11. */
+const approvedAt = (head: string | null, minutesAgo = 10, run = "0123456789ab") => ({
+  author: { login: APP, bot: true },
+  body: `Sound.\n\n<!-- autopilot:codex-review verdict=approve run=${run}${head === null ? "" : ` sha=${head}`} -->`,
+  at: at(minutesAgo),
+  url: null,
+});
+
+/**
+ * Autopilot's own record of Codex's word on a pull request (codex-word.ts): an approval of `head`
+ * by Ask Codex's task 0123456789ab, kept `minutesAgo`. A coding run's word is `{ by: "run" }`.
+ */
+const wordOf = (repo: string, pull: number, head: string | null, minutesAgo = 10, change: Partial<CodexWord> = {}): CodexWord => ({
+  v: 1,
+  repo,
+  pull,
+  runId: "0123456789ab",
+  by: "ask",
+  sha: head,
+  verdict: "approve",
+  at: at(minutesAgo),
+  ...change,
+});
+
+describe("the rule for merging by itself", () => {
+  const OWN = appOnly(APP);
+  /** The ticket's runs, newest first: the other part's, this part's, and the plan's, all ended before the switch was turned on and before any approval here. */
+  const RUNS: AutoRun[] = [
+    { runId: PART_TWO, here: false, endedAt: at(100) },
+    { runId: PART_ONE, here: true, endedAt: at(120) },
+    { runId: PLAN_RUN, here: false, endedAt: at(150) },
+  ];
+  /** A run that came after them, in this part's repository or not. */
+  const later = (here: boolean, endedAt: string | null): AutoRun[] => [{ runId: SOLO_RUN, here, endedAt }, ...RUNS];
+  const byPartOne = { word: wordOf(BACKEND, 31, sha(31), 10, { by: "run", runId: PART_ONE }) };
+  /** #31, ready by every count: Codex approved its head by Autopilot's own record and its comment, every check passed, GitHub's rules read and met. */
+  const ready = (pull: Partial<PullDetail> = {}, part: Partial<AutoPart> = {}): AutoPart => ({
+    name: "backend #31",
+    pull: detailOf(openPull(BACKEND, 31, { comments: [approvedAt(sha(31))] }), { reviewsWhole: true, history: [], historyWhole: true, ...pull }),
+    own: OWN,
+    workflows: true,
+    github: NO_RULES,
+    sure: true,
+    fixing: false,
+    word: wordOf(BACKEND, 31, sha(31)),
+    runs: RUNS,
+    ...part,
+  });
+  /** Turned on an hour ago: Codex's approvals here are newer. */
+  const ticket = (parts: AutoPart[], change: Partial<AutoTicket> = {}): AutoTicket => ({ refused: null, lastRunStopped: false, pending: false, parts, since: Date.parse(at(60)), ...change });
+  const waitOf = (verdict: AutoVerdict) => (verdict.merge ? "merge" : verdict.wait);
+  const need = (kind: "approvals" | "checks" | "behind", state: "missing" | "unknown", text: string): GitHubNeeds => ({
+    rules: "some",
+    needs: [{ kind, state, text }],
+    blocks: null,
+    method: "merge",
+  });
+
+  it("merges only when every condition holds, and says the one that holds it back otherwise", () => {
+    const changes = { author: { login: "sample-approver", bot: false }, state: "changes" as const, at: at(5), url: null, sha: sha(31), body: "" };
+    const asked = wordOf(BACKEND, 31, sha(31), 10, { verdict: "request_changes" });
+    const table: [string, AutoPart, string][] = [
+      ["every condition met", ready(), "merge"],
+      // a) Codex approved this very commit, by Autopilot's own record, and its comment agrees.
+      ["Codex has not reviewed it", ready({ comments: [] }, { word: null }), "Codex has not reviewed it."],
+      ["Codex asked for changes", ready({ comments: [codexSays("request-changes", "Fix it.")] }, { word: asked }), "Codex asked for changes."],
+      ["Codex's review did not run", ready({}, { word: wordOf(BACKEND, 31, null, 10, { verdict: "did_not_run" }) }), "Codex's review did not run."],
+      ["Codex gave no verdict", ready({}, { word: wordOf(BACKEND, 31, sha(31), 10, { verdict: "none" }) }), "Codex gave no verdict."],
+      ["Codex approved an earlier commit", ready({ comments: [approvedAt(sha(30))] }, { word: wordOf(BACKEND, 31, sha(30)) }), "Codex approved an earlier commit: it has new commits since."],
+      ["Codex's approval names no commit", ready({ comments: [approvedAt(null)] }, { word: wordOf(BACKEND, 31, null) }), "Codex's approval does not say which commit it read."],
+      ["the comment's mark names no commit, the record the head", ready({ comments: [approvedAt(null)] }), "merge"],
+      // The comment on GitHub alone counts for nothing: anyone who may write there can change it.
+      ["an approval on GitHub with no record", ready({}, { word: null }), NOT_ON_RECORD],
+      ["the approval in the body with no record", ready({ comments: [], body: "## Review by Codex\n\nFine.\n\nVerdict: approve" }, { word: null }), NOT_ON_RECORD],
+      ["changes asked on GitHub with no record", ready({ comments: [codexSays("request-changes", "Fix it.")] }, { word: null }), "Codex asked for changes."],
+      ["a comment edited to approve, the record asking for changes", ready({}, { word: asked }), "Codex asked for changes."],
+      ["a newer comment deleted: the comment approves by another run", ready({}, { word: wordOf(BACKEND, 31, sha(31), 10, { runId: "ba9876543210" }) }), NOT_MATCHING],
+      ["the comment names another commit", ready({ comments: [approvedAt(sha(30))] }), NOT_MATCHING],
+      ["no comment at all", ready({ comments: [] }), NOT_MATCHING],
+      ["the comment asks for changes, the record approves", ready({ comments: [codexSays("request-changes", "Fix it.")] }), NOT_MATCHING],
+      ["the record could not be read", ready({}, { word: "unread" }), WORD_UNREAD],
+      // A coding run's word counts only from one of the ticket's own runs; Ask Codex's task is signed for this pull request.
+      ["a word kept by one of the ticket's runs", ready({ comments: [approvedAt(sha(31), 10, PART_ONE)] }, { word: wordOf(BACKEND, 31, sha(31), 10, { by: "run", runId: PART_ONE }) }), "merge"],
+      ["a word kept by another ticket's run", ready({ comments: [approvedAt(sha(31), 10, SOLO_RUN)] }, { word: wordOf(BACKEND, 31, sha(31), 10, { by: "run", runId: SOLO_RUN }) }), NOT_TICKETS_RUN],
+      ["a run's word, the ticket's runs not read", ready({ comments: [approvedAt(sha(31), 10, PART_ONE)] }, { word: wordOf(BACKEND, 31, sha(31), 10, { by: "run", runId: PART_ONE }), runs: null }), RUNS_UNREAD],
+      ["Ask Codex's word, the ticket's runs not read", ready({}, { runs: null }), RUNS_UNREAD],
+      // The approval counts only as the last thing said of the pull request: a run that may have worked on it since may have
+      // reviewed it again, its word never kept, its comment deleted.
+      ["a run in its repository came after the run whose word approves", ready({ comments: [approvedAt(sha(31), 10, PART_ONE)] }, { ...byPartOne, runs: later(true, at(5)) }), RUN_SINCE],
+      ["a run came after the run whose word approves, in another repository", ready({ comments: [approvedAt(sha(31), 10, PART_ONE)] }, { ...byPartOne, runs: later(false, at(5)) }), "merge"],
+      ["Ask Codex approved it before its repository's newest run ended", ready({}, { runs: later(true, at(5)) }), RUN_SINCE],
+      ["Ask Codex approved it, its repository's newest run with no end known", ready({}, { runs: later(true, null) }), RUN_SINCE],
+      ["Ask Codex approved it after its repository's newest run ended", ready({}, { runs: later(true, at(12)) }), "merge"],
+      ["Ask Codex approved it, a run of another repository not ended", ready({}, { runs: later(false, null) }), "merge"],
+      // What already waited stays for a person: kept after the switch was turned on (an hour ago here), by the record's time.
+      ["Codex approved it before the switch was turned on", ready({}, { word: wordOf(BACKEND, 31, sha(31), 90) }), APPROVED_BEFORE],
+      ["Codex approved it the moment the switch was turned on", ready({}, { word: wordOf(BACKEND, 31, sha(31), 60) }), APPROVED_BEFORE],
+      ["Codex approved it a minute after", ready({}, { word: wordOf(BACKEND, 31, sha(31), 59) }), "merge"],
+      ["the comment is newer than the switch, the record not", ready({ comments: [approvedAt(sha(31), 1)] }, { word: wordOf(BACKEND, 31, sha(31), 90) }), APPROVED_BEFORE],
+      ["the record has no time to tell", ready({}, { word: { ...wordOf(BACKEND, 31, sha(31)), at: "" } }), APPROVED_WHEN_UNKNOWN],
+      // b) Every check passed.
+      ["a check failed", ready({ checks: "failed", checkList: checkList("failed") }), "A check failed: test."],
+      ["a check is running", ready({ checks: "running", checkList: checkList("running") }), "Checks are still running: build."],
+      ["its checks were not read again", ready({ checksStale: true } as Partial<PullDetail>), "Its checks are not known just now: GitHub did not answer."],
+      ["more checks than are read", ready({ checksComplete: false }), "GitHub has more checks on it than Autopilot reads."],
+      ["no checks where workflows run", ready({ checks: "none", checkList: [] }), "Its checks have not reported yet."],
+      ["no checks where nobody knows", ready({ checks: "none", checkList: [] }, { workflows: null }), "GitHub shows no checks on it, and Autopilot cannot tell whether the repository runs any."],
+      ["no checks where none run", ready({ checks: "none", checkList: [] }, { workflows: false }), "merge"],
+      // c) GitHub's rules read this time, and met.
+      ["GitHub's rules not read", ready({}, { github: undefined }), RULES_UNKNOWN],
+      ["GitHub's rules not all read this time, or its verdict not one that lets a merge go", ready({}, { sure: false }), RULES_UNKNOWN],
+      ["a rule missing", ready({}, { github: need("approvals", "missing", "Approvals: 0 of 1") }), "Approvals: 0 of 1."],
+      ["a rule not known", ready({}, { github: need("checks", "unknown", "Required checks: not known just now") }), "Required checks: not known just now."],
+      ["the branch behind", ready({}, { github: need("behind", "missing", "Up to date with main: it is behind") }), "Up to date with main: it is behind."],
+      // d) Nothing to fix first.
+      ["a conflict", ready({ mergeable: false }), "It conflicts with its base branch."],
+      ["GitHub has not worked it out", ready({ mergeable: null }), "GitHub has not said yet whether it can be merged."],
+      ["a draft", ready({ draft: true }), "It is a draft."],
+      ["a fix of its conflicts at work", ready({}, { fixing: true }), "Its merge conflicts are being fixed."],
+      ["the record of a fix not read", ready({}, { fixing: null }), FIXING_UNREAD],
+      // e) No person asked for changes, where GitHub would merge all the same: every review read.
+      ["a person asked for changes", ready({ reviews: [changes] }), "sample-approver asked for changes on GitHub."],
+      ["a bot asked for changes", ready({ reviews: [{ ...changes, author: { login: "lint-bot", bot: true } }] }), "merge"],
+      ["the person approved since", ready({ reviews: [], history: [changes, { ...changes, state: "approved" as const }] }), "merge"],
+      ["a person asked for changes, by every review as given", ready({ reviews: [], history: [{ ...changes, state: "approved" as const }, changes] }), "sample-approver asked for changes on GitHub."],
+      ["more reviewers than are read", ready({ reviewsWhole: false }), REVIEWS_PARTIAL],
+      ["more reviews than are read", ready({ historyWhole: false }), REVIEWS_PARTIAL],
+      ["reviews not said to be whole", ready({ reviewsWhole: undefined, historyWhole: undefined }), REVIEWS_PARTIAL],
+      // Never one Autopilot did not open.
+      ["a person's pull request", ready({ author: { login: "octo-cat", bot: false } }), "Autopilot did not open it."],
+      ["closed", ready({ state: "closed" }), "It is closed."],
+    ];
+    for (const [what, part, said] of table) expect(waitOf(autoMergeRule(ticket([part]))), what).toBe(said);
+    // When the switch was turned on is not known: nothing is merged.
+    expect(waitOf(autoMergeRule(ticket([ready()], { since: null })))).toBe(TURNED_ON_UNKNOWN);
+  });
+
+  it("holds the ticket for what a person's Merge feature would refuse, a stopped run or an ask, and names the part of several", () => {
+    expect(autoMergeRule(ticket([ready()], { refused: "The ticket is not waiting on a merge." }))).toEqual({ merge: false, wait: "The ticket is not waiting on a merge.", on: null, transient: false });
+    expect(waitOf(autoMergeRule(ticket([ready()], { lastRunStopped: true })))).toBe(AFTER_STOP_WORDS);
+    expect(waitOf(autoMergeRule(ticket([ready()], { pending: true })))).toBe("A question or plan of Claude's waits for an answer.");
+    expect(autoMergeRule(ticket([ready()], { pending: null }))).toMatchObject({ wait: "Whether a question or plan of Claude's waits could not be read just now.", transient: true });
+    expect(waitOf(autoMergeRule(ticket([])))).toBe("It has no open pull request.");
+    const web = ready({ comments: [codexSays("request-changes", "Fix it.")] }, { name: "web #48", word: wordOf(WEB, 48, sha(31), 10, { verdict: "request_changes" }) });
+    expect(autoMergeRule(ticket([ready(), web]))).toEqual({ merge: false, wait: "Codex asked for changes.", on: "web #48", transient: false });
+    expect(autoMergeRule(ticket([ready(), ready({ checks: "none", checkList: [] }, { workflows: false })]))).toEqual({ merge: true, noChecks: [false, true] });
+    // What may pass by itself is looked at again after a wait that grows; what no list of pull
+    // requests shows (a conflict, GitHub's rules) after an hour; what a person must change on it, not.
+    expect(autoMergeRule(ticket([ready({ mergeable: null })]))).toMatchObject({ transient: true });
+    expect(autoMergeRule(ticket([ready({ mergeable: null })]))).not.toHaveProperty("again");
+    expect(autoMergeRule(ticket([ready({ mergeable: false })]))).toMatchObject({ transient: false, again: true });
+    expect(autoMergeRule(ticket([ready({}, { github: need("approvals", "missing", "Approvals: 0 of 1") })]))).toMatchObject({ transient: false, again: true });
+    expect(autoMergeRule(ticket([ready({}, { word: wordOf(BACKEND, 31, sha(31), 10, { verdict: "request_changes" }) })]))).toEqual({ merge: false, wait: "Codex asked for changes.", on: null, transient: false });
+    // A fix at work, or its record not read, a record of Codex's word not read, and GitHub's rules not sure: looked at again.
+    for (const part of [ready({}, { fixing: true }), ready({}, { fixing: null }), ready({}, { word: "unread" }), ready({}, { sure: false })]) {
+      expect(autoMergeRule(ticket([part]))).toMatchObject({ transient: true });
+    }
+  });
+
+  it("signs a ticket's pull requests by what the rule reads of them: a person's approval, Codex's word given again and Autopilot's record of it change it", () => {
+    const pull = openPull(BACKEND, 31, { comments: [approvedAt(sha(31))] });
+    const sign = (changed: Partial<typeof pull>, word: CodexWord | null | "unread" = wordOf(BACKEND, 31, sha(31))) => autoSignature([{ repo: BACKEND, pull: { ...pull, ...changed }, word }], OWN);
+    const review = (state: "approved" | "changes" | "commented", bot = false) => ({ author: { login: bot ? "lint-bot" : "sample-approver", bot }, state, at: at(3), sha: sha(31) });
+    const base = sign({});
+    expect(sign({ reviews: [review("approved")] })).not.toBe(base);
+    expect(sign({ reviews: [review("changes")] })).not.toBe(sign({ reviews: [review("approved")] }));
+    // Codex approving the same commit again, later (Ask Codex): a new look.
+    expect(sign({ comments: [approvedAt(sha(31)), approvedAt(sha(31), 1)] })).not.toBe(base);
+    // Autopilot's record kept after the comment, or kept again: a new look, so a hold for a record not kept yet is looked at again.
+    expect(sign({}, null)).not.toBe(base);
+    expect(sign({}, "unread")).not.toBe(sign({}, null));
+    expect(sign({}, wordOf(BACKEND, 31, sha(31), 1))).not.toBe(base);
+    // A comment-only review or a bot's changes nothing the rule reads.
+    expect(sign({ reviews: [review("commented")] })).toBe(base);
+    expect(sign({ reviews: [review("approved", true)] })).toBe(base);
+  });
+
+  it("at the merge's own look, waits for a head commit too new for its checks, and for workflows still running", () => {
+    const fresh = (committedAt: string, suites = { running: 0, failed: 0, complete: true }) => ready({ committedAt, suites } as Partial<PullDetail>);
+    expect(waitOf(autoMergeRule(ticket([fresh(at(30))], { nowMs: NOW })))).toBe("merge");
+    expect(autoMergeRule(ticket([fresh(at(1))], { nowMs: NOW }))).toMatchObject({ wait: "Its checks may still be starting: the last commit is under 2 minutes old.", transient: true });
+    expect(autoMergeRule(ticket([fresh(at(30), { running: 1, failed: 0, complete: true })], { nowMs: NOW }))).toMatchObject({ transient: true });
+    expect(autoMergeRule(ticket([fresh(at(30), { running: 0, failed: 1, complete: true })], { nowMs: NOW }))).toMatchObject({ wait: "A workflow on it did not pass.", transient: false });
+  });
+
+  it("looks again at what held a ticket by itself after 1, 2, 4… minutes, an hour at most", () => {
+    expect([1, 2, 3, 4, 10].map(waitAfter)).toEqual([60_000, 120_000, 240_000, 480_000, 3_600_000]);
+  });
+});
+
+describe("merging by itself", () => {
+  const T310_RUN = PART_TWO;
+  const cleared = (): PullGates => ({
+    headSha: null,
+    mergeState: "clean",
+    reviewDecision: null,
+    reviews: [],
+    asked: [],
+    threads: { unresolved: 0, complete: true },
+    checks: { list: [], complete: true },
+    methods: { merge: true, squash: true, rebase: true },
+    queue: false,
+    refused: [],
+  });
+  /** Turned on an hour ago, unless said: Codex's approvals in these worlds are newer. */
+  const turnOn = (deps: Parameters<typeof http>[1], on = true, when = at(60)) =>
+    deps.ui.store!.put("run-auto", {
+      v: 1,
+      approvePlans: { on: false, by: null, at: null },
+      takeRecommended: { on: false, by: null, at: null },
+      autoMerge: { on, by: "octo-cat", at: when },
+    });
+  /** The newest run of ENG-310 is for a person: as its record keeps it. */
+  const runFor = (made: ReturnType<typeof world>, person: { id: number; login: string } | null) =>
+    made.bucket.kept.set(runRecordKey(T310_RUN), {
+      value: { v: 1, runId: T310_RUN, ticket: "ENG-310", owner: person === null ? null : { linear: "linear-user-1", person: person.id, login: person.login } },
+      etag: '"run"',
+    });
+  /** Autopilot's own record of Codex's word on one of the world's pull requests ("api#31"), as the API keeps it. Null: none. */
+  const keepWord = (made: ReturnType<typeof world>, at: string, word: CodexWord | null) => {
+    const [name, number] = at.split("#") as [string, string];
+    const key = codexWordKey({ owner: "acme", name }, Number(number));
+    if (word === null) made.bucket.kept.delete(key);
+    else made.bucket.kept.set(key, { value: word, etag: `"word-${word.at}"` });
+  };
+  /** #31 and #48 ready by the rule, each changed as given; Home has ENG-310 ready to merge. Codex's word on each is on Autopilot's own record, unless `words` says otherwise. */
+  function autoWorld(change: Record<string, Partial<PullDetail>> = {}, words: Record<string, CodexWord | null> = {}) {
+    const whole = { reviewsWhole: true, history: [], historyWhole: true };
+    const details = readyPulls({
+      "api#31": { base: "main", body: "", comments: [approvedAt(sha(31))], ...whole },
+      "site#48": { base: "main", comments: [approvedAt(sha(48))], ...whole },
+    });
+    for (const [key, more] of Object.entries(change)) details[key] = { ...details[key]!, ...more };
+    const merged = new Set<string>();
+    const made = world(
+      { board: [T310()], pulls: PULLS },
+      {
+        details,
+        open: { api: [details["api#31"]!], site: [details["site#48"]!] },
+        // GitHub's rules: none on these branches, and nothing in the way.
+        rules: { api: rulesOf([]), site: rulesOf([]) },
+        gates: { "api#31": cleared(), "site#48": cleared() },
+        // Merged on GitHub: its list and the pull request say so from then on.
+        afterMerge: (name) => merged.add(name),
+      },
+      [issueOf(T310())],
+    );
+    made.hub.afterMerge = (name) => {
+      merged.add(name);
+      const [repo, number] = name.split("#") as [string, string];
+      made.hub.details[name] = { ...made.hub.details[name]!, state: "merged", mergedAt: iso(made.deps.now()), mergedBy: ME.login };
+      made.hub.open[repo] = (made.hub.open[repo] ?? []).filter((pull) => pull.number !== Number(number));
+    };
+    // No question waits: the runs' sessions have none.
+    const asks = new Map<string, unknown>();
+    const sessions: SessionObjects & { down: boolean } = {
+      down: false,
+      async getJson(key) {
+        if (sessions.down) throw new Error("S3 answered 503: Slow Down");
+        return asks.get(key) ?? null;
+      },
+      getJsonTagged: async () => null,
+      putJsonIf: async () => '"x"',
+    };
+    made.deps.ui.runs = { ...made.deps.ui.runs, sessions };
+    // The comments Autopilot's own account leaves on GitHub: there from then on.
+    const told: { repo: string; number: number; token: string; body: string }[] = [];
+    made.deps.ui.review = {
+      ...made.deps.ui.review,
+      comment: async (token, owner, name, number, body) => {
+        told.push({ repo: `${owner}/${name}`, number, token, body });
+        const pull = made.hub.details[`${name}#${number}`];
+        if (pull) made.hub.details[`${name}#${number}`] = { ...pull, comments: [...pull.comments, { author: { login: APP, bot: true }, body, at: iso(made.deps.now()), url: null }] };
+      },
+    };
+    // Codex's word on each, as Autopilot kept it: the approval of its head, ten minutes ago.
+    keepWord(made, "api#31", wordOf(BACKEND, 31, sha(31)));
+    keepWord(made, "site#48", wordOf(WEB, 48, sha(48)));
+    for (const [at, word] of Object.entries(words)) keepWord(made, at, word);
+    return { ...made, merged, asks, sessions, told };
+  }
+  /** People's GitHub permission, as asPeople; a merge in a person's name lands on GitHub as the App's does. */
+  async function peopleOn(made: ReturnType<typeof world>, connect = true) {
+    const people = await asPeople(made, connect);
+    const fetch = made.deps.fetchGitHubAsPerson!;
+    made.deps.fetchGitHubAsPerson = (async (url: string, init?: RequestInit) => {
+      const response = await fetch(url, init);
+      const merged = /\/repos\/acme\/([\w-]+)\/pulls\/(\d+)\/merge$/.exec(url);
+      if (merged && init?.method === "PUT" && response.ok) made.hub.afterMerge?.(`${merged[1]}#${merged[2]}`);
+      return response;
+    }) as FetchLike;
+    return people;
+  }
+  const doc = (made: ReturnType<typeof world>) => made.bucket.kept.get(AUTO_MERGE_KEY)?.value as { looks: Record<string, { outcome: string; reason: string | null; on: string | null }>; merged: { repo: string; number: number; as: string | null }[]; pending?: unknown[] } | undefined;
+  const page = async (deps: Parameters<typeof http>[1]) => bodyOf(await http(asApp("GET", "/api/features/ENG-310"), deps)) as FeatureDetail;
+
+  it("with the switch off reads the switch and nothing else", async () => {
+    const made = autoWorld();
+    await turnOn(made.deps, false);
+    const look = { home: vi.fn(), signature: vi.fn(), merge: vi.fn() };
+    expect(await autoMerges(made.deps, look)).toBe("");
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(look.home).not.toHaveBeenCalled();
+    expect(made.calls).toEqual([]);
+    expect(made.log).toEqual([]);
+    // Nothing written: only Codex's words, as the world keeps them.
+    expect([...made.bucket.kept.keys()].filter((key) => !key.startsWith("config/codex-words/"))).toEqual([]);
+    // Never set at all: off.
+    const never = autoWorld();
+    expect(await autoMerges(never.deps)).toBe("");
+    expect(never.calls).toEqual([]);
+  });
+
+  it("merges a ready ticket once, in the plan's order, in the name of the person its run is for, and keeps it marked as its own", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+    expect(people.github.acts()).toEqual([
+      `acme/api#31 merge {"sha":"${sha(31)}","merge_method":"merge"}`,
+      `acme/site#48 merge {"sha":"${sha(48)}","merge_method":"merge"}`,
+    ]);
+    // Never with the App's token where it may merge in the person's name.
+    expect(made.log).toEqual([]);
+    expect(keptMerge(made, "api", 31)).toMatchObject({ mergedBy: "octo-cat", how: "auto" });
+    expect(keptMerge(made, "site", 48)).toMatchObject({ mergedBy: "octo-cat", how: "auto" });
+    expect(doc(made)!.merged).toEqual([
+      { repo: BACKEND, number: 31, ticket: "ENG-310", as: "octo-cat", at: iso(NOW) },
+      { repo: WEB, number: 48, ticket: "ENG-310", as: "octo-cat", at: iso(NOW) },
+    ]);
+    // The lease on the ticket's posts is let go.
+    expect(made.bucket.kept.get("config/posts/ENG-310.lock")?.value).toMatchObject({ owner: null, until: null });
+    // Looked at again: nothing more is merged.
+    made.later(5 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(people.github.acts()).toHaveLength(2);
+    expect(saidBy(made, people, [])).not.toContain("stand-in-access");
+  });
+
+  it("has a ticket that starts after the one it merged looked at in the next tick: a stack runs end to end", async () => {
+    const made = autoWorld();
+    await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    // ENG-42 waits to start after ENG-310, as a person set in Autopilot (waits.ts).
+    const writes = made.deps.ui.ops.writes as ReturnType<typeof taggedObjects>;
+    const since = new Date(NOW - 60_000).toISOString();
+    writes.saved.set(HELD_KEY, {
+      v: 1,
+      tickets: [
+        {
+          issueId: "issue-uuid-42",
+          key: "ENG-42",
+          title: "Show the sections on the phone",
+          url: "https://linear.app/acme/issue/ENG-42",
+          since,
+          start: { kind: "start", baseUrl: BASE },
+          blockers: [{ id: "issue-uuid-310", key: "ENG-310", title: "Dashboard sections", url: "https://linear.app/acme/issue/ENG-310", waits: "merge", from: { where: "autopilot", by: "octo-cat", at: since } }],
+          turn: null,
+          looked: since,
+        },
+      ],
+    });
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+    // Merged by Autopilot itself is merged: the held ticket is looked at in the next tick, as for a press (held.ts).
+    expect((writes.saved.get(HELD_KEY) as { tickets: { due?: true }[] }).tickets[0]?.due).toBe(true);
+  });
+
+  it("says so wherever the merge shows: the ticket's page, its thread, Development and Home", async () => {
+    const made = autoWorld();
+    await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    // Before: the page says it merges at the next look, in whose name.
+    expect((await page(made.deps)).autoMerge).toEqual({ waits: null, on: null, as: "octo-cat" });
+    await autoMerges(made.deps);
+    made.later(60_000);
+    made.deps.webMemory.home = undefined;
+    made.world.pulls = { 31: { ...pullState(BACKEND, 31, "merged"), mergedBy: "octo-cat" }, 48: { ...pullState(WEB, 48, "merged"), mergedBy: "octo-cat" } };
+    const detail = await page(made.deps);
+    expect(detail.repos.map((row) => row.autoMerged)).toEqual([
+      { as: "octo-cat", at: iso(NOW) },
+      { as: "octo-cat", at: iso(NOW) },
+    ]);
+    expect(detail.autoMerge).toBeUndefined();
+    const told = detail.thread.filter((entry) => entry.kind === "merged");
+    expect(told.map((entry) => entry.text)).toEqual([
+      "Autopilot merged it in octo-cat's name, once Codex had approved the code and its checks had passed. Nobody pressed Merge.",
+      "Autopilot merged it in octo-cat's name, once Codex had approved the code and its checks had passed. Nobody pressed Merge.",
+    ]);
+    expect(told[0]).toMatchObject({ who: { kind: "agent" }, merged: { repo: BACKEND, number: 31, as: "octo-cat" } });
+    const list = bodyOf(await http(asApp("GET", "/api/development/features"), made.deps)) as FeaturesPage;
+    expect(list.features.find((row) => row.key === "ENG-310")!.parts.map((part) => part.autoMerged?.as)).toEqual(["octo-cat", "octo-cat"]);
+    const home = bodyOf(await http(asApp("GET", "/api/home"), made.deps)) as HomeScreen;
+    const merges = home.activity.filter((event) => event.id.startsWith("pull:"));
+    expect(merges.map((event) => [event.actor, event.text])).toContainEqual(["agent", "Merged the pull request for ENG-310 by itself, in octo-cat's name"]);
+  });
+
+  it("does not look again at a ticket it held while nothing about its pull requests changed, and does once something did", async () => {
+    const made = autoWorld({ "site#48": { comments: [codexSays("request-changes", "Fix the route.")] } }, { "site#48": wordOf(WEB, 48, sha(48), 15, { verdict: "request_changes" }) });
+    await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: "Codex asked for changes.", on: "web #48" });
+    expect(noted(made.deps).join("\n")).toContain("ENG-310 waits: web #48: Codex asked for changes.");
+    // The page says the same by Merge, which a person may still press.
+    const held = await page(made.deps);
+    expect(held.autoMerge).toEqual({ waits: "Codex asked for changes.", on: "web #48", as: null });
+    // Looked at again later, unchanged: GitHub is not asked about it again.
+    made.later(30 * 60_000);
+    made.deps.webMemory.home = undefined;
+    const asked = made.calls.length;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(made.calls.slice(asked).filter((call) => call.startsWith("pull #"))).toEqual([]);
+    // Codex approves the commit: it changed, and it is merged.
+    const web = made.hub.details["site#48"]!;
+    made.hub.details["site#48"] = { ...web, comments: [...web.comments, approvedAt(sha(48), 1)] };
+    made.hub.open.site = [made.hub.details["site#48"]!];
+    keepWord(made, "site#48", wordOf(WEB, 48, sha(48), 1));
+    made.later(60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+  });
+
+  it("merges nothing when two copies look at the same moment but once, and refuses a press while it merges", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    const said = await Promise.all([autoMerges(made.deps), autoMerges(made.deps)]);
+    expect(said.filter((one) => one !== "")).toHaveLength(1);
+    expect(people.github.acts()).toHaveLength(2);
+
+    // A press at the moment Autopilot holds the ticket to merge it is told so, and merges nothing.
+    const other = autoWorld();
+    const lease = await takePostLease(other.deps, other.bucket.writes, "ENG-310", { tries: 1, ms: 120_000, merge: true });
+    expect(lease).not.toBeNull();
+    const pressed = bodyOf(await http(asApp("POST", "/api/features/ENG-310/merge", MERGE_31_48), other.deps));
+    expect(pressed).toMatchObject({ merged: [], refused: AUTO_MERGING });
+    expect(other.log).toEqual([]);
+  });
+
+  it("merges nothing when a person pressed Merge and merged it a moment before", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    expect(bodyOf(await http(asApp("POST", "/api/features/ENG-310/merge", MERGE_31_48), made.deps))).toMatchObject({ merged: [{ repo: BACKEND, number: 31 }, { repo: WEB, number: 48 }] });
+    made.later(60_000);
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(people.github.acts()).toHaveLength(2);
+    expect(keptMerge(made, "api", 31)).toMatchObject({ how: "autopilot" });
+  });
+
+  it("merges nothing, and says why on the page, where its run is for nobody or Autopilot holds no permission for them", async () => {
+    const nobody = autoWorld();
+    await peopleOn(nobody);
+    runFor(nobody, null);
+    await turnOn(nobody.deps);
+    expect(await autoMerges(nobody.deps)).toBe("");
+    expect(doc(nobody)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: NO_PERSON });
+    expect((await page(nobody.deps)).autoMerge).toEqual({ waits: NO_PERSON, on: null, as: null });
+
+    const signedOut = autoWorld();
+    const people = await peopleOn(signedOut, false);
+    runFor(signedOut, ME);
+    await turnOn(signedOut.deps);
+    expect(await autoMerges(signedOut.deps)).toBe("");
+    expect(doc(signedOut)!.looks["ENG-310"]).toMatchObject({ reason: "Autopilot holds no GitHub permission for octo-cat: they sign in to Autopilot again." });
+    expect(people.github.acts()).toEqual([]);
+    expect(signedOut.log).toEqual([]);
+
+    // GitHub no longer takes it.
+    const revoked = autoWorld();
+    const gone = await peopleOn(revoked);
+    gone.github.live.clear();
+    runFor(revoked, ME);
+    await turnOn(revoked.deps);
+    expect(await autoMerges(revoked.deps)).toBe("");
+    expect(doc(revoked)!.looks["ENG-310"]!.reason).toMatch(/octo-cat.*: they sign in to Autopilot again\.$/);
+    expect(revoked.log).toEqual([]);
+  });
+
+  it("keeps GitHub's refusal, tries no more while nothing changed, and leaves a part merged before it as a press would", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    people.github.refuse.set("PUT /repos/acme/site/pulls/48/merge", 403);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31 of ENG-310 by itself");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "refused", reason: "GitHub does not let octo-cat merge here.", on: "web #48" });
+    expect(doc(made)!.merged.map((one) => one.number)).toEqual([31]);
+    // Home has #31 merged now, and the ticket still waits on #48: not tried again while it is as it was.
+    made.world.pulls = { 31: { ...pullState(BACKEND, 31, "merged"), mergedBy: "octo-cat" }, 48: pullState(WEB, 48) };
+    made.later(30 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(people.github.acts()).toHaveLength(2);
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "refused", on: "web #48" });
+    // A new commit on #48, approved by Codex: tried again.
+    people.github.refuse.clear();
+    const web = made.hub.details["site#48"]!;
+    made.hub.details["site#48"] = { ...web, headSha: sha(480), comments: [approvedAt(sha(480), 1)] };
+    made.hub.open.site = [made.hub.details["site#48"]!];
+    keepWord(made, "site#48", wordOf(WEB, 48, sha(480), 1));
+    made.later(5 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/site#48 of ENG-310 by itself");
+  });
+
+  it("merges on Codex's approval only as Autopilot's own record has it, with its comment on GitHub saying the same", async () => {
+    const held = async (words: Record<string, CodexWord | null>, change: Record<string, Partial<PullDetail>> = {}) => {
+      const made = autoWorld(change, words);
+      const people = await peopleOn(made);
+      runFor(made, ME);
+      await turnOn(made.deps);
+      expect(await autoMerges(made.deps)).toBe("");
+      expect(people.github.acts()).toEqual([]);
+      return doc(made)!.looks["ENG-310"]!;
+    };
+    // A comment edited on GitHub to approve the head: Autopilot's record says Codex asked for changes.
+    expect(await held({ "api#31": wordOf(BACKEND, 31, sha(31), 10, { verdict: "request_changes" }) })).toMatchObject({ reason: "Codex asked for changes.", on: "backend #31" });
+    // A newer comment deleted on GitHub, an older approval left (run A): the record is of run B.
+    expect(await held({ "api#31": wordOf(BACKEND, 31, sha(31), 10, { runId: "ba9876543210" }) })).toMatchObject({ reason: NOT_MATCHING });
+    // No record: an approval on GitHub alone, as on every pull request reviewed before the record was kept.
+    expect(await held({ "api#31": null })).toMatchObject({ reason: NOT_ON_RECORD });
+    // A record kept before the switch was turned on, whatever the comment's time.
+    expect(await held({ "api#31": wordOf(BACKEND, 31, sha(31), 90) }, { "api#31": { comments: [approvedAt(sha(31), 5)] } })).toMatchObject({ reason: APPROVED_BEFORE });
+    // A record of another pull request does not count for this one.
+    expect(await held({ "api#31": wordOf(BACKEND, 32, sha(31)) })).toMatchObject({ reason: NOT_ON_RECORD });
+  });
+
+  it("waits while a worker started for the ticket runs, whatever its notes say: one whose launch never said so on the ticket", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    // The runner has a worker for the ticket that no note shows: its launch died before it could say so.
+    made.world.tasksForIssue = [taskArn(9)];
+    made.world.taskStates[taskArn(9)] = { lastStatus: "RUNNING", runId: "eeeeeeeeeeee" };
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(people.github.acts()).toEqual([]);
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: WORKER_GOING, transient: true });
+    // One the runner cannot describe yet (seconds old) counts too.
+    made.world.taskStates[taskArn(9)] = null;
+    made.later(60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ reason: WORKER_GOING });
+    // The worker of a run that has ended on the ticket is on its way out: it holds nothing.
+    made.world.taskStates[taskArn(9)] = { lastStatus: "RUNNING", runId: T310_RUN };
+    made.later(2 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+  });
+
+  it("looks again at a ticket held for want of Autopilot's record once the record is kept, and merges it", async () => {
+    const made = autoWorld({}, { "api#31": null });
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: NOT_ON_RECORD, transient: false });
+    expect((await page(made.deps)).autoMerge).toEqual({ waits: NOT_ON_RECORD, on: "backend #31", as: null });
+    // Nothing changed: not looked at again.
+    made.later(30 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(people.github.acts()).toEqual([]);
+    // The record is kept (the comment came first, the record a moment after): the signature changed, and it is merged.
+    keepWord(made, "api#31", { ...wordOf(BACKEND, 31, sha(31)), at: iso(made.deps.now()) });
+    made.later(60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+  });
+
+  it("never goes back to an older word: a report sent again after a newer review leaves the newer one, and it waits", async () => {
+    const made = autoWorld({ "api#31": { comments: [] } }, { "api#31": null });
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    made.deps.ui.review = {
+      ...made.deps.ui.review,
+      recentComments: async () => made.hub.details["api#31"]!.comments.map((comment) => ({ author: comment.author?.bot ? `${comment.author.login}[bot]` : (comment.author?.login ?? ""), body: comment.body })),
+    };
+    const report = async (runId: string, verdict: string) => {
+      const claims: ReviewClaims = { v: 1, kind: "review", runId, repo: BACKEND, pull: 31, exp: NOW / 1000 + 45 * 60 };
+      const result = { status: "reviewed", verdict, text: `Verdict: ${verdict}`, summary: verdict, sha: sha(31) };
+      return bodyOf(await http(httpEvent("POST", "/runs/result", JSON.stringify(result), { authorization: `Bearer ${signTaskToken(claims, RUN_KEY)}` }), made.deps));
+    };
+    // Task A approves; a minute on, task B asks for changes.
+    expect(await report("0aaaaaaaaaaa", "approve")).toEqual({ ok: true });
+    made.later(60_000);
+    expect(await report("0bbbbbbbbbbb", "request-changes")).toEqual({ ok: true });
+    // B's comment deleted on GitHub; A's worker sends its report again.
+    made.hub.details["api#31"] = { ...made.hub.details["api#31"]!, comments: made.hub.details["api#31"]!.comments.filter((comment) => !comment.body.includes("run=0bbbbbbbbbbb")) };
+    made.later(60_000);
+    expect(await report("0aaaaaaaaaaa", "approve")).toEqual({ ok: true, repeated: true });
+    expect(readCodexWord(made.bucket.kept.get(codexWordKey({ owner: "acme", name: "api" }, 31))?.value)).toMatchObject({ runId: "0bbbbbbbbbbb", verdict: "request_changes", at: iso(NOW + 60_000) });
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(people.github.acts()).toEqual([]);
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: "Codex asked for changes.", on: "backend #31" });
+  });
+
+  it("counts Codex's approval that Ask Codex kept, and never one that names no commit", async () => {
+    const ask = async (sha?: string) => {
+      const made = autoWorld({}, { "api#31": null });
+      const people = await peopleOn(made);
+      runFor(made, ME);
+      await turnOn(made.deps);
+      // Ask Codex's task on #31: its comment goes to GitHub, its word to Autopilot's own record.
+      made.deps.ui.review = {
+        ...made.deps.ui.review,
+        recentComments: async () => made.hub.details["api#31"]!.comments.map((comment) => ({ author: comment.author?.bot ? `${comment.author.login}[bot]` : (comment.author?.login ?? ""), body: comment.body })),
+      };
+      const claims: ReviewClaims = { v: 1, kind: "review", runId: "0aaaaaaaaaaa", repo: BACKEND, pull: 31, exp: NOW / 1000 + 45 * 60 };
+      const result = { status: "reviewed", verdict: "approve", text: "Sound.\nVerdict: approve", summary: "approve", ...(sha ? { sha } : {}) };
+      const response = await http(httpEvent("POST", "/runs/result", JSON.stringify(result), { authorization: `Bearer ${signTaskToken(claims, RUN_KEY)}` }), made.deps);
+      expect([response.statusCode, bodyOf(response)]).toEqual([200, { ok: true }]);
+      expect(readCodexWord(made.bucket.kept.get(codexWordKey({ owner: "acme", name: "api" }, 31))?.value)).toEqual({
+        v: 1,
+        repo: BACKEND,
+        pull: 31,
+        runId: "0aaaaaaaaaaa",
+        by: "ask",
+        sha: sha ?? null,
+        verdict: "approve",
+        at: iso(NOW),
+        replaced: [],
+      });
+      return { made, people };
+    };
+    const named = await ask(sha(31));
+    expect(await autoMerges(named.made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+
+    const unnamed = await ask();
+    expect(await autoMerges(unnamed.made.deps)).toBe("");
+    expect(doc(unnamed.made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: "Codex's approval does not say which commit it read.", on: "backend #31" });
+    expect(unnamed.people.github.acts()).toEqual([]);
+  });
+
+  it("counts a coding run's word only from one of the ticket's own runs: at the look, at the merge's moment, and on the page", async () => {
+    // A run of another ticket (ENG-616's) kept an approval of #31, and its comment on GitHub agrees.
+    const foreignWord = wordOf(BACKEND, 31, sha(31), 10, { by: "run", runId: SOLO_RUN });
+    const foreign = autoWorld({ "api#31": { comments: [approvedAt(sha(31), 10, SOLO_RUN)] } }, { "api#31": foreignWord });
+    const people = await peopleOn(foreign);
+    runFor(foreign, ME);
+    await turnOn(foreign.deps);
+    expect((await page(foreign.deps)).autoMerge).toEqual({ waits: NOT_TICKETS_RUN, on: "backend #31", as: null });
+    expect(await autoMerges(foreign.deps)).toBe("");
+    expect(doc(foreign)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: NOT_TICKETS_RUN, on: "backend #31", transient: false });
+    expect(people.github.acts()).toEqual([]);
+
+    // Kept by the ticket's own run that opened #31: merged, as before.
+    const ownWorld = () => autoWorld({ "api#31": { comments: [approvedAt(sha(31), 10, PART_ONE)] } }, { "api#31": wordOf(BACKEND, 31, sha(31), 10, { by: "run", runId: PART_ONE }) });
+    const own = ownWorld();
+    await peopleOn(own);
+    runFor(own, ME);
+    await turnOn(own.deps);
+    expect((await page(own.deps)).autoMerge).toEqual({ waits: null, on: null, as: "octo-cat" });
+    expect(await autoMerges(own.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+
+    // Another ticket's run's word kept between the look and the merge: the merge's own check holds it.
+    const swapped = ownWorld();
+    const others = await peopleOn(swapped);
+    runFor(swapped, ME);
+    await turnOn(swapped.deps);
+    let reads = 0;
+    swapped.desk.afterRead = () => {
+      if (++reads === 2) keepWord(swapped, "api#31", foreignWord);
+    };
+    expect(await autoMerges(swapped.deps)).toBe("");
+    // Refused at the merge, as a check there is: not tried again until something changes.
+    expect(doc(swapped)!.looks["ENG-310"]).toMatchObject({ outcome: "refused", reason: NOT_TICKETS_RUN, on: "backend #31" });
+    expect(others.github.acts()).toEqual([]);
+  });
+
+  it("holds while Autopilot's record of Codex's word cannot be read, and looks again", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    const key = codexWordKey({ owner: "acme", name: "api" }, 31);
+    const word = made.bucket.kept.get(key)!;
+    made.bucket.kept.set(key, { value: { v: 1, verdict: "approve" }, etag: '"garbled"' });
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: WORD_UNREAD, transient: true });
+    expect(people.github.acts()).toEqual([]);
+    made.bucket.kept.set(key, word);
+    made.later(60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+  });
+
+  it("merges for a person's run in the App's name where the install keeps no one's permission, as their press there does; never for nobody", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made, false);
+    people.secrets.denied = true;
+    made.deps.webMemory.ownTokensAllowed = undefined;
+    runFor(made, ME);
+    await turnOn(made.deps);
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+    expect(made.log).toEqual([`merge api#31 at ${sha(31)} with token-write`, `merge site#48 at ${sha(48)} with token-write`]);
+    expect(doc(made)!.merged.map((one) => one.as)).toEqual([null, null]);
+    expect(keptMerge(made, "api", 31)).toMatchObject({ how: "auto", mergedBy: "octo-cat" });
+
+    // A run for nobody waits there too: there is no one whose press it would be.
+    const nobody = autoWorld();
+    const none = await peopleOn(nobody, false);
+    none.secrets.denied = true;
+    nobody.deps.webMemory.ownTokensAllowed = undefined;
+    runFor(nobody, null);
+    await turnOn(nobody.deps);
+    expect(await autoMerges(nobody.deps)).toBe("");
+    expect(doc(nobody)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: NO_PERSON });
+    expect(nobody.log).toEqual([]);
+  });
+
+  it("merges nothing for a person who is not in this Autopilot now, and says so naming them", async () => {
+    const LEFT = { id: 5151, login: "sample-dev" };
+    for (const keeps of [true, false]) {
+      const made = autoWorld();
+      const people = await peopleOn(made, false);
+      if (!keeps) {
+        people.secrets.denied = true;
+        made.deps.webMemory.ownTokensAllowed = undefined;
+      }
+      // The organization's members as GitHub gave them a moment ago: sample-dev is not among them.
+      await refreshMembers(made.deps);
+      runFor(made, LEFT);
+      await turnOn(made.deps);
+      expect(await autoMerges(made.deps), String(keeps)).toBe("");
+      expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: notInAutopilot("sample-dev"), again: true });
+      expect((await page(made.deps)).autoMerge).toEqual({ waits: notInAutopilot("sample-dev"), on: null, as: null });
+      expect(made.log).toEqual([]);
+      expect(people.github.acts()).toEqual([]);
+    }
+  });
+
+  it("merges nothing that moved since the look: a commit pushed is refused at the merge", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    // A push lands as the merge reads the pull request again: the rule finds Codex's approval of the commit before.
+    let reads = 0;
+    const reader = made.deps.ui.development.github;
+    made.deps.ui.development.github = (owner, name, tokens) => {
+      const real = reader(owner, name, tokens);
+      return {
+        ...real,
+        pull: async (number) => {
+          const pull = await real.pull(number);
+          if (pull && name === "api" && ++reads === 2) return { ...pull, headSha: sha(310) };
+          return pull;
+        },
+      };
+    };
+    made.hub.details["api#31"] = { ...made.hub.details["api#31"]! };
+    await autoMerges(made.deps);
+    expect(people.github.acts()).toEqual([]);
+    expect(doc(made)!.looks["ENG-310"]!.outcome).not.toBe("merged");
+  });
+
+  it("holds back the alert for a ticket it is about to merge, and sends it for one it holds", async () => {
+    const alerts = async (made: ReturnType<typeof autoWorld>) => {
+      const push = pushing(made.deps);
+      // The first look takes note of what waits; ENG-310's checks then pass and it waits on a merge.
+      const web = made.hub.details["site#48"]!;
+      made.hub.details["site#48"] = { ...web, checks: "running", checkList: checkList("running") };
+      made.hub.open.site = [made.hub.details["site#48"]!];
+      await watchReady(made.deps);
+      made.hub.details["site#48"] = web;
+      made.hub.open.site = [web];
+      made.later(60_000);
+      made.deps.webMemory.home = undefined;
+      await watchReady(made.deps);
+      return push.sent.map((_, index) => push.read(index)).filter((alert) => alert.id.startsWith("merge:"));
+    };
+    const about = autoWorld();
+    await peopleOn(about);
+    runFor(about, ME);
+    await turnOn(about.deps);
+    expect(await alerts(about)).toEqual([]);
+    const held = autoWorld({ "site#48": { comments: [approvedAt(sha(47))] } }, { "site#48": wordOf(WEB, 48, sha(47)) });
+    await peopleOn(held);
+    runFor(held, ME);
+    await turnOn(held.deps);
+    expect(await alerts(held)).toHaveLength(1);
+    // Off, as before.
+    const off = autoWorld();
+    await peopleOn(off);
+    expect(await alerts(off)).toHaveLength(1);
+  });
+  it("leaves what already waited to a person: an approval from before the switch was turned on, until Codex approves again", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    // Codex approved both 10 minutes ago; the switch was turned on 5 minutes ago.
+    await turnOn(made.deps, true, at(5));
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: APPROVED_BEFORE, on: "backend #31" });
+    expect((await page(made.deps)).autoMerge).toEqual({ waits: APPROVED_BEFORE, on: "backend #31", as: null });
+    // Saving the switch on again changes nothing, its time included.
+    await writeRunAuto(made.deps.ui.store!, { autoMerge: true }, "sample-admin", made.deps.now());
+    expect(await made.deps.ui.store!.get("run-auto")).toMatchObject({ autoMerge: { on: true, by: "octo-cat", at: at(5) } });
+    made.later(10 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(people.github.acts()).toEqual([]);
+    // Codex reviews both again (Ask Codex) and approves: Autopilot's to merge now.
+    for (const name of ["api#31", "site#48"]) {
+      const pull = made.hub.details[name]!;
+      made.hub.details[name] = { ...pull, comments: [...pull.comments, { ...approvedAt(pull.headSha), at: iso(made.deps.now() - 60_000) }] };
+      keepWord(made, name, { ...wordOf(name === "api#31" ? BACKEND : WEB, Number(name.split("#")[1]), pull.headSha), at: iso(made.deps.now() - 60_000) });
+    }
+    made.hub.open = { api: [made.hub.details["api#31"]!], site: [made.hub.details["site#48"]!] };
+    made.later(60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+  });
+
+  it("holds a ticket when whether a question waits cannot be read, as a page does not", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    made.sessions.down = true;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: "Whether a question or plan of Claude's waits could not be read just now.", transient: true });
+    expect(people.github.acts()).toEqual([]);
+    // It may pass by itself: looked at again after a minute.
+    made.sessions.down = false;
+    made.later(60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+  });
+
+  it("merges nothing and looks at nothing while Autopilot is paused, says so on the page, and a press still merges", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    await made.deps.ui.store!.put("pause", { paused: true, by: "octo-cat", at: at(5) });
+    const asked = made.calls.length;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(made.calls.slice(asked)).toEqual([]);
+    expect(doc(made)).toBeUndefined();
+    expect((await page(made.deps)).autoMerge).toEqual({ waits: AUTO_PAUSED, on: null, as: null });
+    // A pause that cannot be read holds too.
+    await made.deps.ui.store!.put("pause", "not a pause");
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(noted(made.deps).join("\n")).toContain("the pause switch could not be read, so nothing is merged by itself");
+    expect(people.github.acts()).toEqual([]);
+    // A person's press works as ever.
+    await made.deps.ui.store!.put("pause", { paused: true, by: "octo-cat", at: at(5) });
+    expect(bodyOf(await http(asApp("POST", "/api/features/ENG-310/merge", MERGE_31_48), made.deps))).toMatchObject({ merged: [{ repo: BACKEND, number: 31 }, { repo: WEB, number: 48 }] });
+  });
+
+  it("looks again within the hour at a ticket held for a conflict, which no list of pull requests shows, and merges it once it is gone", async () => {
+    const made = autoWorld({ "api#31": { mergeable: false } });
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: "It conflicts with its base branch.", on: "backend #31", again: true });
+    // The base branch moved and the conflict is gone: nothing on the pull requests' lists changed.
+    made.hub.details["api#31"] = { ...made.hub.details["api#31"]!, mergeable: true };
+    made.hub.open.api = [made.hub.details["api#31"]!];
+    made.later(30 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(people.github.acts()).toEqual([]);
+    // The page finds it gone, and says when the look comes back to it.
+    expect((await page(made.deps)).autoMerge).toEqual({
+      waits: "At Autopilot's last look: It conflicts with its base branch. It looks again within the hour.",
+      on: "backend #31",
+      as: "octo-cat",
+    });
+    made.later(31 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+  });
+
+  it("writes a merge down as its own before it lets the ticket go, and a merge never written down is set right by the next look", async () => {
+    const made = autoWorld();
+    await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    // One ticket's look alone, as a tick cut short after it would leave it.
+    expect(await autoMergeTicket(made.deps, "ENG-310")).toMatchObject({ outcome: "merged" });
+    expect(doc(made)).toMatchObject({ merged: [{ number: 31, as: "octo-cat" }, { number: 48, as: "octo-cat" }], pending: [] });
+
+    // Every write of what was merged fails: the merge's own records say it was Autopilot's.
+    const lost = autoWorld();
+    await peopleOn(lost);
+    runFor(lost, ME);
+    await turnOn(lost.deps);
+    lost.bucket.hooks.beforePut = (key, value) => {
+      if (key === AUTO_MERGE_KEY && (value as { merged: unknown[] }).merged.length > 0) throw new Error("S3 answered 503: Slow Down");
+    };
+    await autoMerges(lost.deps);
+    expect(lost.merged.size).toBe(2);
+    expect(doc(lost)).toMatchObject({ merged: [], pending: [{ ticket: "ENG-310", as: "octo-cat" }] });
+    expect(noted(lost.deps).join("\n")).toContain("what Autopilot merged of ENG-310 could not be written down; a later look sets it right");
+    lost.bucket.hooks.beforePut = undefined;
+    lost.later(3 * 60_000);
+    lost.deps.webMemory.home = undefined;
+    await autoMerges(lost.deps);
+    expect(doc(lost)).toMatchObject({
+      merged: [
+        { repo: BACKEND, number: 31, ticket: "ENG-310", as: "octo-cat", at: iso(NOW) },
+        { repo: WEB, number: 48, ticket: "ENG-310", as: "octo-cat", at: iso(NOW) },
+      ],
+      pending: [],
+    });
+  });
+
+  it("starts no ticket's look with under 25 seconds of the function's time left", async () => {
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    expect(await autoMerges(made.deps, undefined, () => 20_000)).toBe("");
+    expect(people.github.acts()).toEqual([]);
+    expect(doc(made)?.looks ?? {}).toEqual({});
+    expect(await autoMerges(made.deps, undefined, () => 40_000)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+  });
+
+  it("says so on each pull request it merged, from Autopilot's own account and mentioning nobody; a comment not left changes nothing else", async () => {
+    const made = autoWorld();
+    await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    await autoMerges(made.deps);
+    expect(made.told.map(({ repo, number, token }) => [repo, number, token])).toEqual([
+      [BACKEND, 31, "token-write"],
+      [WEB, 48, "token-write"],
+    ]);
+    expect(made.told[0]!.body).toBe(autoMergeComment("octo-cat", sha(31)));
+    expect(made.told[0]!.body).toContain(`Autopilot merged this pull request by itself, for octo-cat, in their name: Codex approved this commit (${sha(31).slice(0, 7)}) and every check passed. Nobody pressed Merge.`);
+    expect(made.told[0]!.body).toContain("Settings, Runs");
+    expect(made.told.every((comment) => !comment.body.includes("@"))).toBe(true);
+    expect(autoMergeComment(null, sha(31))).toContain("by itself, as its GitHub App:");
+
+    const quiet = autoWorld();
+    await peopleOn(quiet);
+    runFor(quiet, ME);
+    await turnOn(quiet.deps);
+    quiet.deps.ui.review = { ...quiet.deps.ui.review, comment: async () => Promise.reject(new Error("GitHub answered 502")) };
+    expect(await autoMerges(quiet.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+    expect(doc(quiet)!.merged).toHaveLength(2);
+    expect(noted(quiet.deps).join("\n")).toContain("the comment on acme/api#31 that Autopilot merged it by itself was not left");
+  });
+
+  it("merges nothing by itself after a person stopped the run that was adding to it, while a press merges it as before", async () => {
+    const pull = detailOf(openPull(BACKEND, 120, { branch: BRANCH_634, comments: [approvedAt(sha(120))] }), { base: "main", reviewsWhole: true, history: [], historyWhole: true });
+    const made = world(
+      { board: [T634(stopped634())], pulls: { 120: pullState(BACKEND, 120) } },
+      { details: { "api#120": pull }, open: { api: [pull] }, rules: { api: rulesOf([]) }, gates: { "api#120": cleared() } },
+      [issueOf(T634(stopped634()))],
+    );
+    const people = await peopleOn(made);
+    made.deps.ui.runs = { ...made.deps.ui.runs, sessions: { getJson: async () => null, getJsonTagged: async () => null, putJsonIf: async () => '"x"' } };
+    made.bucket.kept.set(runRecordKey(RUN_634), { value: { v: 1, runId: RUN_634, ticket: "ENG-634", owner: { linear: "linear-user-1", person: ME.id, login: ME.login } }, etag: '"run"' });
+    keepWord(made, "api#120", wordOf(BACKEND, 120, sha(120)));
+    await turnOn(made.deps);
+    // Home has it ready to merge again, as a person's Stop leaves it.
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-634"]).toMatchObject({ outcome: "held", reason: AFTER_STOP_WORDS });
+    expect(await autoMergeTicket(made.deps, "ENG-634")).toMatchObject({ outcome: "held", reason: AFTER_STOP_WORDS });
+    const shown = bodyOf(await http(asApp("GET", "/api/features/ENG-634"), made.deps)) as FeatureDetail;
+    expect(shown.autoMerge).toEqual({ waits: AFTER_STOP_WORDS, on: null, as: null });
+    expect(people.github.acts()).toEqual([]);
+    // A person's press merges it, as before.
+    const pressed = bodyOf(await http(asApp("POST", "/api/features/ENG-634/merge", { pulls: [{ repo: BACKEND, number: 120, sha: sha(120) }] }), made.deps));
+    expect(pressed).toMatchObject({ merged: [{ repo: BACKEND, number: 120 }], refused: null });
+  });
+
+  it("merges only on GitHub's rules read this time, all of them, with GitHub's own verdict letting it go", async () => {
+    const testRequired = rulesOf([{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }], strict_required_status_checks_policy: false } }]);
+    const look = async (made: ReturnType<typeof autoWorld>) => {
+      const people = await peopleOn(made);
+      runFor(made, ME);
+      await turnOn(made.deps);
+      const said = await autoMerges(made.deps);
+      return { said, look: doc(made)!.looks["ENG-310"]!, people };
+    };
+    // The pull request's gates not read, a ruleset's checks met: branch protection is seen only in GitHub's verdict.
+    const gatesDown = autoWorld();
+    gatesDown.hub.rules = { api: testRequired, site: rulesOf([]) };
+    gatesDown.hub.gates = { "api#31": new Error("GitHub answered 502") as unknown as PullGates, "site#48": cleared() };
+    expect(await look(gatesDown)).toMatchObject({ said: "", look: { reason: RULES_UNKNOWN, on: "backend #31", transient: true } });
+
+    // The rules handed back after a read that failed: the merge's own look asks for them afresh.
+    const handed = autoWorld();
+    handed.hub.rules = { api: testRequired, site: rulesOf([]) };
+    expect((await page(handed.deps)).repos[0]!.github).toMatchObject({ rules: "some" });
+    handed.hub.rules = { api: new Error("GitHub answered 502"), site: rulesOf([]) };
+    expect(await look(handed)).toMatchObject({ said: "", look: { reason: RULES_UNKNOWN, transient: true } });
+
+    // GitHub's own verdict not given, or not worked out yet.
+    for (const mergeState of [null, "unknown"] as const) {
+      const unsure = autoWorld();
+      unsure.hub.gates = { "api#31": { ...cleared(), mergeState }, "site#48": cleared() };
+      expect(await look(unsure), String(mergeState)).toMatchObject({ said: "", look: { reason: RULES_UNKNOWN } });
+    }
+
+    // All read, and clean: merged.
+    const clean = autoWorld();
+    clean.hub.rules = { api: testRequired, site: rulesOf([]) };
+    expect((await look(clean)).said).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+
+    // A repository that can have no rules, as the page read it a moment ago: asked again, and merged.
+    const none = autoWorld();
+    none.hub.rules = { api: null, site: null };
+    await page(none.deps);
+    const asked = none.calls.filter((call) => call === "rules main api").length;
+    expect((await look(none)).said).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+    expect(none.calls.filter((call) => call === "rules main api").length).toBeGreaterThan(asked);
+  });
+
+  it("reads the pause and the switch once more just before each merge call, and merges nothing when either changed", async () => {
+    const during = async (change: (made: ReturnType<typeof autoWorld>) => Promise<void>) => {
+      const made = autoWorld();
+      const people = await peopleOn(made);
+      runFor(made, ME);
+      await turnOn(made.deps);
+      // While the merge reads the ticket again, after the look's own reads.
+      let reads = 0;
+      made.desk.afterRead = () => {
+        if (++reads === 2) void change(made);
+      };
+      expect(await autoMerges(made.deps)).toBe("");
+      expect(people.github.acts()).toEqual([]);
+      return { made, look: doc(made)!.looks["ENG-310"]! };
+    };
+    const paused = await during(async (made) => {
+      await made.deps.ui.store!.put("pause", { paused: true, by: "octo-cat", at: iso(made.deps.now()) });
+    });
+    expect(paused.look).toMatchObject({ outcome: "held", reason: AUTO_PAUSED, on: "backend #31", transient: true });
+    const unread = await during(async (made) => {
+      await made.deps.ui.store!.put("pause", "not a pause");
+    });
+    expect(unread.look).toMatchObject({ reason: PAUSE_UNREAD, transient: true });
+    const off = await during(async (made) => {
+      await turnOn(made.deps, false, iso(made.deps.now()));
+    });
+    expect(off.look).toMatchObject({ outcome: "held", reason: AUTO_CHANGED, transient: true });
+    // Off and on again: the time it was turned on is new, and what Codex approved before it waits.
+    const again = await during(async (made) => {
+      await turnOn(made.deps, true, iso(made.deps.now()));
+    });
+    expect(again.look).toMatchObject({ reason: AUTO_CHANGED, transient: true });
+    again.made.later(60_000);
+    again.made.deps.webMemory.home = undefined;
+    again.made.desk.afterRead = undefined;
+    expect(await autoMerges(again.made.deps)).toBe("");
+    expect(doc(again.made)!.looks["ENG-310"]).toMatchObject({ reason: APPROVED_BEFORE });
+  });
+
+  it("reads the tickets least recently tried first, within its time: two whose reads take it all do not keep a third from its look", async () => {
+    const made = autoWorld();
+    await turnOn(made.deps);
+    const gate = (ticketKey: string) => ({ kind: "ready_to_merge", ticketKey }) as unknown as TicketGate;
+    const read: string[] = [];
+    const looked: string[] = [];
+    const look = {
+      home: async () => ({ gates: [gate("ENG-501"), gate("ENG-502"), gate("ENG-503")] }),
+      signature: async (_deps: unknown, one: TicketGate) => {
+        read.push(one.ticketKey);
+        // The first two take the look's whole time, and cannot be read at the end of it.
+        if (one.ticketKey !== "ENG-503") {
+          made.later(AUTO_BUDGET_MS + 1_000);
+          return null;
+        }
+        return "the same";
+      },
+      merge: async (_deps: unknown, key: string) => {
+        looked.push(key);
+        return { outcome: "held" as const, reason: "waits", on: null, transient: false, merged: [], as: null };
+      },
+    };
+    for (let minute = 0; minute < 3; minute++) {
+      await autoMerges(made.deps, look);
+      made.later(60_000);
+    }
+    // One a minute, each in its turn: the third, looked at in the third minute, then the first again with the time left.
+    expect(read).toEqual(["ENG-501", "ENG-502", "ENG-503", "ENG-501"]);
+    expect(looked).toEqual(["ENG-503"]);
+    expect(Object.keys((made.bucket.kept.get(AUTO_MERGE_KEY)!.value as { tried: object }).tried).sort()).toEqual(["ENG-501", "ENG-502", "ENG-503"]);
+  });
+
+  it("begins the next look with a ticket that was due with no time left for it, its signature not read again", async () => {
+    const made = autoWorld();
+    await turnOn(made.deps);
+    const gate = (ticketKey: string) => ({ kind: "ready_to_merge", ticketKey }) as unknown as TicketGate;
+    const read: string[] = [];
+    const looked: string[] = [];
+    const look = {
+      home: async () => ({ gates: [gate("ENG-501"), gate("ENG-502")] }),
+      signature: async (_deps: unknown, one: TicketGate) => {
+        read.push(one.ticketKey);
+        // Every read takes the look's whole time and comes back: each ticket is found due with none left to look at it.
+        made.later(AUTO_BUDGET_MS + 1_000);
+        return `as ${one.ticketKey} stands`;
+      },
+      merge: async (_deps: unknown, key: string) => {
+        looked.push(key);
+        return { outcome: "held" as const, reason: "waits", on: null, transient: false, merged: [], as: null };
+      },
+    };
+    const next = () => (made.bucket.kept.get(AUTO_MERGE_KEY)!.value as { next: unknown }).next;
+    await autoMerges(made.deps, look);
+    expect([looked, next()]).toEqual([[], { key: "ENG-501", sig: "as ENG-501 stands" }]);
+    for (let minute = 0; minute < 3; minute++) {
+      made.later(60_000);
+      await autoMerges(made.deps, look);
+    }
+    // Read in one look and looked at first in the next: neither it nor the ticket after it is kept waiting by the reads.
+    expect(looked).toEqual(["ENG-501", "ENG-502"]);
+    // Each one's signature was read once before its look, in the look before.
+    expect(read.slice(0, 3)).toEqual(["ENG-501", "ENG-502", "ENG-501"]);
+    expect(next()).toBeNull();
+  });
+
+  it("takes as a run that may have worked on a pull request a run of the whole ticket, and a part's in its repository or in one not known", () => {
+    const [early, mid, late] = [at(50), at(40), at(20)];
+    const run = (runId: string, kind: "plan" | "code", repo: string | null, endedAt: string | null, part?: number): FeatureRun => ({
+      runId,
+      kind,
+      repo,
+      ...(part === undefined ? {} : { part }),
+      startedAt: at(60),
+      endedAt,
+      outcome: "pull_request",
+    });
+    const runs = [
+      run(PART_TWO, "code", "web", late, 2),
+      run(PART_ONE, "code", "api", null, 1),
+      run("eeeeeeeeeeee", "code", null, mid, 1),
+      // A run of the whole ticket: its repository is the title's as it reads now, which anyone may change.
+      run(SOLO_RUN, "code", "web", mid),
+      run(PLAN_RUN, "plan", null, early),
+    ];
+    expect(autoRunsOf(runs, "api")).toEqual([
+      { runId: PART_TWO, here: false, endedAt: late },
+      { runId: PART_ONE, here: true, endedAt: null },
+      { runId: "eeeeeeeeeeee", here: true, endedAt: mid },
+      { runId: SOLO_RUN, here: true, endedAt: mid },
+      { runId: PLAN_RUN, here: false, endedAt: early },
+    ]);
+    expect(autoRunsOf(undefined, "api")).toBeNull();
+  });
+
+  it("keeps a pull request read by itself for its signature a few minutes while nothing changed, not asked of GitHub every minute", async () => {
+    const made = autoWorld();
+    // Past the newest its repository's list reads.
+    made.hub.open.api = [];
+    const refs = [{ target: targetOf(BACKEND)!, number: 31 }];
+    const first = await signatureFor(made.deps, refs);
+    expect(first).not.toBeNull();
+    const asked = () => made.calls.filter((call) => call === "pull #31 api").length;
+    const once = asked();
+    for (let minute = 1; minute <= 3; minute++) {
+      made.later(60_000);
+      expect(await signatureFor(made.deps, refs)).toBe(first);
+    }
+    expect(asked()).toBe(once);
+    // Past its keep time, read again.
+    made.later(ALONE_TTL_MS);
+    await signatureFor(made.deps, refs);
+    expect(asked()).toBe(once + 1);
+  });
+
+  it("looks once more right before the merge request, the token in hand: paused, switched off or the note unmarked then, nothing is sent", async () => {
+    const atToken = async (change: (made: ReturnType<typeof autoWorld>) => Promise<void>) => {
+      const made = autoWorld();
+      const people = await peopleOn(made);
+      runFor(made, ME);
+      await turnOn(made.deps);
+      // Armed once the merge has read the ticket in Linear: the change comes as the person's token is read for the request.
+      let reads = 0;
+      made.desk.afterRead = () => void reads++;
+      const read = people.secrets.read;
+      let changed = false;
+      people.secrets.read = async (name) => {
+        if (reads >= 2 && !changed) {
+          changed = true;
+          await change(made);
+        }
+        return read(name);
+      };
+      expect(await autoMerges(made.deps)).toBe("");
+      expect(changed).toBe(true);
+      expect(people.github.acts()).toEqual([]);
+      return { made, look: doc(made)!.looks["ENG-310"]! };
+    };
+    const paused = await atToken(async (made) => {
+      await made.deps.ui.store!.put("pause", { paused: true, by: "octo-cat", at: iso(made.deps.now()) });
+    });
+    expect(paused.look).toMatchObject({ outcome: "held", reason: AUTO_PAUSED, on: "backend #31", transient: true });
+    const off = await atToken(async (made) => {
+      await turnOn(made.deps, false, iso(made.deps.now()));
+    });
+    expect(off.look).toMatchObject({ outcome: "held", reason: AUTO_CHANGED, transient: true });
+    // The note gone (another copy settled it): the mark cannot be written, so nothing is sent.
+    const unmarked = await atToken(async (made) => {
+      const kept = made.bucket.kept.get(AUTO_MERGE_KEY)!;
+      made.bucket.kept.set(AUTO_MERGE_KEY, { value: { ...(kept.value as object), pending: [] }, etag: '"other"' });
+    });
+    expect(unmarked.look).toMatchObject({ outcome: "held", reason: MARK_UNWRITTEN, transient: true });
+    // The hold on the ticket ran short meanwhile.
+    const late = await atToken(async (made) => made.later(AUTO_LEASE_MS));
+    expect(late.look).toMatchObject({ outcome: "held", reason: "Autopilot's hold on the ticket ran short before the merge.", transient: true });
+
+    // Each request is marked just before it goes: the note names when, for a later look to know it was sent.
+    const sent = autoWorld();
+    const people = await peopleOn(sent);
+    runFor(sent, ME);
+    await turnOn(sent.deps);
+    let marks: unknown = null;
+    people.github.refuse.set("PUT /repos/acme/site/pulls/48/merge", 500);
+    sent.hub.afterMerge = (() => {
+      const after = sent.hub.afterMerge!;
+      return (name: string) => {
+        marks = (doc(sent)!.pending as { pulls: unknown[] }[])[0]!.pulls;
+        after(name);
+      };
+    })();
+    await autoMerges(sent.deps);
+    expect(marks).toEqual([
+      { repo: BACKEND, number: 31, sent: iso(NOW) },
+      { repo: WEB, number: 48 },
+    ]);
+  });
+
+  it("takes a pull request with no checks as one that needs none only while the repository's files were read lately", async () => {
+    const made = autoWorld({ "api#31": { checks: "none", checkList: [] } });
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    // Read now: no workflow runs on its changes.
+    expect(await runsWorkflowsOnChanges(made.deps, "backend")).toBe(false);
+    // Its files cannot be read since, and that answer grows old: a page and a press keep it, the merge by itself does not.
+    made.world.treeError = new Error("GitHub answered 502");
+    made.later(11 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await runsWorkflowsOnChanges(made.deps, "backend")).toBe(false);
+    await turnOn(made.deps);
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({
+      outcome: "held",
+      reason: "GitHub shows no checks on it, and Autopilot cannot tell whether the repository runs any.",
+      on: "backend #31",
+      transient: true,
+    });
+    expect(people.github.acts()).toEqual([]);
+    // Read again: looked at again, and merged.
+    made.world.treeError = undefined;
+    made.later(2 * 60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+  });
+
+  describe("a merge whose answer was never written down", () => {
+    /** The note a look made before merging #31 three minutes ago, marked as sent `sentAfter` ms after it (none: never sent), and nothing written after it. */
+    const noteAt = () => iso(NOW - 3 * 60_000);
+    const noteOf = (sentAfter: number | null, as: string | null = "octo-cat") => ({
+      ticket: "ENG-310",
+      pulls: [{ repo: BACKEND, number: 31, ...(sentAfter === null ? {} : { sent: iso(NOW - 3 * 60_000 + sentAfter) }) }],
+      as,
+      by: "octo-cat",
+      at: noteAt(),
+    });
+    function noted31(change: Partial<PullDetail> = {}, record?: Partial<PullMerge>, note: ReturnType<typeof noteOf> = noteOf(1_000)) {
+      const made = autoWorld({ "api#31": change });
+      made.bucket.kept.set(AUTO_MERGE_KEY, { value: { v: 1, looks: {}, merged: [], pending: [note] }, etag: '"doc"' });
+      if (record) made.bucket.kept.set(pullMergeKey("acme", "api", 31)!, { value: { v: 1, repo: BACKEND, number: 31, ticket: "ENG-310", mergedAt: NOW - 170_000, mergedBy: "octo-cat", how: "auto", ...record }, etag: '"m"' });
+      return made;
+    }
+    /** The look with no ticket to look at: only the notes are set right. */
+    const settleOnly = { home: async () => ({ gates: [] }), signature: async () => null, merge: async () => ({ outcome: "busy" as const }) };
+    const settle = async (made: ReturnType<typeof autoWorld>) => {
+      await turnOn(made.deps);
+      await autoMerges(made.deps, settleOnly);
+      return doc(made)!;
+    };
+    const mergedAt = (msAfterNote: number, by: string | null = "octo-cat") => ({ state: "merged" as const, mergedAt: iso(NOW - 3 * 60_000 + msAfterNote), mergedBy: by });
+    const claimed = (made: ReturnType<typeof autoWorld>) => ({ merged: doc(made)!.merged, record: keptMerge(made, "api", 31), told: made.told.length });
+
+    it("claims a merge GitHub made only with the mark that its request was about to go: within the request's time, in the name it went in", async () => {
+      const made = noted31(mergedAt(10_000));
+      const kept = await settle(made);
+      expect(kept.pending).toEqual([]);
+      expect(kept.merged).toEqual([{ repo: BACKEND, number: 31, ticket: "ENG-310", as: "octo-cat", at: iso(NOW - 3 * 60_000 + 10_000) }]);
+      expect(keptMerge(made, "api", 31)).toMatchObject({ how: "auto", ticket: "ENG-310", mergedBy: "octo-cat", mergedAt: NOW - 3 * 60_000 + 10_000 });
+      expect(made.told.map(({ repo, number }) => [repo, number])).toEqual([[BACKEND, 31]]);
+      expect(made.told[0]!.body).toBe(autoMergeComment("octo-cat", sha(31)));
+      // GitHub's time of a merge is to the second: one in the second the mark was made in counts.
+      const second = noted31(mergedAt(1_000), undefined, noteOf(1_500));
+      expect((await settle(second)).merged).toHaveLength(1);
+      // In the App's name: GitHub names the App's own account.
+      const app = noted31(mergedAt(10_000, `${APP}[bot]`), undefined, noteOf(1_000, null));
+      expect((await settle(app)).merged).toEqual([{ repo: BACKEND, number: 31, ticket: "ENG-310", as: null, at: iso(NOW - 3 * 60_000 + 10_000) }]);
+    });
+
+    it("claims nothing where the function ended before the mark, and a person merged on GitHub: nothing said on GitHub, the note done", async () => {
+      const made = noted31(mergedAt(10_000), undefined, noteOf(null));
+      const kept = await settle(made);
+      expect(kept.pending).toEqual([]);
+      expect(claimed(made)).toEqual({ merged: [], record: undefined, told: 0 });
+      // GitHub is not even asked.
+      expect(made.calls).not.toContain("pull #31 api");
+    });
+
+    it("claims nothing merged in another name, before the mark, after the request's time, or not merged at all", async () => {
+      for (const [what, change] of [
+        ["by another login", mergedAt(10_000, "sample-dev")],
+        ["before the mark's second", mergedAt(-1_000)],
+        ["after the request's time", mergedAt(1_000 + AUTO_SENT_MS + 1_000)],
+        ["not merged", {}],
+      ] as const) {
+        const made = noted31(change);
+        const kept = await settle(made);
+        expect(kept.pending, what).toEqual([]);
+        expect(claimed(made), what).toEqual({ merged: [], record: undefined, told: 0 });
+      }
+    });
+
+    it("leaves the note while GitHub cannot be asked, tries the others first next time, and drops it after a day", async () => {
+      const made = noted31(mergedAt(10_000));
+      made.hub.down.push("api");
+      const kept = await settle(made);
+      expect(kept.pending).toHaveLength(1);
+      expect(kept.pending![0]).toMatchObject({ tried: iso(NOW) });
+      expect(noted(made.deps).join("\n")).toContain("what was merged of ENG-310 could not be read");
+      made.later(24 * 60 * 60_000);
+      expect((await settle(made)).pending).toEqual([]);
+    });
+
+    it("says it on GitHub where the merge's own record is there and its comment is not, once", async () => {
+      const made = noted31(mergedAt(10_000), {});
+      const kept = await settle(made);
+      expect(kept.merged).toEqual([{ repo: BACKEND, number: 31, ticket: "ENG-310", as: "octo-cat", at: iso(NOW - 170_000) }]);
+      expect(made.told).toHaveLength(1);
+      // Its comment there already: not said again.
+      const told = noted31({ ...mergedAt(10_000), comments: [approvedAt(sha(31)), { author: { login: APP, bot: true }, body: autoMergeComment("octo-cat", sha(31)), at: at(2), url: null }] }, {});
+      await settle(told);
+      expect(told.told).toEqual([]);
+      // A merge a person pressed is theirs.
+      const pressed = noted31(mergedAt(10_000), { how: "autopilot" });
+      expect((await settle(pressed)).merged).toEqual([]);
+      expect(pressed.told).toEqual([]);
+    });
+
+    it("is done with a note a day old before anything is asked for it", async () => {
+      const made = noted31(mergedAt(10_000), undefined, { ...noteOf(1_000), at: iso(NOW - 25 * 60 * 60_000) });
+      const kept = await settle(made);
+      expect([kept.pending, kept.merged]).toEqual([[], []]);
+      expect(made.calls).not.toContain("pull #31 api");
+      expect(made.told).toEqual([]);
+    });
+
+    it("leaves a note of several pull requests for a later look once the look's time is used, the rest not asked for", async () => {
+      const made = autoWorld({ "api#31": mergedAt(10_000), "site#48": mergedAt(12_000) });
+      const sent = iso(NOW - 3 * 60_000 + 1_000);
+      const note = { ticket: "ENG-310", pulls: [{ repo: BACKEND, number: 31, sent }, { repo: WEB, number: 48, sent }], as: "octo-cat", by: "octo-cat", at: noteAt() };
+      made.bucket.kept.set(AUTO_MERGE_KEY, { value: { v: 1, looks: {}, merged: [], pending: [note] }, etag: '"doc"' });
+      // Each answer of GitHub's takes the look's whole time.
+      const reader = made.deps.ui.development.github;
+      made.deps.ui.development.github = (owner, name, tokens) => {
+        const real = reader(owner, name, tokens);
+        return {
+          ...real,
+          pull: async (number) => {
+            made.later(AUTO_BUDGET_MS + 1_000);
+            return real.pull(number);
+          },
+        };
+      };
+      const kept = await settle(made);
+      expect(kept.pending).toHaveLength(1);
+      expect((kept.pending![0] as { tried?: string }).tried).toBeDefined();
+      expect(made.calls.filter((call) => call.startsWith("pull #"))).toEqual(["pull #31 api"]);
+      // What it wrote down of the first stays: the later look finds it there.
+      expect(keptMerge(made, "api", 31)).toMatchObject({ how: "auto", ticket: "ENG-310" });
+    });
+
+    it("sets right a few notes a look, the least recently tried first, each written down", async () => {
+      const made = noted31();
+      // Seven notes of merges never sent, of pull requests of their own.
+      const notes = Array.from({ length: 7 }, (_, index) => ({ ticket: `ENG-${400 + index}`, pulls: [{ repo: BACKEND, number: 400 + index }], as: "octo-cat", by: "octo-cat", at: iso(NOW - (10 - index) * 60_000) }));
+      made.bucket.kept.set(AUTO_MERGE_KEY, { value: { v: 1, looks: {}, merged: [], pending: notes }, etag: '"doc"' });
+      const left: string[][] = [];
+      for (let look = 0; look < 3; look++) {
+        left.push((await settle(made)).pending!.map((note) => (note as { ticket: string }).ticket));
+        made.later(60_000);
+      }
+      expect(left).toEqual([["ENG-403", "ENG-404", "ENG-405", "ENG-406"], ["ENG-406"], []]);
+    });
+
+    it("says it on GitHub from one copy only: the one whose write takes the note away, and once a pull request", async () => {
+      const made = noted31(mergedAt(10_000));
+      await turnOn(made.deps);
+      // Another copy settles the same note while this one reads GitHub, and takes it away first.
+      const reader = made.deps.ui.development.github;
+      let once = false;
+      made.deps.ui.development.github = (owner, name, tokens) => {
+        const real = reader(owner, name, tokens);
+        return {
+          ...real,
+          pull: async (number) => {
+            const found = await real.pull(number);
+            if (!once) {
+              once = true;
+              const kept = made.bucket.kept.get(AUTO_MERGE_KEY)!;
+              made.bucket.kept.set(AUTO_MERGE_KEY, { value: { ...(kept.value as object), pending: [] }, etag: '"other-copy"' });
+            }
+            return found;
+          },
+        };
+      };
+      await autoMerges(made.deps, settleOnly);
+      expect(doc(made)!.pending).toEqual([]);
+      expect(made.told).toEqual([]);
+
+      // Two notes of the same pull request settled in one pass: one comment.
+      const twice = noted31(mergedAt(10_000), {});
+      const kept = twice.bucket.kept.get(AUTO_MERGE_KEY)!.value as { pending: object[] };
+      twice.bucket.kept.set(AUTO_MERGE_KEY, { value: { ...kept, pending: [noteOf(1_000), { ...noteOf(2_000), at: iso(NOW - 4 * 60_000) }] }, etag: '"doc"' });
+      await settle(twice);
+      expect(twice.told).toHaveLength(1);
+    });
+  });
+
+  it("holds while the record of a fix of its conflicts cannot be read, at the look and at the merge's moment, and looks again", async () => {
+    const garble = (made: ReturnType<typeof world>) => made.bucket.kept.set(conflictKey({ owner: "acme", name: "api" }, 31), { value: { garbled: true }, etag: '"g"' });
+    const made = autoWorld();
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    garble(made);
+    expect(await autoMerges(made.deps)).toBe("");
+    expect(doc(made)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: FIXING_UNREAD, on: "backend #31", transient: true });
+    made.bucket.kept.delete(conflictKey({ owner: "acme", name: "api" }, 31));
+    made.later(60_000);
+    made.deps.webMemory.home = undefined;
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+    expect(people.github.acts()).toHaveLength(2);
+
+    // Unreadable only once the merge reads it again.
+    const late = autoWorld();
+    const others = await peopleOn(late);
+    runFor(late, ME);
+    await turnOn(late.deps);
+    let reads = 0;
+    late.desk.afterRead = () => {
+      if (++reads === 2) garble(late);
+    };
+    expect(await autoMerges(late.deps)).toBe("");
+    expect(doc(late)!.looks["ENG-310"]).toMatchObject({ outcome: "held", reason: FIXING_UNREAD, transient: true });
+    expect(others.github.acts()).toEqual([]);
+  });
+
+  it("reads a pull request its repository's list does not show by itself, and never promises a merge it cannot look at", async () => {
+    // 51 open pull requests in the backend: the list reads the newest 50, and the ticket's is the oldest.
+    const made = autoWorld();
+    made.hub.open.api = Array.from({ length: 50 }, (_, index) => openPull(BACKEND, 200 + index));
+    const people = await peopleOn(made);
+    runFor(made, ME);
+    await turnOn(made.deps);
+    expect((await page(made.deps)).autoMerge).toEqual({ waits: null, on: null, as: "octo-cat" });
+    expect(await autoMerges(made.deps)).toBe("merged acme/api#31, acme/site#48 of ENG-310 by itself");
+    expect(people.github.acts()).toHaveLength(2);
+
+    // Neither the list nor the pull request can be read: the page says so, and the alert is not held back.
+    const down = autoWorld();
+    await peopleOn(down);
+    runFor(down, ME);
+    await turnOn(down.deps);
+    down.hub.down.push("api");
+    const ready: AutoPart = {
+      name: "backend #31",
+      pull: down.hub.details["api#31"]! as AutoPart["pull"],
+      own: appOnly(APP),
+      workflows: true,
+      github: NO_RULES,
+      sure: true,
+      fixing: false,
+      word: wordOf(BACKEND, 31, sha(31)),
+      runs: [{ runId: T310_RUN, here: true, endedAt: at(30) }],
+    };
+    const line = await autoMergeLine(
+      down.deps,
+      "ENG-310",
+      { refused: null, lastRunStopped: false, pending: false, parts: [ready], since: Date.parse(at(60)) },
+      [{ target: targetOf(BACKEND)!, number: 31 }],
+      [{ runId: T310_RUN } as FeatureRun],
+    );
+    expect(line).toEqual({ waits: SIGNATURE_UNREAD, on: null, as: null });
+    const offered = [{ repo: BACKEND, number: 31, sha: sha(31) }];
+    expect(offerOf({ can: { merge: offered } as FeatureDetail["can"], autoMerge: line })).toEqual(offered);
   });
 });

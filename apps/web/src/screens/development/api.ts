@@ -15,6 +15,8 @@ import type {
   RequestedFindings,
   ThreadPostResult,
   TicketsPage,
+  UpdateBranchRequest,
+  UpdateBranchResult,
 } from "../../api/types";
 import { withView, type Shown } from "../mine";
 
@@ -224,6 +226,23 @@ export function mergeFeature(key: string, pulls: MergeRequest[], claude?: Confli
   );
 }
 
+/**
+ * Update branch: the base branch merged into one of the ticket's open pull requests, in the
+ * name of whoever presses, only while its head is still the commit the page showed. The answer
+ * says what was done, in a sentence, whether or not it was.
+ */
+export function updateBranch(key: string, ask: UpdateBranchRequest): Promise<UpdateBranchResult> {
+  return apiPost(
+    `${featureKey(key)}/update-branch`,
+    ask,
+    (body): body is UpdateBranchResult => isRecord(body) && typeof body.updated === "boolean" && typeof body.said === "string",
+    {
+      "name a pull request and its head commit": "The pull request could not be named. Refresh and try again.",
+      "no such ticket": "Linear has no such ticket in the team.",
+    },
+  );
+}
+
 const POST_REFUSED: Readonly<Record<string, string>> = {
   "say it in 1 to 4000 characters": "Write between 1 and 4,000 characters.",
   "the ticket is closed": "The ticket is closed in Linear.",
@@ -269,6 +288,20 @@ export function requestChanges(key: string, text: string, postKey: string, findi
  */
 export function tryAgain(key: string, text: string, postKey: string): Promise<ThreadPostResult> {
   return apiPost(`${featureKey(key)}/retry`, { text, key: postKey }, isPosted, POST_REFUSED);
+}
+
+const START_OVER_REFUSED: Readonly<Record<string, string>> = {
+  ...POST_REFUSED,
+  "the ticket is held": "The ticket waits for the tickets that block it. Start it anyway first, or wait for them.",
+  "a pull request of this ticket is open: merge or close it first": "A pull request of this ticket is open. Merge or close it first.",
+};
+
+/**
+ * Starts a ticket that stopped over: its next run begins from the ticket as it is now, on a new
+ * branch. `postKey` is the press's own: sent again with it, the ticket's note is not written twice.
+ */
+export function startOver(key: string, postKey: string): Promise<ThreadPostResult> {
+  return apiPost(`${featureKey(key)}/start-over`, { key: postKey }, isPosted, START_OVER_REFUSED);
 }
 
 const START_REFUSED: Readonly<Record<string, string>> = {

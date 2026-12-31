@@ -45,7 +45,8 @@ runs:
         docker buildx inspect --bootstrap
 
     # Each image's labels say what it is and where it comes from: org.opencontainers.image.source
-    # links the package to this repository, which it takes its visibility from.
+    # links the package to this repository, which it takes its access from (not its visibility:
+    # a new package is private until it is made public once, by hand; CONTRIBUTING.md, Releasing).
     - name: Build and push web, api and worker
       id: push
       shell: bash

@@ -1,9 +1,11 @@
 import {
   READING_FAILED,
+  changeMarkerKey,
   checkChangeLines,
   checkCodexReading,
   isRecord,
   readingInputs,
+  readingMarkerKey,
   type KeptChange,
   type KeptSkillReading,
   type ReadingFailure,
@@ -12,8 +14,8 @@ import {
 import { safeReason } from "../errors";
 import { json, type HttpResponse } from "../http";
 import { keptCopyValue, readKeptCopy } from "../skill-imports";
-import { keepReading, markFailed, readMarker } from "../skill-readings";
-import { changeFailed, changeMarkerOf, keepChange } from "../skill-newer";
+import { claimMarker, keepReading, keptReading, markFailed, readMarker } from "../skill-readings";
+import { changeFailed, changeMarkerOf, keepChange, keptChange } from "../skill-newer";
 import { keepTaskUsage } from "../usage-rollup";
 import { upstreamAws } from "../web/settings/tools";
 import type { TaskCall } from "./index";
@@ -84,6 +86,11 @@ async function handleReading(call: TaskCall<SkillReadingClaims>): Promise<HttpRe
       unread,
       ...answer,
     };
+    // Claimed again first: a task "Ask again" replaced while this one was checked keeps nothing.
+    if ((await keptReading(deps, claims.copy)) === null && !(await claimMarker(deps, readingMarkerKey(claims.copy), claims.runId))) {
+      deps.recent.note(NOTE, `the reading ${claims.runId} was refused: another reading took its place`);
+      return json(409, { error: "another reading took this one's place" });
+    }
     const kept = await keepReading(deps, reading);
     deps.recent.note(NOTE, kept === "kept" ? `kept the reading ${claims.runId}: ${answer.reaches.length} way(s) outside` : `the reading ${claims.runId} was kept already`);
     return json(200, { ok: true, ...(kept === "there" ? { repeated: true } : {}) });
@@ -129,6 +136,10 @@ async function handleChange(call: TaskCall<SkillReadingClaims>, from: string): P
       return json(400, { error: "the answer is not one" });
     }
     const change: KeptChange = { v: 1, from, to, lines, model, effort, at: new Date(deps.now()).toISOString() };
+    if ((await keptChange(deps, from, to)) === null && !(await claimMarker(deps, changeMarkerKey(from, to), claims.runId))) {
+      deps.recent.note(NOTE, `what changed from ${claims.runId} was refused: another task took its place`);
+      return json(409, { error: "another task took this one's place" });
+    }
     const kept = await keepChange(deps, change);
     deps.recent.note(NOTE, kept === "kept" ? `kept what changed from ${claims.runId}: ${lines.length} line(s)` : `what changed from ${claims.runId} was kept already`);
     return json(200, { ok: true, ...(kept === "there" ? { repeated: true } : {}) });

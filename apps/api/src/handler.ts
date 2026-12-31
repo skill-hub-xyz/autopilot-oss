@@ -8,6 +8,7 @@ import { handleRunRoute } from "./runs";
 import { selfcheck } from "./selfcheck";
 import { moveStamp } from "./stamp";
 import { applyTeamKey } from "./web/settings/connector-config";
+import { applyModels } from "./web/settings/models";
 import { applyRepositories, handedRepositories } from "./web/settings/repositories";
 import { upstreamAws } from "./web/settings/tools";
 import { fixWrites } from "./web/development/conflict-fixes";
@@ -25,13 +26,15 @@ const MAX_WORKER_BYTES = WORKER_BODY_MAX_BYTES;
 
 /**
  * The worker's calls that change what a screen shows, once they are taken: it is up and has its
- * input, Claude asks or withdraws a question, the run's result, its own account of its fix.
+ * input, Claude asks or withdraws a question, it opened its pull request, the run's result, its
+ * own account of its fix.
  * They move the change stamp (stamp.ts). A token, an upload's address and a session's looks for
  * answers change nothing. A task's calls come the same way: a fix of a pull request's conflicts
  * that is up, and its result, show on the ticket's page.
  */
 const WORKER_REPORTS: ReadonlySet<string> = new Set([
   "POST /runs/input",
+  "POST /runs/pull",
   "POST /runs/result",
   "POST /runs/explanation",
   "POST /runs/ask",
@@ -60,9 +63,12 @@ export async function handle(event: unknown, deps: Deps, call: CallContext = {})
   // set there. Until both have been read once, no work that depends on them is done.
   // And what a first-run setup kept: its address and first admin (first-run.ts), which also
   // prints the setup code in the log the first time this copy finds the install not set up.
-  const [team, repos] = await Promise.all([applyTeamKey(deps), applyRepositories(deps), applySetup(deps)]);
-  const teamKnown = team && repos;
+  // The models added in Settings, Models are read alongside, and hold nothing back (models.ts):
+  // afresh for work that settles the model of a new run, which never sees the change stamp.
   const request = parseHttpEvent(event);
+  const fresh = settlesModels(event, request);
+  const [team, repos] = await Promise.all([applyTeamKey(deps), applyRepositories(deps), applySetup(deps), applyModels(deps, { fresh })]);
+  const teamKnown = team && repos;
   if (request) {
     if (!teamKnown) {
       const unknown = teamUnknown(request);
@@ -126,6 +132,15 @@ export async function handle(event: unknown, deps: Deps, call: CallContext = {})
 }
 
 /**
+ * Whether this is work that settles the model of a new run outside a web call: a start job, a
+ * next-part job, the tick, or Linear's webhook. A web call goes by the change stamp (web.ts).
+ */
+function settlesModels(event: unknown, request: HttpRequest | null): boolean {
+  if (request) return request.method === "POST" && request.path.replace(/\/+$/, "") === "/webhooks/linear";
+  return isRecord(event) && (event.kind === "start" || event.kind === "next" || event.autopilot === "tick");
+}
+
+/**
  * What a copy that has not yet read the team set in Settings answers, rather than act on a guess:
  * Linear's webhook gets 503 and sends it again; the web app's data calls fail as they do when
  * the bucket cannot be reached. Signing in and a worker's calls do not depend on the team.
@@ -156,6 +171,7 @@ async function handleHttp(request: HttpRequest, deps: Deps): Promise<HttpRespons
         return await handleLinearWebhook(request, deps);
       case "POST /runs/input":
       case "POST /runs/token":
+      case "POST /runs/pull":
       case "POST /runs/result":
       case "POST /runs/upload":
       case "POST /runs/archive":
@@ -166,6 +182,9 @@ async function handleHttp(request: HttpRequest, deps: Deps): Promise<HttpRespons
       case "POST /runs/claude-token":
       case "POST /runs/security":
       case "POST /runs/screenshots":
+      case "POST /runs/ticket":
+      case "POST /runs/repository":
+      case "POST /runs/files":
       case "POST /runs/resume":
       case "POST /runs/limit":
       case "POST /runs/ask":

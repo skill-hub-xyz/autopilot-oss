@@ -77,8 +77,20 @@ describe("the newest commit that touches a skill's folder", () => {
     ]);
     expect(asked.auth).toBe("Bearer tok");
     expect(asked.ifNoneMatch).toBeNull();
-    // A new commit is taken only after the repository's record says it is still public.
-    expect(gh.seen.map((one) => one.url.pathname)).toEqual([`${base}/commits`, base]);
+    // A new commit is taken only while the branch is there, and the repository's record says it is still public.
+    expect(gh.seen.map((one) => one.url.pathname)).toEqual([`${base}/commits`, `${base}/git/matching-refs/heads/main`, base]);
+  });
+
+  it("says a branch that a tag of its name took the place of is gone, and never reads the folder at the tag", async () => {
+    // The branch was deleted and a tag named main made: GitHub's list of commits answers the tag's.
+    const refs = { "heads/main": [], "tags/main": [{ ref: "refs/tags/main", object: { sha: NEW, type: "commit" } }] };
+    const gh = github({ refs });
+    expect(await new SkillSourceReader("tok", gh.fetchImpl).newestCommit(SOURCE, null)).toEqual({ kind: "gone" });
+    // A branch whose name another branch only starts with is not it either.
+    const longer = github({ refs: { "heads/main": [{ ref: "refs/heads/main-old", object: { sha: NEW, type: "commit" } }] } });
+    expect(await new SkillSourceReader("tok", longer.fetchImpl).newestCommit(SOURCE, null)).toEqual({ kind: "gone" });
+    // Reading the folder at the tag's commit is refused: the address no longer names the branch.
+    await expect(new SkillSourceReader("tok", github({ refs }).fetchImpl).readAt(SOURCE, NEW)).rejects.toMatchObject({ said: IMPORT_SAID.pickGone });
   });
 
   it("sends the last ETag, and an unchanged answer is one 304 and nothing more", async () => {

@@ -538,6 +538,23 @@ describe("evidence from the tree", () => {
       }
     });
 
+    it("keeps nothing of a line too long to be read whole even when taking its strings out would shorten it", async () => {
+      // An unquoted value, a string long enough that the line is too long to read, then the value under a secret's name.
+      const long = `VALUE=correcthorsebatterystaple; NOTE="${"x".repeat(5_000)}"; PASSWORD=$VALUE`;
+      writeFileSync(path.join(root, "app", "one.sh"), [long, "run_it"].join("\n"));
+      for (const cwe of ["CWE-798", "CWE-259", "CWE-321", "CWE-78"]) {
+        const draft = at(2, [cwe]);
+        const [near] = await withEvidence(root, [{ ...draft, finding: { ...draft.finding, place: { ...draft.finding.place, path: "app/one.sh" } } }]);
+        expect(JSON.stringify(near)).not.toContain("correcthorse");
+        expect(textOf(near!.place.lines)).toEqual({ 1: LINE_TOO_LONG, 2: "run_it" });
+      }
+      // A line short enough to read whole is still kept, its strings taken out for a hard-coded credential.
+      writeFileSync(path.join(root, "app", "one.sh"), ['NOTE="hunter2hunter2"; run "$NOTE"', "run_it"].join("\n"));
+      const draft = at(2, ["CWE-798"]);
+      const [short] = await withEvidence(root, [{ ...draft, finding: { ...draft.finding, place: { ...draft.finding.place, path: "app/one.sh" } } }]);
+      expect(textOf(short!.place.lines)).toEqual({ 1: 'NOTE=""; run ""', 2: "run_it" });
+    });
+
     it.each(["CWE-798", "CWE-259", "CWE-321"])("a finding about a hard-coded credential (%s) keeps its lines with every string literal taken out", async (cwe) => {
       const [credential] = await withEvidence(root, [at(6, [cwe])]);
       expect(JSON.stringify(credential)).not.toContain("hunter2hunter2");

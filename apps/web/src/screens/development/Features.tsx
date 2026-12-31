@@ -1,3 +1,4 @@
+import { ReviewMark } from "./ReviewMark";
 import type { FeaturePart, FeatureRow, RepoKey } from "../../api/types";
 import { DataTable } from "../../components/DataTable";
 import type { Column } from "../../components/DataTable";
@@ -40,6 +41,15 @@ function PartCell({ part, row }: { part: FeaturePart | undefined; row: FeatureRo
       <span className="dev-working">
         <SparkIcon />
         {mark.label}
+      </span>
+    );
+  }
+  // Merged by Autopilot by itself (Settings, Runs' "Merge automatically"): said beside it.
+  if (part.stage === "merged" && part.autoMerged) {
+    return (
+      <span>
+        <StatusMark tone={mark.tone} label={mark.label} />
+        <span className="caption"> by Autopilot</span>
       </span>
     );
   }
@@ -86,6 +96,7 @@ function columns(now: number, repos: readonly RepoKey[]): Column<FeatureRow>[] {
           <span className="dev-title" title={row.title}>
             {row.title}
           </span>
+          {row.reviewing && <ReviewMark />}
           {row.conflicts && <span className="caption">{row.conflicts.line}</span>}
           {row.held && (
             <span className="caption">

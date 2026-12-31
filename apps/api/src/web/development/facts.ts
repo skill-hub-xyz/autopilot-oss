@@ -21,6 +21,7 @@ import type { PullState } from "@autopilot/connectors/github";
 import type { Deps } from "../../ports";
 import { keptRepoToken } from "../../repo-tokens";
 import { sinceChange } from "../../stamp";
+import { ownNameOf, type OwnPull } from "./own-pulls";
 
 /**
  * What GitHub says about pull requests, their checks and commits, read through the development
@@ -303,7 +304,10 @@ export async function appLoginOf(deps: Deps): Promise<string | null> {
   }
 }
 
-/** A token for one merge in one repository, made when it is needed and not kept. */
+/**
+ * A token for one merge in one repository, made when it is needed and not kept: the App's own,
+ * for an install that keeps no one's GitHub permission (as-person.ts).
+ */
 export async function mergeToken(deps: Deps, owner: string, name: string): Promise<string> {
   const app = await deps.githubApp();
   const installation = await app.repoInstallationId(owner, name);
@@ -381,7 +385,7 @@ export const failedUnseen = (pull: PullDetail, past: readonly string[] = []): bo
 
 /**
  * Why a pull request may not be merged from Autopilot now, in a few words; null when it may.
- * It has to be open, not a draft, opened by Autopilot's own account, at the commit the person
+ * It has to be open, not a draft, one of Autopilot's own (byAutopilot), at the commit the person
  * saw, and every check run and commit status has to have passed. In a repository whose
  * workflows run on pushes or pull requests, a pull request with no checks has them still to
  * come. Elsewhere it may be merged without any, once the person was told so. Codex's word is
@@ -389,7 +393,7 @@ export const failedUnseen = (pull: PullDetail, past: readonly string[] = []): bo
  */
 export function mergeBlock(
   pull: PullDetailFacts | null,
-  login: string | null,
+  own: Own,
   workflowsOnChanges: boolean | null,
   asked: MergeAsked = {},
 ): string | null {
@@ -397,9 +401,8 @@ export function mergeBlock(
   if (pull.state === "merged") return "It is merged already.";
   if (pull.state === "closed") return "It is closed.";
   if (pull.draft) return "It is a draft.";
-  if (login === null) return "Autopilot could not tell its own pull requests apart just now.";
-  if (!pull.author?.bot || pull.author.login.toLowerCase() !== login.toLowerCase()) {
-    return "Autopilot did not open it: merge it on GitHub.";
+  if (!byAutopilot(pull, own)) {
+    return own.app === null ? "Autopilot could not tell its own pull requests apart just now." : "Autopilot did not open it: merge it on GitHub.";
   }
   if (asked.sha !== undefined && pull.headSha !== asked.sha) {
     return "It changed since this page read it. Look again before merging.";
@@ -438,12 +441,29 @@ export function targetByKey(key: RepoKey): RepoTarget {
 }
 
 /**
- * Whether Autopilot opened it: a bot, and the App's own account. Without the account's name that
- * is not known, and the pull request counts as a person's: the name of a branch proves nothing.
+ * What tells Autopilot's own pull requests apart (own-pulls.ts, ownOf): the App's own account,
+ * null when GitHub did not say, and the records of the pull requests asked about, by
+ * "owner/name#number" in lower case.
  */
-export function byAutopilot(pull: Pick<OpenPull, "author">, login: string | null): boolean {
-  if (login === null || !pull.author?.bot) return false;
-  return pull.author.login.toLowerCase() === login.toLowerCase();
+export interface Own {
+  app: string | null;
+  records: ReadonlyMap<string, OwnPull>;
+}
+
+/** Only the App's account: for what has no records to look at. */
+export const appOnly = (app: string | null): Own => ({ app, records: new Map() });
+
+/**
+ * Whether it is one of Autopilot's own: it has the record Autopilot wrote as it opened it
+ * (own-pulls.ts), or, opened before there were records, its author is the App's own account.
+ * Without either, it counts as a person's: the name of a branch, its author's name or its text
+ * prove nothing, and a pull request a person opened by hand is never Autopilot's.
+ */
+export function byAutopilot(pull: Pick<OpenPull, "author" | "url">, own: Own): boolean {
+  const id = ownNameOf(pull.url);
+  if (id !== null && own.records.has(id)) return true;
+  if (own.app === null || !pull.author?.bot) return false;
+  return pull.author.login.toLowerCase() === own.app.toLowerCase();
 }
 
 /**
@@ -469,9 +489,11 @@ const cut = (text: string, max: number) => {
 /**
  * Codex's newest review of a pull request, from a comment of Autopilot's own account, with its
  * mark as the last line. Without one, the check Autopilot wrote into a pull request of its own
- * when it opened it, judged by that section's last line alone.
+ * (byAutopilot) when it opened it, judged by that section's last line alone: never from the body
+ * of one that is not its own.
  */
-export function codexOf(pull: OpenPull, login: string | null): CodexVerdict | null {
+export function codexOf(pull: OpenPull, own: Own): CodexVerdict | null {
+  const login = own.app;
   // A bot that is not Autopilot's own account could write the same line.
   if (login !== null) {
     for (let i = pull.comments.length - 1; i >= 0; i--) {
@@ -484,7 +506,7 @@ export function codexOf(pull: OpenPull, login: string | null): CodexVerdict | nu
       return { verdict, text: cut(comment.body.replace(CODEX_MARK, ""), 2_000) || null, at: comment.at || null, ...(sha ? { sha } : {}) };
     }
   }
-  if (!byAutopilot(pull, login)) return null;
+  if (!byAutopilot(pull, own)) return null;
   // The worker writes it last. Reading the last one relies on the worker keeping text it copies
   // into the body, Codex's review included, from starting a heading or a rule.
   const section = sectionOf(pull.body, "Review by Codex", "last");
@@ -499,12 +521,30 @@ export function codexOf(pull: OpenPull, login: string | null): CodexVerdict | nu
   return { verdict: (last && VERDICT_LINES.get(last)) || "none", text: cut(section, 2_000) || null, at: null };
 }
 
+/**
+ * The run and the commit named by the mark of the comment codexOf reads its verdict from: the
+ * newest of Autopilot's own account that carries one. Null when the verdict is not from such a
+ * comment (the section in the body, or none). What ties a verdict that names no commit to the code
+ * review its run kept (auto-merge.ts).
+ */
+export function codexMarkOf(pull: OpenPull, own: Own): { run: string; sha: string | null } | null {
+  const login = own.app;
+  if (login === null) return null;
+  for (let i = pull.comments.length - 1; i >= 0; i--) {
+    const comment = pull.comments[i]!;
+    if (!comment.author?.bot || comment.author.login.toLowerCase() !== login.toLowerCase()) continue;
+    const mark = CODEX_MARK.exec(comment.body);
+    if (mark) return { run: mark[2]!, sha: mark[3] ?? null };
+  }
+  return null;
+}
+
 /** The review a row shows: Codex's word first, else what people's reviews say. */
 export function reviewOf(
   pull: OpenPull,
-  login: string | null,
+  own: Own,
 ): { review: ReviewState; by: Reviewer | null } {
-  const codex = codexOf(pull, login);
+  const codex = codexOf(pull, own);
   if (codex?.verdict === "approve") return { review: "approved", by: "codex" };
   if (codex?.verdict === "request_changes") return { review: "changes", by: "codex" };
   const people = pull.reviews.filter((review) => !review.author?.bot);

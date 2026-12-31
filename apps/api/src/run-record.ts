@@ -5,6 +5,7 @@ import {
   runAnswered,
   runEnded,
   runFoundLost,
+  runReadIn,
   runRecordKey,
   runStartedIn,
   runStopped,
@@ -13,6 +14,7 @@ import {
   type RunBilling,
   type RunEnding,
   type RunPull,
+  type RunRead,
   type RunRecord,
   type RunStartFacts,
   type RunStep,
@@ -64,6 +66,19 @@ async function changeRecord(deps: Deps, runId: string, change: (record: RunRecor
   );
   if (written !== null) await keepRowRun(deps, written);
   return written;
+}
+
+/**
+ * Whose run it is, by GitHub's number for them and their login, as its record says: who sent it,
+ * or whose ticket it is (web/team/mine.ts, runOwnerOf). Null when the record names no one, or
+ * there is no record. Throws when the bucket cannot be read.
+ */
+export async function runPersonOf(deps: Deps, runId: string): Promise<{ id: number; login: string | null } | null> {
+  const objects = deps.ui.development.writes;
+  if (!objects || !RUN_ID.test(runId)) return null;
+  const there = await objects.getJsonTagged(runRecordKey(runId));
+  const owner = there === null ? null : readRunRecord(there.value, runId)?.owner;
+  return owner && owner.person !== null ? { id: owner.person, login: owner.login } : null;
 }
 
 /** The run has started. A start recorded already stays; a record its end began gets the start filled in. Never throws. */
@@ -127,4 +142,14 @@ export async function keepRunAnswer(deps: Deps, runId: string, answer: RunAnswer
   } catch (error) {
     deps.recent.note(WHERE, `${answer.by}'s answer to run ${runId} was not recorded: ${safeReason(error)}`);
   }
+}
+
+/**
+ * A read of another repository the run is about to be given (run-context.ts), kept before its token
+ * goes out. Throws when it is not kept, there is no bucket included: the read is then refused.
+ */
+export async function keepRunRead(deps: Deps, runId: string, read: RunRead): Promise<void> {
+  if (!deps.ui.development.writes) throw new Error("there is no bucket to keep the read in");
+  const written = await changeRecord(deps, runId, (record) => runReadIn(record, runId, read));
+  if (written === null) throw new Error("the read does not read as one");
 }

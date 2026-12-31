@@ -387,14 +387,30 @@ export function copyCanonical(files: readonly { path: string; program: boolean; 
   return JSON.stringify(["autopilot-skill-copy-1", ...sorted.map((file) => [file.path, file.program ? 1 : 0, toBase64(file.data)])]);
 }
 
-/** The copy as it is kept, from the files read. */
+/**
+ * The most a kept copy takes as JSON, in bytes: a folder inside IMPORT_LIMITS kept in base64
+ * (four bytes for three) with every path at its longest, and room to spare. Its readers read
+ * this much (the bucket's usual read stops at 1 MB), and nothing larger is written.
+ */
+export const COPY_JSON_BYTES = 1_600_000;
+
+/** How many bytes a value takes as JSON. */
+export const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/**
+ * The copy as it is kept, from the files read. A text file is kept as text unless its text takes
+ * more room as JSON than its bytes in base64 (control characters are six bytes each, a quote
+ * two): then in base64, which reads back as the same text. So a copy never takes more than its
+ * bytes in base64, and one inside IMPORT_LIMITS always fits COPY_JSON_BYTES.
+ */
 export function makeSkillCopy(files: readonly { path: string; program: boolean; data: Uint8Array }[]): SkillCopy {
   const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return {
     v: 1,
     files: sorted.map((file) => {
       const text = textOf(file.data);
-      return { path: file.path, program: file.program, bytes: file.data.length, ...(text === null ? { base64: toBase64(file.data) } : { text }) };
+      const asText = text !== null && jsonBytes(text) <= 4 * Math.ceil(file.data.length / 3) + 2;
+      return { path: file.path, program: file.program, bytes: file.data.length, ...(asText ? { text: text! } : { base64: toBase64(file.data) }) };
     }),
   };
 }
@@ -594,6 +610,12 @@ export const MAX_IMPORTED_ON = 10;
 
 /** One imported skill in the library. */
 export interface ImportedSkillRecord extends Omit<SkillLook, "v"> {
+  /**
+   * This add's own id, random: what a repository's setting names it by (importIdOf), so a later
+   * add of the same name is never on where this one was. Records from before have none: their
+   * `addedAt` stands for it.
+   */
+  id?: string;
   addedBy: string;
   addedAt: string;
   /** Set once it is removed: it is off everywhere from then on, and nothing offers it. */
@@ -616,8 +638,9 @@ export function readImportedDoc(value: unknown): ImportedDoc | null {
     if (!isRecord(entry)) return null;
     const look = readSkillLook({ ...entry, v: 1 });
     if (look === null) return null;
-    const { addedBy, addedAt, removed, moved } = entry;
+    const { id, addedBy, addedAt, removed, moved } = entry;
     if (typeof addedBy !== "string" || !LOGIN.test(addedBy) || !isIso(addedAt)) return null;
+    if (id !== undefined && (typeof id !== "string" || !IMPORT_ID.test(id))) return null;
     let gone: ImportedSkillRecord["removed"];
     if (removed !== undefined) {
       if (!isRecord(removed) || typeof removed.by !== "string" || !LOGIN.test(removed.by) || !isIso(removed.at)) return null;
@@ -632,7 +655,7 @@ export function readImportedDoc(value: unknown): ImportedDoc | null {
       moving = { by: moved.by, at: moved.at, from: moved.from };
     }
     const { v: _v, ...rest } = look;
-    skills.push({ ...rest, addedBy, addedAt, ...(gone ? { removed: gone } : {}), ...(moving ? { moved: moving } : {}) });
+    skills.push({ ...rest, ...(typeof id === "string" ? { id } : {}), addedBy, addedAt, ...(gone ? { removed: gone } : {}), ...(moving ? { moved: moving } : {}) });
   }
   if (live.size > MAX_IMPORTED) return null;
   return { v: 1, skills };
@@ -641,6 +664,41 @@ export function readImportedDoc(value: unknown): ImportedDoc | null {
 /** The live record of that name, if there is one. */
 export const liveImport = (doc: ImportedDoc | null, name: string): ImportedSkillRecord | undefined =>
   doc?.skills.find((skill) => skill.name === name && skill.removed === undefined);
+
+/** An add's id: 16 hex digits, random (ImportedSkillRecord.id). */
+export const IMPORT_ID = /^[0-9a-f]{16}$/;
+
+/** What a repository's setting names an import by: its id, or for a record from before its id, when it was added. */
+export const importIdOf = (record: Pick<ImportedSkillRecord, "id" | "addedAt">): string => record.id ?? record.addedAt;
+
+/** What binds a repository's switches to the records they were switched on for (RepoSkillSettings). */
+export interface ImportBinding {
+  imported?: readonly string[];
+  /** For each import on, the record's importIdOf when it was switched on. */
+  importedIds?: Readonly<Record<string, string>>;
+  /** Settings saved before ids: each name stands for the record of that name added no later than this. */
+  importedUpTo?: string;
+}
+
+/**
+ * The live record a repository's switch of that name was turned on for, or undefined: none is
+ * live, or the live one is a later add of the same name, which nobody switched on there. A
+ * switch saved with an id names exactly that record; one saved before ids names the record of
+ * that name that was in the library when the settings were saved (importedUpTo).
+ */
+export function boundImport(settings: ImportBinding, doc: ImportedDoc | null, name: string): ImportedSkillRecord | undefined {
+  if (!(settings.imported ?? []).includes(name)) return undefined;
+  const record = liveImport(doc, name);
+  if (!record) return undefined;
+  const id = settings.importedIds?.[name];
+  if (id !== undefined) return id === importIdOf(record) ? record : undefined;
+  if (settings.importedUpTo !== undefined) return Date.parse(record.addedAt) <= Date.parse(settings.importedUpTo) ? record : undefined;
+  return undefined;
+}
+
+/** The live records a repository's switches are on for, in the order of its settings. */
+export const boundImports = (settings: ImportBinding, doc: ImportedDoc | null): ImportedSkillRecord[] =>
+  (settings.imported ?? []).map((name) => boundImport(settings, doc, name)).filter((record): record is ImportedSkillRecord => record !== undefined);
 
 /** The sentences Add, Remove and a switch are refused with, word for word. */
 export const IMPORT_SAID = {
@@ -669,9 +727,20 @@ export const IMPORT_SAID = {
     `${repo} has too many branches or tags that start with ${first} to tell which one the address names. Give the address at a commit of its default branch.`,
   tooBig: "GitHub sent more than Autopilot reads in one answer. Give the address of a smaller folder.",
   slow: "GitHub took too long. Try again.",
+  tooLargeToKeep: "This folder takes more room to keep than Autopilot keeps for one skill. Give the address of a smaller folder.",
   pickGone: "That skill is no longer where the listing found it. Look at the address again.",
   wouldNotRead: "This change would leave the record of imported skills unreadable, so it was not made.",
 } as const;
+
+/** Where the oldest removed record is, or -1 when none is removed. */
+function oldestRemoved(skills: readonly ImportedSkillRecord[]): number {
+  let oldest = -1;
+  skills.forEach((skill, index) => {
+    if (skill.removed === undefined) return;
+    if (oldest === -1 || Date.parse(skill.removed.at) < Date.parse(skills[oldest]!.removed!.at)) oldest = index;
+  });
+  return oldest;
+}
 
 /**
  * The records with room for one more: when MAX_IMPORTED_RECORDS are kept, the oldest removed one
@@ -680,13 +749,35 @@ export const IMPORT_SAID = {
 export function withRoom(skills: readonly ImportedSkillRecord[]): ImportedSkillRecord[] {
   const out = [...skills];
   while (out.length >= MAX_IMPORTED_RECORDS) {
-    let oldest = -1;
-    out.forEach((skill, index) => {
-      if (skill.removed === undefined) return;
-      if (oldest === -1 || Date.parse(skill.removed.at) < Date.parse(out[oldest]!.removed!.at)) oldest = index;
-    });
+    const oldest = oldestRemoved(out);
     if (oldest === -1) break;
     out.splice(oldest, 1);
+  }
+  return out;
+}
+
+/**
+ * The most the record takes as JSON, in bytes: what the bucket reads of it. Fifty live records at
+ * their longest take about a fifth of it.
+ */
+export const IMPORTED_BYTES = 1_000_000;
+
+/**
+ * The records as they may be written: the oldest removed ones go first until the document fits
+ * IMPORTED_BYTES as JSON. Every write of the record goes through it, so many adds and removes of
+ * long, multibyte texts never write a record its readers refuse.
+ */
+export function fitImported(skills: readonly ImportedSkillRecord[]): ImportedSkillRecord[] {
+  const out = [...skills];
+  const sizes = out.map(jsonBytes);
+  // {"v":1,"skills":[...]}: the records, a comma between each.
+  let total = 17 + sizes.reduce((sum, size) => sum + size, 0) + Math.max(0, out.length - 1);
+  while (total > IMPORTED_BYTES) {
+    const oldest = oldestRemoved(out);
+    if (oldest === -1) break;
+    total -= sizes[oldest]! + 1;
+    out.splice(oldest, 1);
+    sizes.splice(oldest, 1);
   }
   return out;
 }
@@ -734,6 +825,8 @@ export function readRunImports(value: unknown): RunImport[] | null {
 /** A row of the library's Imported part, in GET /api/settings/skills. */
 export interface ImportedRow {
   name: string;
+  /** The record's importIdOf: the form sends it back with a switch turned on, so it is on for this very add. */
+  id?: string;
   description: string;
   source: SkillSource;
   commit: string;
@@ -807,8 +900,18 @@ export interface AddImportRequest {
 
 /* ------------------------------------------------------------------ on the run's page */
 
-/** Why an imported skill was left out of a run. */
-export type ImportLeftOut = "relay" | "copy" | "repository" | "autopilot";
+/**
+ * Why an imported skill was left out of a run. The worker finds the first four as it stages them;
+ * the control function the last two as the run starts (RunSkills.importsMissing): the default
+ * import gone from the library, or the library not read.
+ */
+export type ImportLeftOut = "relay" | "copy" | "repository" | "autopilot" | ImportMissing["why"];
+
+/** An imported skill switched on that the run could not be given, said as the run starts. */
+export interface ImportMissing {
+  name: string;
+  why: "removed" | "unread";
+}
 
 /** Why an imported skill was left out, as the end of a sentence. `one`: said of one skill. */
 export function importLeftOutReason(why: ImportLeftOut, one: boolean): string {
@@ -821,7 +924,25 @@ export function importLeftOutReason(why: ImportLeftOut, one: boolean): string {
       return `this repository has a skill of its own by ${one ? "that name" : "those names"}.`;
     case "autopilot":
       return `${one ? "its name starts" : "their names start"} with ap-, which only Autopilot's own skills use.`;
+    case "removed":
+      return `${one ? "it was" : "they were"} removed from the library before the run started.`;
+    case "unread":
+      return "Autopilot could not read its library of imported skills when the run started.";
   }
+}
+
+/** RunSkills.importsMissing as kept: each a name and why, at most MAX_IMPORTED_ON. Null: not that. */
+export function readImportsMissing(value: unknown): ImportMissing[] | null {
+  if (!Array.isArray(value) || value.length > MAX_IMPORTED_ON) return null;
+  const out: ImportMissing[] = [];
+  for (const one of value) {
+    if (typeof one !== "object" || one === null) return null;
+    const { name, why } = one as Record<string, unknown>;
+    if (typeof name !== "string" || !SKILL_FILE_NAME.test(name) || (why !== "removed" && why !== "unread")) return null;
+    if (out.some((kept) => kept.name === name)) return null;
+    out.push({ name, why });
+  }
+  return out;
 }
 
 /** The run page's sentence for each imported skill left out, by why. */

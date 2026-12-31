@@ -174,10 +174,11 @@ export function judgeRepo(
 }
 
 /**
- * Whether each repository's workflows run on its changes, as its last full read found, for each
- * copy of the function. A read that fails leaves the last answer, as the checks do.
+ * Whether each repository's workflows run on its changes, as its last full read found, and when
+ * (epoch ms), for each copy of the function. A read that fails leaves the last answer, as the
+ * checks do.
  */
-const triggers = new WeakMap<Deps, Map<RepoKey, boolean | null>>();
+const triggers = new WeakMap<Deps, Map<RepoKey, { runs: boolean | null; at: number }>>();
 
 /**
  * Whether a repository's workflows run on pushes or pull requests, as its last read found: a
@@ -185,7 +186,18 @@ const triggers = new WeakMap<Deps, Map<RepoKey, boolean | null>>();
  */
 export async function runsWorkflowsOnChanges(deps: Deps, repo: RepoKey): Promise<boolean | null> {
   await checkRepos(deps).catch(() => undefined);
-  return triggers.get(deps)?.get(repo) ?? null;
+  return triggers.get(deps)?.get(repo)?.runs ?? null;
+}
+
+/**
+ * As runsWorkflowsOnChanges, only from a read of the repository's files that went through within
+ * REPO_CHECKS_TTL_MS: an older answer, kept after reads that failed since, is not known (null).
+ * What a merge Autopilot makes by itself goes by (auto-merge.ts).
+ */
+export async function runsWorkflowsNow(deps: Deps, repo: RepoKey): Promise<boolean | null> {
+  await checkRepos(deps).catch(() => undefined);
+  const known = triggers.get(deps)?.get(repo);
+  return known !== undefined && deps.now() - known.at <= REPO_CHECKS_TTL_MS ? known.runs : null;
 }
 
 /** One repository's checks. Null when it could not be read. */
@@ -207,7 +219,7 @@ async function checkOne(
     );
     let known = triggers.get(deps);
     if (!known) triggers.set(deps, (known = new Map()));
-    known.set(target.key, judgeTriggers(paths, workflows, truncated));
+    known.set(target.key, { runs: judgeTriggers(paths, workflows, truncated), at: deps.now() });
     return {
       repo: target.key,
       name,

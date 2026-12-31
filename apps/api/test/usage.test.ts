@@ -94,6 +94,16 @@ describe("a run's end note", () => {
     expect(say.accountOf(comment, 500)).toBe("Made it.");
   });
 
+  it("reads back the model a run started and worked on as it was, one no longer offered too", async () => {
+    // A run started on Opus 5.5 before the upgrade: its note and its record keep Opus 5.5.
+    const start = note(say.startedComment({ repo: REPO, branch: BRANCH, runId: RUN, taskId: TASK, claude: { model: "claude-opus-5-5", effort: "max" } }), 30);
+    expect(start.body).toContain("- Model: `claude-opus-5-5` at `max` effort");
+    const { comment } = await report({ status: "pr_opened", summary: "Made it.", prUrl: PULL_URL, usage: [work] });
+    const record = runRecords([start, note(comment, 1)]).find((one) => one.runId === RUN);
+    expect(record?.claude).toEqual({ model: "claude-opus-5-5", effort: "max" });
+    expect(record?.usage?.by.map((one) => one.model)).toEqual(["claude-opus-5-5"]);
+  });
+
   it("records Codex's calls beside Claude Code's sessions, and the pages read them back by company and model", async () => {
     const { answer, comment } = await report({ status: "pr_opened", summary: "Made it.", prUrl: PULL_URL, usage: [work, review] });
     expect(answer.statusCode).toBe(200);

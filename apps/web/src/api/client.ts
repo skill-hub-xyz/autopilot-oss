@@ -18,7 +18,7 @@
  * localStorage is the same for every page of the browser. So is being signed in: signing
  * out in one tab signs out all of them.
  */
-import { NOT_YOURS, SETUP_REFUSALS, notYoursWords, setupCodeOf } from "@autopilot/core/screens";
+import { NOT_YOURS, NOT_YOUR_RUN, NOT_YOUR_RUN_WORDS, SETUP_REFUSALS, notYoursWords, setupCodeOf } from "@autopilot/core/screens";
 import type { SetupAppForm, SetupOpen, SetupProgress } from "@autopilot/core/screens";
 import { isToken, takeFragment } from "./fragment";
 import type { ClaudeChoice, NoAccessWhy, PauseRequest, Session, ShellData } from "./types";
@@ -238,6 +238,33 @@ export function keepViewedFiles(pull: string, paths: readonly string[]): void {
   const keys = Object.keys(marks);
   for (const old of keys.slice(0, Math.max(0, keys.length - FILES_VIEWED_KEPT))) delete marks[old];
   keep(FILES_VIEWED_KEY, JSON.stringify(marks));
+}
+
+/**
+ * The localStorage key of the Queue's lines a person dismissed: the batches of tickets sent with Let
+ * Autopilot decide whose "worked out the order" line they took off, by id, newest last.
+ */
+export const ORDERS_DISMISSED_KEY = "autopilot.queue.dismissed-orders";
+/** How many are kept: a line goes by itself within a day anyway. */
+export const ORDERS_DISMISSED_KEPT = 50;
+
+/** The batches whose line this browser took off the Queue. */
+export function dismissedOrders(): string[] {
+  const stored = read(ORDERS_DISMISSED_KEY);
+  if (stored === null) return [];
+  try {
+    const value: unknown = JSON.parse(stored);
+    return Array.isArray(value) ? value.filter((one): one is string => typeof one === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Keeps that this browser took a batch's line off the Queue. The ids it keeps, newest last. */
+export function keepDismissedOrder(id: string): string[] {
+  const next = [...dismissedOrders().filter((one) => one !== id), id].slice(-ORDERS_DISMISSED_KEPT);
+  keep(ORDERS_DISMISSED_KEY, JSON.stringify(next));
+  return next;
 }
 
 function readToken(): string | null {
@@ -584,7 +611,14 @@ function settle<T>(answer: Answer, check: Check<T>, refusals: Readonly<Record<st
   // Another person's ticket (Team, step 2): the page says whose it is, and the person stays in.
   if (answer.status === 403 && isRecord(answer.body) && answer.body.error === NOT_YOURS) {
     const assignee = typeof answer.body.assignee === "string" && answer.body.assignee !== "" ? answer.body.assignee : "someone else";
-    throw new ApiError(notYoursWords(assignee), 403, NOT_YOURS);
+    // An unassigned ticket another person sent or created: says so. A server from before says neither.
+    const by = answer.body.by === "sent" || answer.body.by === "created" ? answer.body.by : undefined;
+    throw new ApiError(notYoursWords(assignee, by), 403, NOT_YOURS);
+  }
+  // Another person's own run of no ticket (a draft), or their draft: the same plain page, naming
+  // nobody, in the screen's own words when it has some.
+  if (answer.status === 403 && isRecord(answer.body) && answer.body.error === NOT_YOUR_RUN) {
+    throw new ApiError(refusals[NOT_YOUR_RUN] ?? NOT_YOUR_RUN_WORDS, 403, NOT_YOUR_RUN);
   }
   if (answer.status === 403 && !adminsOnly) {
     showNoAccess(refusalOf(answer.body));
@@ -716,6 +750,17 @@ const SEND_REFUSED: Readonly<Record<string, string>> = {
   "another send of the ticket is under way": "Someone is sending this ticket right now. Try again in a moment.",
   "the ticket cannot start": "Autopilot does not start this ticket: it is in progress in Linear, split into parts, or infrastructure.",
   "pick one of the models and effort levels": "Autopilot does not offer that model, effort or skill. Pick another.",
+  // Start after (waits.ts on the server).
+  itself: "A ticket cannot start after itself.",
+  "no such ticket to start after": "One of the tickets it starts after is not one of the team's in Linear.",
+  "name at most 20 of the team's tickets to start after": "A ticket can start after at most 20 others.",
+  "Autopilot keeps no waits without its bucket": "This Autopilot has no storage to keep waits in, so a ticket cannot start after another.",
+  // Let Autopilot decide (batches.ts on the server).
+  "no such batch": "Autopilot no longer has the tickets sent with it.",
+  "the batch is another person's": "Those tickets were sent by someone else.",
+  "the ticket is not one of the batch's": "It was not one of the tickets ticked.",
+  "the batch's order is being worked out already": "Autopilot is already working out the order of the others.",
+  "Autopilot keeps no batches without its bucket": "This Autopilot has no storage to keep tickets sent together in.",
 };
 
 /**
@@ -724,14 +769,18 @@ const SEND_REFUSED: Readonly<Record<string, string>> = {
  * effort its runs use, and the repository's skill they load first when one is picked; left
  * out, the server's default, and Autopilot decides on a skill.
  */
-export async function sendTicket(key: string, claude?: ClaudeChoice): Promise<{ already: boolean }> {
+export async function sendTicket(key: string, claude?: ClaudeChoice, after: readonly string[] = [], batch?: string): Promise<{ already: boolean }> {
   let sent: { ok: true; already?: unknown };
+  // `after`: the tickets it starts after (Start after). Kept first, then it is sent: it waits in
+  // the Queue until each has merged. `batch`: sent with others to Let Autopilot decide, it waits
+  // in the Queue until their order is worked out.
+  const waits = { ...(after.length > 0 ? { after } : {}), ...(batch !== undefined ? { batch } : {}) };
   try {
     sent = await apiPost(
       "/api/send",
       claude
-        ? { ticket: key, model: claude.model, effort: claude.effort, ...(claude.skill ? { skill: claude.skill } : {}) }
-        : { ticket: key },
+        ? { ticket: key, model: claude.model, effort: claude.effort, ...(claude.skill ? { skill: claude.skill } : {}), ...waits }
+        : { ticket: key, ...waits },
       (body): body is { ok: true; already?: unknown } => isRecord(body) && body.ok === true,
       SEND_REFUSED,
     );
@@ -741,6 +790,10 @@ export async function sendTicket(key: string, claude?: ClaudeChoice): Promise<{ 
     // Only a sentence: the server's terse refusals keep the screen's words above.
     if (cause instanceof ApiError && cause.status === 400 && cause.said && /^[A-Z].*[.]$/.test(cause.said)) {
       throw new ApiError(cause.said, cause.status, cause.said);
+    }
+    // A wait that would close a circle names it.
+    if (cause instanceof ApiError && cause.said?.startsWith("circle: ")) {
+      throw new ApiError(`Not sent: starting after those would close a circle, ${cause.said.slice(8)}, and none of them could start by itself.`, cause.status, cause.said);
     }
     throw cause;
   }

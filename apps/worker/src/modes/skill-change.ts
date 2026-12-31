@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { CHANGE_LIMITS, checkChangeLines, compareCopies, copyCanonical, differenceText, readSkillCopy, type ReadingFailure } from "@autopilot/core";
-import { CODEX_EFFORT, runCodex } from "../codex";
+import { CODEX_EFFORT, CODEX_LIMIT, runCodex } from "../codex";
 import { prepareNoTools } from "../codex-no-tools";
 import { newMark } from "../prompt";
 import { UsageTally } from "../usage";
@@ -92,12 +92,14 @@ export async function runSkillChange(ctx: TaskContext, input: Record<string, unk
       log,
       usage: { tally: usage, step: "skill_reading" },
       extraArgs: noTools,
+      // Outside text: a failure logs fixed words only.
+      outsideText: true,
     });
     if (ctx.reviewer.uid !== undefined) {
       await ctx.exec("pkill", ["-KILL", "-U", String(ctx.reviewer.uid)], { env, timeoutMs: 10_000 }).catch(() => undefined);
     }
     if (!review.ran) {
-      const why: ReadingFailure = /usage limit|rate limit|quota|429|too many requests/i.test(review.reason) ? "limit" : /did not answer in time|printed nothing/i.test(review.reason) ? "timeout" : "failed";
+      const why: ReadingFailure = CODEX_LIMIT.test(review.reason) ? "limit" : /did not answer in time|printed nothing/i.test(review.reason) ? "timeout" : "failed";
       return fail(why, "Codex did not say what changed.", usage);
     }
     const checked = checkChangeLines(answerJson(review.text));

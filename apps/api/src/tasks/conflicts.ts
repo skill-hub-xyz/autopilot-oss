@@ -26,7 +26,8 @@ import {
   readTaggedConflict,
   type ConflictRecord,
 } from "../web/development/conflict-fixes";
-import { appLoginOf, forgetPull, readerOf } from "../web/development/facts";
+import { forgetPull, readerOf } from "../web/development/facts";
+import { ownOf } from "../web/development/own-pulls";
 import { DraftBusy, oneLine, plainText } from "../web/tickets/record";
 import type { TaskCall } from "./index";
 
@@ -132,7 +133,8 @@ async function conflictsInput(call: TaskCall<ConflictsClaims>, target: RepoTarge
     deps.recent.note(INPUT, `GitHub failed: ${safeReason(error)}`);
     return json(502, { error: "GitHub could not be asked" });
   }
-  const block = fixBlock(info, await appLoginOf(deps));
+  // Autopilot's own, by its record or, opened before there were records, by the App's account.
+  const block = fixBlock(info, await ownOf(deps, info ? [info] : [], true));
   if (info === null || block !== null) return await refuse(call, target, block ?? "GitHub has no such pull request.");
   if (info.headSha !== record.headSha) {
     return await refuse(call, target, "The pull request has new commits since the fix was asked for.");

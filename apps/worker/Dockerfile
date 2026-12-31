@@ -159,7 +159,7 @@ ENV AUTOPILOT_POSTGRES_BIN=/usr/lib/postgresql/${POSTGRES_MAJOR}/bin \
 # Each tool is pinned. A new version arrives through a pull request that changes these lines,
 # never by itself. Bare mode is planned to become the default for `claude -p`, and bare mode
 # cannot use the subscription token: see docs/claude-code-headless.md.
-ARG CLAUDE_CODE_VERSION=2.1.346
+ARG CLAUDE_CODE_VERSION=2.1.355
 ARG CODEX_VERSION=0.174.0
 RUN npm install --global --no-fund --no-audit \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \

@@ -60,22 +60,33 @@ export async function keepRowRun(deps: Deps, record: RunRecord): Promise<void> {
   if (record.ticket === null) return;
   const ticket = record.ticket;
   try {
-    const run = rowRunOf(record);
-    const creator = record.creator;
-    await changeRows(deps, (doc) => withRowRun(doc, ticket, record.title, run, deps.now(), { assignee: assigneeAtStart(record), ...(creator !== undefined ? { creator } : {}) }));
+    await changeRows(deps, (doc) => rowsWithRecord(doc, record, deps.now()));
   } catch (error) {
     deps.recent.note(WHERE, `run ${record.runId} was not put in ${ticket}'s row: ${safeReason(error)}`);
   }
 }
 
 /**
- * Whose the ticket was in Linear as the run started (whose.ts): its record's owner. A record that
- * names whose Claude plan it uses was started since owners were recorded, so no owner there means
- * unassigned; an older record says nothing (undefined).
+ * The rows with a run's record in its ticket's row, as each change of the record puts it there
+ * (keepRowRun), with whose the ticket was as the run started. Null when nothing changes, or the
+ * run is no ticket's.
  */
-export function assigneeAtStart(record: Pick<RunRecord, "owner" | "plan">): string | null | undefined {
+export function rowsWithRecord(doc: InsightsRows | null, record: RunRecord, nowMs: number): InsightsRows | null {
+  if (record.ticket === null) return null;
+  const creator = record.creator;
+  return withRowRun(doc, record.ticket, record.title, rowRunOf(record), nowMs, { assignee: assigneeAtStart(record), ...(creator !== undefined ? { creator } : {}) });
+}
+
+/**
+ * Whose the ticket was in Linear as the run started (whose.ts): its record's owner. Only a start
+ * recorded as the run started can say the ticket had nobody: one since owners were recorded (it
+ * names whose Claude plan it uses) with no owner. Any other says nothing (undefined), and the row
+ * keeps what it knew: a record from before; one begun at the run's end, its start's write having
+ * failed (its plan is the worker's); one whose start the fill of the past took from the notes.
+ */
+export function assigneeAtStart(record: Pick<RunRecord, "owner" | "plan" | "startedAt" | "filledAt">): string | null | undefined {
   if (record.owner) return record.owner.linear;
-  return record.plan !== null ? null : undefined;
+  return record.plan !== null && record.startedAt !== null && record.filledAt === null ? null : undefined;
 }
 
 /** A merge of one of a ticket's pull requests, on its row. Never throws. */

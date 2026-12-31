@@ -1,5 +1,5 @@
 import path from "node:path";
-import { CLAUDE_PLAN_ENV, TASK_KINDS, isRecord, suiteOf, type ClaudePlan, type TaskClaimsKind } from "@autopilot/core";
+import { CLAUDE_PLAN_ENV, TASK_KINDS, isRecord, suiteOf, trustHandedClaudeModels, type ClaudePlan, type TaskClaimsKind } from "@autopilot/core";
 import { GitHubRepo } from "@autopilot/connectors/github";
 import { claudeChoiceOf } from "./claude";
 import { ClaudeAccess, claudeCheck } from "./claude-access";
@@ -63,6 +63,10 @@ function identity(env: NodeJS.ProcessEnv, name: "AGENT" | "REVIEWER" | "SCANNER"
 }
 
 async function main(): Promise<number> {
+  // Every model the control function hands this task is Claude's, whether or not this build knows
+  // it: one an admin added in Settings, Models gets its reviews, and settings naming it are read
+  // whole (core's claude.ts). For every mode and every step, so before anything else.
+  trustHandedClaudeModels();
   const env = process.env;
   const runToken = env.AUTOPILOT_RUN_TOKEN ?? "";
   const controlUrl = (env.AUTOPILOT_CONTROL_URL ?? "").replace(/\/+$/, "");

@@ -78,11 +78,14 @@ export function NextStep({
   runs,
   now,
   onStarted,
+  reviewer = false,
 }: {
   ticket: TicketRuns["ticket"];
   runs: Resource<TicketRuns>;
   now?: number;
   onStarted: (already: boolean) => void;
+  /** One of the ticket's reviewers reads it: what it waits for, and nothing to answer or try again. */
+  reviewer?: boolean;
 }) {
   const feature = useResource(featureKey(ticket.key), (signal) => getFeature(ticket.key, signal), { refreshMs: REFRESH_MS });
   const step = stepOf(feature.data);
@@ -113,31 +116,45 @@ export function NextStep({
   };
   return (
     <Card
-      title={TITLE[step.kind]}
+      title={reviewer && (step.kind === "session" || step.kind === "answer") ? "Claude needs the ticket's person" : TITLE[step.kind]}
       tone={step.kind === "stopped" || step.kind === "review" || step.kind === "fix" ? "plain" : "tint"}
       end={<DataAge at={feature.data?.generatedAt ?? null} failed={feature.error !== null} now={clock} />}
     >
       <div className="run-next">
         {step.kind === "session" && (
           <>
-            <p>
-              {step.plan
-                ? "Claude's plan waits for your OK. The run starts again once it has it."
-                : "Claude asked, and waits for your answer. The run starts again once it has it."}
-              {" It is taken on the ticket's page, and at the end of the last run's stream below."}
-            </p>
-            {to(step.plan ? "Review the plan" : "Answer", "primary")}
+            {reviewer ? (
+              <p>
+                {step.plan
+                  ? "Claude's plan waits for the ticket's person's OK. The run starts again once it has it."
+                  : "Claude asked, and waits for the ticket's person's answer. The run starts again once it has it."}
+              </p>
+            ) : (
+              <>
+                <p>
+                  {step.plan
+                    ? "Claude's plan waits for your OK. The run starts again once it has it."
+                    : "Claude asked, and waits for your answer. The run starts again once it has it."}
+                  {" It is taken on the ticket's page, and at the end of the last run's stream below."}
+                </p>
+                {to(step.plan ? "Review the plan" : "Answer", "primary")}
+              </>
+            )}
           </>
         )}
         {step.kind === "answer" && (
           <>
-            <p>The last run stopped to ask. Autopilot starts again once it has the answer.</p>
+            <p>
+              {reviewer
+                ? "The last run stopped to ask. Autopilot starts again once the ticket's person answers."
+                : "The last run stopped to ask. Autopilot starts again once it has the answer."}
+            </p>
             <ol className="feature-questions run-next__questions">
               {step.questions.map((question) => (
                 <li key={question}>{question}</li>
               ))}
             </ol>
-            {step.here ? (
+            {reviewer ? null : step.here ? (
               to("Answer", "primary")
             ) : (
               <p>
@@ -156,7 +173,7 @@ export function NextStep({
         {step.kind === "stopped" && (
           <>
             <p className="run-quiet">{`Stopped: ${step.why}`}</p>
-            {step.retry && (
+            {step.retry && !reviewer && (
               <PostForm
                 optional
                 label="Anything Claude should know? (optional)"

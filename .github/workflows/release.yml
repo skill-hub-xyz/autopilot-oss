@@ -8,7 +8,11 @@ name: Release
 # - a GitHub release with short notes: how to run it, the images and the chart.
 #
 # <owner> is this repository's owner, so a fork publishes to its own namespace. Each package is
-# linked to this repository by its org.opencontainers.image.source, and takes its visibility.
+# linked to this repository by its org.opencontainers.image.source, and takes its access from it,
+# but not its visibility: GitHub makes a new package private, and its API cannot change that. So
+# before the GitHub release is made, each versioned image and the chart are pulled signed out, as
+# anyone would; a package nobody can pull stops the release, naming the one-time step that makes
+# it public (CONTRIBUTING.md, Releasing).
 #
 # Started by a pushed tag v<version>, which must be the version docker-compose.yml and the chart
 # (deploy/helm/autopilot/Chart.yaml) already name:
@@ -36,8 +40,8 @@ concurrency:
 jobs:
   version:
     name: Check the version
-    # Only from a public repository: each package takes its repository's visibility, and a release
-    # is for anyone to pull. By hand, only from the default branch: what it publishes becomes latest.
+    # Only from a public repository: a release is for anyone to pull. By hand, only from the
+    # default branch: what it publishes becomes latest.
     if: >-
       !github.event.repository.private &&
       (github.event_name == 'push' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
@@ -216,9 +220,49 @@ jobs:
           helm push "$RUNNER_TEMP/autopilot-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
           helm show chart "oci://ghcr.io/$OWNER/charts/autopilot" --version "$VERSION"
 
+  # What the release notes tell people to run, pulled as anyone pulls it: with no token that could
+  # read a package (permissions: {}), and an empty Docker and Helm configuration of its own. A
+  # package GitHub made private stops the release here, before any install command is announced.
+  pullable:
+    name: Check anyone can pull it
+    needs: [version, images, chart]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Pull each image and the chart, signed out
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          OWNER: ${{ needs.version.outputs.owner }}
+          OWNER_KIND: ${{ github.event.repository.owner.type }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/signed-out/docker" HELM_REGISTRY_CONFIG="$RUNNER_TEMP/signed-out/helm/registry.json"
+          mkdir -p "$DOCKER_CONFIG" "$(dirname "$HELM_REGISTRY_CONFIG")"
+          echo '{}' > "$DOCKER_CONFIG/config.json"
+          echo '{}' > "$HELM_REGISTRY_CONFIG"
+          if [ "$OWNER_KIND" = Organization ]; then packages="https://github.com/orgs/$OWNER/packages"; else packages="https://github.com/$OWNER?tab=packages"; fi
+          # A few tries each, so that a registry slow to answer is not taken for a private package.
+          pulls() {
+            for _ in 1 2 3; do
+              if "$@" > /dev/null; then return 0; fi
+              sleep 10
+            done
+            return 1
+          }
+          private=""
+          for name in web api worker; do
+            pulls docker buildx imagetools inspect "ghcr.io/$OWNER/autopilot-$name:$VERSION" || private="$private autopilot-$name"
+          done
+          pulls helm show chart "oci://ghcr.io/$OWNER/charts/autopilot" --version "$VERSION" || private="$private charts/autopilot"
+          for package in $private; do
+            echo "::error::$package $VERSION cannot be pulled without signing in: GitHub makes a new package private, even for a public repository. Once, for each such package: open it in $packages, then Package settings, Danger Zone, Change visibility, Public (CONTRIBUTING.md, Releasing). Then re-run this release's failed jobs."
+          done
+          [ -z "$private" ]
+
   release:
     name: Make the GitHub release
-    needs: [version, images, chart]
+    needs: [version, images, chart, pullable]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

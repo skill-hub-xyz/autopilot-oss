@@ -1,10 +1,13 @@
 import {
   planIdOf,
+  currentRunSkills,
   CLAUDE_TOKEN_ROUTE,
   COMMIT_SHA,
   HISTORY_LIMITS,
   MAX_REQUESTED,
   MAX_REQUESTED_CHARS,
+  REQUESTED_WIDE,
+  type RequestedTakes,
   repositories,
   RUN_STATUSES,
   WORKER_END_REASONS,
@@ -25,6 +28,7 @@ import {
   repoByKey,
   repoAskOf,
   repoChoiceOf,
+  readPendingAsk,
   MAX_CANDIDATE_WHY,
   MAX_REPOSITORIES,
   RUN_ID,
@@ -48,12 +52,13 @@ import {
   type RunResult,
   type RunStatus,
 } from "@autopilot/core";
-import { HttpError } from "@autopilot/connectors/http";
+import { refusedByLinear } from "@autopilot/connectors/linear";
 import type { LinearComment } from "@autopilot/connectors/linear";
 import { baseFailures } from "./base-failures";
 import { readChain, type Chain } from "./chain";
 import { choiceFor, runSettingsOf } from "./claude-choice";
 import { safeReason } from "./errors";
+import { REFUSAL_SLOT } from "./own-notes";
 import { keepUsage } from "./usage-rollup";
 import { keepLiveReading, keepReadings } from "./plan-limit";
 import { keepRunEnd, type EndFacts } from "./run-record";
@@ -69,6 +74,7 @@ import {
   isCut,
   mentionsRun,
   planComment,
+  planShortComment,
   pullOverComment,
   readNote,
   readNotes,
@@ -77,7 +83,9 @@ import {
   saysEnded,
   saysReported,
   saysStartsAgain,
+  sinceStartOver,
   startedComment,
+  startedOverSince,
   withSignInWithinReach,
   withUsage,
 } from "./messages";
@@ -90,14 +98,33 @@ import { keepRunExplanation } from "./tasks/run-explanation";
 import { keepRunReview } from "./tasks/run-review";
 import { runSkillsFor } from "./skill-settings";
 import { keptCopyValue } from "./skill-imports";
-import { alertStop } from "./web/alerts/moments";
+import { alertOnce, alertStop } from "./web/alerts/moments";
+import { releasePostLease, takePostLease } from "./web/development/posts";
+import { continuesRequest } from "./web/development/features";
 import { handlePullCheck } from "./web/security/pull-check";
-import { contactOf, questionsAlert, sendAlert } from "./web/alerts/push";
+import { contactOf, questionsAlert } from "./web/alerts/push";
 import { screenshotUploads } from "./web/runs/screenshots";
 import { SESSION_ROUTES, openPending, readParkedAnswer, sessionCall } from "./web/runs/sessions";
 import { archiveUpload, transcriptUpload } from "./web/runs/upload";
 import { toolsForRepo } from "./web/settings/provide";
 import { runOwnToken, taskOwnToken } from "./web/team/claude-token";
+import { openRunPull } from "./run-pull";
+import { linkedTickets, otherRepositories, repositoryRead, ticketLookup } from "./run-context";
+import { ticketFilesRoute } from "./ticket-files";
+
+/** The 403 of a lookup and of a read for anything but a coding run. */
+const LOOKS_UP = "only a coding run looks up other tickets";
+const READS_OTHERS = "only a coding run reads other repositories";
+const FETCHES_FILES = "only a coding run is given a ticket's files";
+
+/** The body as JSON; null when it is not: the route's refusal then says what it takes, in words. */
+function bodyOrNull(request: HttpRequest): unknown {
+  try {
+    return JSON.parse(request.rawBody.toString("utf8")) as unknown;
+  } catch {
+    return null;
+  }
+}
 
 /** How much of another part's change a coding run is shown. */
 export const MAX_OTHER_DIFF_CHARS = 60_000;
@@ -118,6 +145,12 @@ export const MAX_OTHER_DIFF_CHARS = 60_000;
  * the worker's own result, once. Whoever looked at the task may have looked a moment early.
  * That holds until another run starts on the ticket. A result that comes after that is late:
  * the ticket has been planned, or worked on, again.
+ *
+ * A run that began before the ticket's newest start over (named before it, or launched from a
+ * reading of the ticket before it, by its token's count) is over for the ticket, whatever else
+ * the ticket says of it: every call is refused, and a result it hands in is kept with the run (its
+ * record, what it used) and written nowhere on the ticket. The look that decides it and the
+ * result's writes hold the lease on the ticket's posts, under which a start over is written.
  */
 export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<HttpResponse> {
   const secrets = await deps.secrets();
@@ -137,6 +170,9 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
     if (request.path === "/runs/review") return json(403, { error: "only a coding run reviews its pull request" });
     if (request.path === "/runs/base-failures") return json(403, { error: "only a coding run tests its change" });
     if (request.path === "/runs/skill-copy") return json(403, { error: "only a coding run is given imported skills" });
+    if (request.path === "/runs/ticket") return json(403, { error: LOOKS_UP });
+    if (request.path === "/runs/repository") return json(403, { error: READS_OTHERS });
+    if (request.path === "/runs/files") return json(403, { error: FETCHES_FILES });
     // A test of a person's own Claude token, while it is the one they started (claude-token.ts).
     if (request.path === CLAUDE_TOKEN_ROUTE) return await taskOwnToken(deps, task);
     return await handleTaskRoute(request.path as SecurityTaskRoute, task, token, request, deps);
@@ -161,7 +197,15 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
   const linear = await deps.linear();
   const said = await linear.commentBodies(claims.issueId);
   const reported = said.some((body) => saysReported(body, claims.runId));
-  if (reported || said.some((body) => saysEnded(body, claims.runId))) {
+  // A run that began before the ticket's newest start over is over for the ticket, whatever the
+  // ticket says of it: a result it hands in is kept with the run, and nothing else is taken. So is
+  // one whose launch read the ticket before it, by the count its token carries, wherever its notes fell.
+  const startedOver = startedOverSince(said, runsTiedTo(claims), claims.startOvers);
+  if (startedOver) {
+    if (request.path !== "/runs/result") return json(409, { error: "this run has ended" });
+    // Sent again, one the ticket had before: it went through, and what followed it is the past's.
+    if (reported) return json(200, { ok: true, repeated: true });
+  } else if (reported || said.some((body) => saysEnded(body, claims.runId))) {
     if (request.path !== "/runs/result") return json(409, { error: "this run has ended" });
     if (reported) {
       // A worker that asks twice because the first answer was lost is told it went through.
@@ -188,7 +232,9 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
         description: issue.description,
         url: issue.url,
       };
-      if (isPlanClaims(claims) || !target) return await planInput(claims, ticket, said, deps);
+      // A ticket started over is told nothing from before that: its check, plan and history are made anew.
+      const fresh = sinceStartOver(said);
+      if (isPlanClaims(claims) || !target) return await planInput(claims, ticket, fresh, deps);
 
       let plan: PartOfPlan | undefined;
       if (claims.plan) {
@@ -208,18 +254,29 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
       const pickUp = await pickUpFor(claims, deps);
       // The settings read once as the run started, and kept with it (claude-choice.ts). A run
       // started before they were kept: the repository's settings for skills and the ticket's
-      // pick (skill-settings.ts), or, picking a session up, the skills that session's run went by.
+      // pick (skill-settings.ts), or, picking a session up, the skills that session's run went by,
+      // as a new start takes them (an earlier model is the one that took its place).
       const own = await runSettingsOf(deps, claims);
       const skills =
-        own?.skills ?? pickUp.skills ?? (await runSkillsFor(deps, repoFullName(target), (await choiceFor(deps, claims.issueKey)).skill));
+        own?.skills ??
+        (pickUp.skills ? currentRunSkills(pickUp.skills) : await runSkillsFor(deps, repoFullName(target), (await choiceFor(deps, claims.issueKey)).skill));
       const settingsOf = own?.of ?? (pickUp.skills && claims.resumes ? claims.resumes : undefined);
       // Why the run before is not gone on from, when it is a coding run's that left something:
       // the run's page says so as it starts afresh.
-      const notPicked = claims.resumes ? undefined : whyNotPickedUp(before(said, claims.runId), claims.repo, claims.branch, claims.continues);
-      // The ticket's history, whether the run goes on from a session or starts afresh.
+      const notPicked = claims.resumes ? undefined : whyNotPickedUp(before(fresh, claims.runId), claims.repo, claims.branch, claims.continues);
+      // The ticket's history, whether the run goes on from a session or starts afresh: from its
+      // newest start over on, when a person started it over.
       const history = await historyFor(
         deps.ui.runs.sessions ?? null,
-        { ticket: claims.issueKey, runId: claims.runId, title: issue.title, description: issue.description, said, now: deps.now() },
+        {
+          ticket: claims.issueKey,
+          runId: claims.runId,
+          title: issue.title,
+          description: issue.description,
+          said: fresh,
+          now: deps.now(),
+          ...(fresh.length < said.length ? { since: runsNamed(fresh) } : {}),
+        },
         deps,
       );
       // A run that adds to its pull request is told what people asked of it since: the
@@ -229,8 +286,12 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
           ? {}
           : {
               continues: claims.continues,
-              requested: requestedChanges(await linear.comments(claims.issueId), target, claims.continues),
+              requested: requestedChanges(await linear.comments(claims.issueId), target, claims.continues, requestedTakesOf(request.rawBody)),
             };
+      // What the run may find out beyond its repository (run-context.ts): the tickets linked to its
+      // own, and the other repositories it may read. A list that cannot be read is left out.
+      const linked = await linkedTickets(deps, claims);
+      const others = otherRepositories(target);
       const input: RunInput = {
         runId: claims.runId,
         issue: ticket,
@@ -255,9 +316,23 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
         skills,
         ...(settingsOf ? { settingsOf } : {}),
         ...(own?.picked ? { authorPicked: true as const } : {}),
+        ...(linked ? { linked } : {}),
+        ...(others.length > 0 ? { others } : {}),
       };
       return json(200, input);
     }
+
+    // Another ticket's card, and a read of another repository (run-context.ts): a coding run's, while it goes.
+    case "/runs/ticket":
+      if (isPlanClaims(claims) || !target) return json(403, { error: LOOKS_UP });
+      return await ticketLookup(claims, bodyOrNull(request), deps);
+    case "/runs/repository":
+      if (isPlanClaims(claims) || !target) return json(403, { error: READS_OTHERS });
+      return await repositoryRead(claims, target, bodyOrNull(request), deps);
+    // A ticket's pictures and files, signed for the runner to download (ticket-files.ts): a coding run's.
+    case "/runs/files":
+      if (isPlanClaims(claims) || !target) return json(403, { error: FETCHES_FILES });
+      return await ticketFilesRoute(claims, bodyOrNull(request), deps);
 
     case "/runs/token": {
       // A planning run pushes nothing, so there is no token for it to fetch.
@@ -266,6 +341,11 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
       if (!granted) return json(409, { error: "the GitHub App is not installed" });
       return json(200, granted.access);
     }
+
+    case "/runs/pull":
+      // The run's pull request, opened in the name of the run's person where Autopilot can (run-pull.ts).
+      if (isPlanClaims(claims) || !target) return json(403, { error: "a planning run opens no pull request" });
+      return await openRunPull(claims, target, request, deps);
 
     case "/runs/result": {
       let body: unknown;
@@ -278,10 +358,14 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
       if (typeof result === "string") return json(400, { error: result });
 
       // A worker told to stop before it had a pull request does not know who told it. ECS
-      // does: a stop AWS made, and not a person, starts the run again by itself (restart.ts).
-      const byAws = isCut(result) && causeOf(await taskStateOf(said, claims.runId, deps)) === "aws";
+      // does: a stop AWS made, and not a person, starts the run again by itself (restart.ts). So
+      // does a self-hosted install's own stop, as it is stopped or upgraded.
+      const cause = isCut(result) ? causeOf(await taskStateOf(said, claims.runId, deps)) : null;
+      const byAws = cause === "aws" || cause === "install";
+      /** Who the stop's line names: AWS, or the install itself. */
+      const stoppedBy = cause === "install" ? ("install" as const) : byAws;
       let comes = byAws
-        ? againOf("aws", claims.runId, said, claims.issueId, publicBaseUrl(request, deps.publicBaseUrl) !== null)
+        ? againOf(cause!, claims.runId, said, claims.issueId, publicBaseUrl(request, deps.publicBaseUrl) !== null)
         : "no";
       // Nothing starts by itself on a ticket that is over in Linear, and the note does not say so.
       if (comes === "again" && (await ticketIsOver(deps, claims.issueId))) comes = "no";
@@ -305,17 +389,18 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
                     ? pickRepoLine
                     : answerInTicketLine
                   : undefined,
-              byAws,
+              stoppedBy,
             );
       } else {
         const chain = claims.plan
           ? readChain(said, secrets.runTokenKey, claims.issueId, claims.plan.runId)
           : null;
-        if (chain) late = await startNote(claims, chain, said, deps);
+        // Written just before the result, as the result is: see below.
+        if (chain) late = lateStartNote(claims, chain, said);
         goesOn =
           (claims.plan !== undefined && chain !== null && claims.plan.part + 1 < chain.parts.length) ||
           claims.continues !== undefined ||
-          readNotes(said).some((note) => note?.kind === "pr_opened");
+          readNotes(sinceStartOver(said)).some((note) => note?.kind === "pr_opened");
         const after =
           claims.plan && chain
             ? restOfPlanLine(
@@ -346,13 +431,13 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
               result,
               [token],
               [after, again, nudge].filter(Boolean).join("\n\n") || undefined,
-              byAws,
+              stoppedBy,
               // The bucket could not keep the session: the run's last save on the shared disk holds it.
               record !== null ? true : result.sharedKept === true ? "shared" : false,
             );
       }
       // What the run left for the ticket's next run is kept with the ticket, however it ended.
-      if (!isPlanClaims(claims) && result.notes !== undefined) {
+      if (!startedOver && !isPlanClaims(claims) && result.notes !== undefined) {
         await addToLedger(
           deps.ui.runs.sessions ?? null,
           claims.issueKey,
@@ -386,36 +471,63 @@ export async function handleRunRoute(request: HttpRequest, deps: Deps): Promise<
       // A repository check that could not tell the repository: its one question is kept as a
       // question left for later, as a session's is, so the ticket's page and Home show it with
       // the repositories as choices, and the answer starts the check again (sessions.ts).
-      if (isPlanClaims(claims) && result.status === "blocked" && (result.candidates ?? []).length > 0) {
+      if (!startedOver && isPlanClaims(claims) && result.status === "blocked" && (result.candidates ?? []).length > 0) {
         await keepRepoAsk(claims, result.candidates!, deps);
       }
-      try {
-        await linear.createComment(claims.issueId, comment);
-      } catch (error) {
-        // A plan's comment is the longest Autopilot writes, and Linear does not say how long
-        // a comment may be. If Linear refuses it, the ticket is told so in a short note:
-        // otherwise it would look as if it were still being planned. A failure that may pass
-        // is left to the worker, which asks again.
-        if (!result.plan || !refusedByLinear(error)) throw error;
-        const failed: RunResult = {
-          status: "failed",
-          summary: `The plan was made, but Linear did not take the comment that holds it, so nothing was started.\n\n${safeReason(error)}`,
-        };
-        // With what the run used: the run and ticket pages count it from this last note.
-        await linear.createComment(claims.issueId, withUsage(resultComment(claims, failed, [token]), result.usage ?? []));
-        return json(200, { ok: true, kept: false });
-      }
-      // A run that stopped to ask waits on a person: every browser that takes alerts is told.
-      // A session that paused with its question open told them when Claude asked.
+      // A plan's comment is the longest Autopilot writes, and Linear does not say how long a
+      // comment may be. If Linear refuses it, Linear is given a short note in its place, with
+      // what the run used. Autopilot's own record keeps the whole plan, which goes ahead: the
+      // short note says what was picked and that the plan is on the ticket's page (own-notes.ts).
+      // Without a record, the run and ticket pages count from this last note, nothing is started,
+      // as the short note says, and a failure that may pass is left to the worker, which asks again.
+      const short = !result.plan
+        ? undefined
+        : withUsage(
+            deps.ownNotes && isPlanClaims(claims)
+              ? planShortComment(planRecord(claims, result, [token]), REFUSAL_SLOT)
+              : resultComment(
+                  claims,
+                  { status: "failed", summary: `The plan was made, but Linear did not take the comment that holds it, so nothing was started.\n\n${REFUSAL_SLOT}` },
+                  [token],
+                ),
+            result.usage ?? [],
+          );
+      // The ticket is looked at again and written to with the lease on its posts held, as a start
+      // over is written (features.ts): none can come between this look and these writes. A run
+      // from before the newest start over has its result kept above, with the run, and nothing on
+      // the ticket. Busy for longer than the wait, the worker is told to send it again.
+      const keptWithRun = () => {
+        deps.recent.note("POST /runs/result", `run ${claims.runId} handed in its result after ${claims.issueKey} was started over: kept with the run, not on the ticket`);
+        return json(409, { error: "this run has ended" });
+      };
+      if (startedOver) return keptWithRun();
+      const wrote = await underPostLease(deps, claims.issueKey, async (): Promise<{ answer: HttpResponse } | { said: readonly string[] }> => {
+        const now = deps.ui.development.writes ? await linear.commentBodies(claims.issueId) : said;
+        if (startedOverSince(now, runsTiedTo(claims), claims.startOvers)) return { answer: keptWithRun() };
+        if (late) await linear.createComment(claims.issueId, late);
+        try {
+          await linear.createComment(claims.issueId, comment, short !== undefined ? { short } : undefined);
+        } catch (error) {
+          if (deps.ownNotes || short === undefined || !refusedByLinear(error)) throw error;
+          await linear.createComment(claims.issueId, short.replace(REFUSAL_SLOT, safeReason(error)));
+          return { answer: json(200, { ok: true, kept: false }) };
+        }
+        return { said: now };
+      });
+      if (wrote === null) return json(503, { error: "another post to this ticket is on its way: send the result again" });
+      if ("answer" in wrote) return wrote.answer;
+      // A run that stopped to ask waits on a person: every browser that takes alerts is told,
+      // once, and tried again when it does not go out (alertOnce). A session that paused with its
+      // question open told them when Claude asked.
       if (result.status === "blocked" && result.paused !== true) {
         const asked = questionsIn(comment);
-        if (asked.length > 0) await sendAlert(deps, questionsAlert(claims.runId, claims.issueKey, asked), contactOf(request, deps));
+        if (asked.length > 0) await alertOnce(deps, questionsAlert(claims.runId, claims.issueKey, asked), contactOf(request, deps));
       }
       // A run that stopped without asking, for good, waits on a person too: they are told, once.
       await alertStop(deps, { ticketKey: claims.issueKey, comment, goesOn }, contactOf(request, deps));
       // The ticket has the result now. If the next part cannot be handed on, the worker is
       // told so and asks again: see above.
-      await handOn(claims, [...said, ...(late ? [late] : []), comment], request, deps);
+      await handOn(claims, [...wrote.said, ...(late ? [late] : []), comment], request, deps);
       return json(200, { ok: true });
     }
 
@@ -553,28 +665,47 @@ async function sessionCallOf(request: HttpRequest, claims: CodeClaims, deps: Dep
  * `chain` is the ticket's newest plan, and the run's own. A run of a plan that has been
  * replaced gets no such note: after the newer plan it would read as a part of that one.
  *
- * Returns the note when it wrote one.
+ * Returns the note when one is to be written; the result's route writes it, just before the result.
  */
-async function startNote(
-  claims: CodeClaims,
-  chain: Chain,
-  said: readonly string[],
-  deps: Deps,
-): Promise<string | null> {
+function lateStartNote(claims: CodeClaims, chain: Chain, said: readonly string[]): string | null {
   if (!claims.plan) return null;
   const noted = said.some((body) => {
     const note = readNote(body);
     return note?.kind === "part_started" && note.runId === claims.runId;
   });
   if (noted) return null;
-  const late = startedComment({
+  return startedComment({
     repo: claims.repo,
     branch: claims.branch,
     runId: claims.runId,
     part: { part: claims.plan.part + 1, of: chain.parts.length },
   });
-  await (await deps.linear()).createComment(claims.issueId, late);
-  return late;
+}
+
+/**
+ * The runs a run's token ties it to: its own, the plan it does a part of, and the run whose
+ * session it picks up. When any of them began before the ticket's newest start over, so did this
+ * one: after a start over nothing is carried on from before it (sinceStartOver in messages.ts).
+ */
+function runsTiedTo(claims: RunClaims): string[] {
+  if (isPlanClaims(claims)) return [claims.runId];
+  return [claims.runId, ...(claims.plan ? [claims.plan.runId] : []), ...(claims.resumes ? [claims.resumes] : [])];
+}
+
+/**
+ * `work`, with the lease on the ticket's posts held (web/development/posts.ts). Null when another
+ * holds it for longer than the wait. Without a bucket there is no lease, and no start over either.
+ */
+async function underPostLease<T>(deps: Deps, ticketKey: string, work: () => Promise<T>): Promise<T | null> {
+  const writes = deps.ui.development.writes;
+  if (!writes) return await work();
+  const lease = await takePostLease(deps, writes, ticketKey);
+  if (!lease) return null;
+  try {
+    return await work();
+  } finally {
+    await releasePostLease(deps, writes, lease);
+  }
 }
 
 /**
@@ -584,10 +715,19 @@ async function startNote(
  * only its comments can be that note: a person's copy of one moves nothing. After it, every
  * comment counts but one that begins like Autopilot's notes: a person's own comment in Linear,
  * and the web app's Request changes, which it posts with Autopilot's key. The newest
- * MAX_REQUESTED of them, each cut to MAX_REQUESTED_CHARS. They are untrusted: the worker shows
- * them to the agent as data.
+ * MAX_REQUESTED of them, each cut to what the worker takes of one (`takes`, requestedTakesOf).
+ * A worker that takes more than MAX_REQUESTED texts is also given, where the oldest of those is
+ * a later part of a request for changes posted as several, the parts before it back to the
+ * request's first, as the thread joins them (continuesRequest): a request is never cut in its
+ * middle, and its first part holds the person's words and the worst findings. At most
+ * `takes.texts` in all. They are untrusted: the worker shows them to the agent as data.
  */
-export function requestedChanges(comments: readonly LinearComment[], target: RepoTarget, pull: number): string[] {
+export function requestedChanges(
+  comments: readonly LinearComment[],
+  target: RepoTarget,
+  pull: number,
+  takes: Readonly<RequestedTakes> = EVERY_WORKER,
+): string[] {
   let from = -1;
   for (let i = comments.length - 1; i >= 0 && from < 0; i--) {
     const comment = comments[i]!;
@@ -598,20 +738,39 @@ export function requestedChanges(comments: readonly LinearComment[], target: Rep
     if (link && link.owner === target.owner && link.name === target.name && link.number === pull) from = i;
   }
   if (from < 0) return [];
-  return comments
+  const asked = comments
     .slice(from + 1)
-    .map((comment) => comment.body.trim())
-    .filter((body) => body !== "" && !body.startsWith(NOTE_MARKER))
-    .slice(-MAX_REQUESTED)
-    .map((body) => head(body, MAX_REQUESTED_CHARS));
+    .map((comment) => ({ ...comment, body: comment.body.trim() }))
+    .filter((comment) => comment.body !== "" && !comment.body.startsWith(NOTE_MARKER));
+  let start = Math.max(0, asked.length - MAX_REQUESTED);
+  while (start > 0 && asked.length - start < takes.texts && continuesRequest(asked[start]!, asked[start - 1]!)) start--;
+  return asked.slice(start).map((comment) => head(comment.body, takes.chars));
 }
 
-/** True when Linear answered and said no. False for a failure that may pass: a timeout, a 5xx, a 429. */
-function refusedByLinear(error: unknown): boolean {
-  if (error instanceof HttpError) {
-    return error.status >= 400 && error.status < 500 && error.status !== 429;
+/** What every worker takes of what people asked: a worker from before workers said what they take is given no more. */
+const EVERY_WORKER: Readonly<RequestedTakes> = { texts: MAX_REQUESTED, chars: MAX_REQUESTED_CHARS };
+
+/**
+ * What the worker takes of what people asked, as it said in the body of its POST /runs/input
+ * ({ requested: { texts, chars } }): the wider shape (REQUESTED_WIDE) when it said at least that
+ * much, and never more, whatever it said. A body that is missing (a worker from before workers
+ * said), does not read, or says less: what every worker takes, exactly as before.
+ */
+export function requestedTakesOf(body: Buffer): Readonly<RequestedTakes> {
+  let said: unknown;
+  try {
+    said = JSON.parse(body.toString("utf8"));
+  } catch {
+    return EVERY_WORKER;
   }
-  return error instanceof Error && error.message.startsWith("Linear: ");
+  const takes = isRecord(said) ? said.requested : undefined;
+  const wide =
+    isRecord(takes) &&
+    typeof takes.texts === "number" &&
+    typeof takes.chars === "number" &&
+    takes.texts >= REQUESTED_WIDE.texts &&
+    takes.chars >= REQUESTED_WIDE.chars;
+  return wide ? REQUESTED_WIDE : EVERY_WORKER;
 }
 
 /**
@@ -762,6 +921,11 @@ export async function planAccess(
 }
 
 /** What a planning run gets: the ticket, and what it reads the repositories with. */
+/** The runs the notes name: those a ticket started over has had since. */
+function runsNamed(said: readonly string[]): Set<string> {
+  return new Set(readNotes(said).flatMap((note) => (note ? [note.runId] : [])));
+}
+
 async function planInput(
   claims: RunClaims,
   ticket: RunInput["issue"],
@@ -779,12 +943,17 @@ async function planInput(
  * Keeps the check's question as its run's question left for later (core's repoAskOf), the way a
  * session's is kept: the ticket's page shows it with AskCard, Home under Needs you, and the
  * answer starts the ticket's next run (answerParked in sessions.ts). Best effort: without it the
- * ticket still shows the question as text, answered there as any run's questions are.
+ * ticket still shows the question as text, answered there as any run's questions are. A question
+ * that would not read as its readers read it is not kept: kept, every page would pass over it.
  */
 async function keepRepoAsk(claims: RunClaims, candidates: readonly RepoCandidate[], deps: Deps): Promise<void> {
   const sessions = deps.ui.runs.sessions ?? null;
   const ask = repoAskOf({ runId: claims.runId, ticket: claims.issueKey, candidates, nowMs: deps.now() });
   if (!sessions || ask === null) return;
+  if (readPendingAsk(structuredClone(ask)) === null) {
+    deps.recent.note("POST /runs/result", `the repository question of run ${claims.runId} does not read as a question, so it was not kept`);
+    return;
+  }
   try {
     await openPending(sessions, claims.runId, ask);
     deps.recent.note("POST /runs/result", `run ${claims.runId} asks which repository ${claims.issueKey} needs`);

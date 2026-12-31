@@ -1,7 +1,7 @@
 import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { signHandoff, signSession, type SetupProgress } from "@autopilot/core";
+import { setRepositories, signHandoff, signSession, type RepoTarget, type SetupProgress } from "@autopilot/core";
 import type { SeenRepository } from "@autopilot/core/security";
 import { KeyedSecret } from "@autopilot/connectors/aws-sm";
 import { parseSecrets } from "../src/config";
@@ -23,6 +23,7 @@ import { ATTEMPT_COOKIE, PLAIN_ATTEMPT_COOKIE } from "../src/signin";
 import { configStore } from "../src/store";
 import { credentialChecks } from "../src/web/settings/connector-checks";
 import { CONNECTORS_KEY } from "../src/web/settings/connector-config";
+import { teamOrg } from "../src/web/team/members";
 import type { ConditionalObjects } from "../src/web/settings/lease";
 import { NOW, RUN_KEY, checkedKey, http, httpEvent, noted, securityPortWith, setup, taggedObjects } from "./world";
 
@@ -577,6 +578,39 @@ describe("the first admin, and the end of setup", () => {
     expect(await s.call("POST", "/api/setup/finish", { code: s.code() }, asAdmin)).toMatchObject({ status: 409, body: { error: "setup is done" } });
     expect((await signIn(s, OTHER, s.code())).status).toBe(403);
     expect(s.deps.env.web).toEqual({ state: "on", config: { origin: ADDRESS, adminIds: [PERSON.id] } });
+  });
+});
+
+describe("the organization whose members may sign in", () => {
+  const repo = (owner: string, name: string): RepoTarget => ({ prefix: null, owner, name, key: name, kind: "other", what: `The ${owner}/${name} repository`, protected: [] });
+  afterEach(() => setRepositories([]));
+
+  it("is the account the App setup made belongs to, however the repositories are ordered or replaced", async () => {
+    const s = scene();
+    await makeTheApp(s);
+    setRepositories([repo("other-org", "tools"), repo("example-org", "api")]);
+    expect(await teamOrg(s.deps)).toBe("example-org");
+    setRepositories([]);
+    expect(await teamOrg(s.deps)).toBe("example-org");
+    // Its id unreadable for a moment: still the App setup made.
+    const secrets = s.deps.secrets;
+    s.deps.secrets = async () => {
+      throw new Error("Secrets Manager is throttled");
+    };
+    expect(await teamOrg(s.deps)).toBe("example-org");
+    // Another App put in its place in Settings: setup no longer knows the install's App, and the repositories say, as before.
+    s.deps.secrets = async (options) => ({ ...(await secrets(options)), githubAppId: "11111" });
+    setRepositories([repo("other-org", "tools"), repo("example-org", "api")]);
+    expect(await teamOrg(s.deps)).toBe("other-org");
+  });
+
+  it("is the first repository's owner where the install was set up without setup, as production is", async () => {
+    const s = scene({ app: true });
+    await s.call("GET", "/health");
+    setRepositories([]);
+    expect(await teamOrg(s.deps)).toBe("");
+    setRepositories([repo("other-org", "tools"), repo("example-org", "api")]);
+    expect(await teamOrg(s.deps)).toBe("other-org");
   });
 });
 

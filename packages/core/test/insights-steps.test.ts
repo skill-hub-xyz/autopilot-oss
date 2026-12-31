@@ -117,6 +117,21 @@ describe("the fold of a run's events into its steps", () => {
     expect(folded.steps[3]!.by).toBeUndefined();
   });
 
+  it("counts an ask Autopilot answered by itself as Claude's time, never a person's wait", () => {
+    const folded = foldSteps(
+      run(
+        start(),
+        { at: 5, phase: 1, kind: "ask", title: "Claude Code asked 1 question", ask: { askId: "ask-1", kind: "questions" } },
+        { at: 5, phase: 1, kind: "answer", title: "Autopilot took Claude's recommended answers", askId: "ask-1", by: "Autopilot", auto: true },
+        { at: 20, phase: 2, kind: "ask", title: "Asked for approval of the plan", ask: { askId: "ask-2", kind: "plan" } },
+        { at: 21, phase: 2, kind: "answer", title: "Autopilot approved the plan", askId: "ask-2", by: "Autopilot", verdict: "approved", auto: true },
+        { at: 40, kind: "end", title: "Opened a pull request" },
+      ),
+    );
+    expect(folded.steps.every((step) => step.k === "claude")).toBe(true);
+    expect(folded.steps.some((step) => step.by !== undefined || step.verdict !== undefined)).toBe(false);
+  });
+
   it("orders events by their numbers, and goes on past a lost line", () => {
     const events = run(
       start(),
@@ -264,6 +279,14 @@ describe("the run's record for Insights", () => {
     expect(readRunRecord(JSON.parse(JSON.stringify(many)), RUN)!.answers).toHaveLength(RECORD_ANSWERS);
   });
 
+  it("keeps an answer Autopilot gave marked as its own", () => {
+    const answer = { askId: "ask-1", turn: "plan" as const, at: T0 + 6 * MIN, by: "Autopilot", verdict: "approved" as const, auto: true as const };
+    const answered = runAnswered(started(), RUN, answer)!;
+    expect(readRunRecord(JSON.parse(JSON.stringify(answered)), RUN)!.answers).toEqual([answer]);
+    const person = runAnswered(started(), RUN, { ...answer, askId: "ask-2", by: "dev-a", auto: undefined })!;
+    expect(readRunRecord(JSON.parse(JSON.stringify(person)), RUN)!.answers[0]!.auto).toBeUndefined();
+  });
+
   it("tells why a run ended from its result", () => {
     expect(endReasonOf({ status: "pr_opened", stopped: true })).toBe("pr_opened");
     expect(endReasonOf({ status: "blocked", reason: "question" })).toBe("question");
@@ -339,6 +362,63 @@ describe("the fold's stretches, whatever order things happen in", () => {
       ["limit", 20, 40],
       ["claude", 40, 50],
     ]);
+  });
+
+  it("ends a wait on the limit whose end was lost when later work shows, not at the run's end", () => {
+    // The wait from 20, its end lost; Codex reviews from 40, the checks from 55.
+    const folded = foldSteps(
+      run(
+        start(),
+        { at: 20, kind: "run", title: "Waiting for the Claude plan's usage limit to reset", step: "limit_start" },
+        { at: 40, phase: 5, kind: "run", title: "Asked Codex to review the pull request", step: "codex_start" },
+        { at: 50, phase: 5, kind: "review", title: "Codex approved the change", verdict: "approved", round: 1 },
+        { at: 55, phase: 6, kind: "run", title: "Waiting for the checks", step: "checks_start" },
+        { at: 65, phase: 6, kind: "run", title: "CI checks passed", step: "checks_pass" },
+        end(70),
+      ),
+    );
+    expect(folded.limits).toEqual([{ from: T0 + 20 * MIN, to: T0 + 40 * MIN }]);
+    expect(kinds(folded.steps.filter((step) => step.to !== undefined))).toEqual([
+      ["claude", 0, 20],
+      ["limit", 20, 40],
+      ["codex", 40, 50],
+      ["claude", 50, 55],
+      ["checks", 55, 65],
+      ["claude", 65, 70],
+    ]);
+  });
+
+  it("ends an open wait at each event that shows work went on, and at none that may come while it waits", () => {
+    const work: Parameters<typeof run>[number][] = [
+      { at: 30, kind: "ask", title: "Claude has a question", ask: { askId: "q1", kind: "questions" } },
+      { at: 30, phase: 5, kind: "review", title: "Codex asked for changes", verdict: "changes", round: 1 },
+      ...(["codex_start", "codex_none", "checks_start", "check_fix", "checks_pass", "checks_fail", "checks_end", "checks_left", "tests_fail", "tests_pass", "tests_left", "pr_opened"] as const).map((step) => ({
+        at: 30,
+        phase: 5,
+        kind: "run" as const,
+        title: step,
+        step,
+      })),
+    ];
+    for (const event of work) {
+      const folded = foldSteps(run(start(), { at: 10, kind: "run", title: "Waiting for the Claude plan's usage limit to reset", step: "limit_start" }, event, end(40)));
+      expect(folded.limits, event.step ?? event.kind).toEqual([{ from: T0 + 10 * MIN, to: T0 + 30 * MIN }]);
+    }
+    // While it waits: its own note again, a person's answer or message, anything the fold does not know.
+    const folded = foldSteps(
+      run(
+        start(),
+        { at: 5, kind: "ask", title: "Claude has a question", ask: { askId: "q1", kind: "questions" } },
+        { at: 10, kind: "run", title: "Waiting for the Claude plan's usage limit to reset", step: "limit_start" },
+        { at: 15, kind: "answer", title: "dev-one answered", askId: "q1", by: "dev-one" },
+        { at: 20, kind: "message", title: "dev-one wrote to Claude" },
+        { at: 22, kind: "run", title: "Collected the change" },
+        { at: 25, kind: "run", title: "Waiting for the Claude plan's usage limit to reset", step: "limit_start" },
+        { at: 40, kind: "run", title: "Carrying on: the usage limit has reset", step: "limit_end" },
+        end(50),
+      ),
+    );
+    expect(folded.limits).toEqual([{ from: T0 + 10 * MIN, to: T0 + 40 * MIN }]);
   });
 
   it("ends a review whose verdict was lost when the checks begin: Claude's fixes are not Codex's time", () => {

@@ -24,6 +24,13 @@ interface ClaimsBase extends TokenBase {
    * start (CLAUDE_TOKEN_ROUTE), and no other.
    */
   person?: number;
+  /**
+   * How many times the ticket had been started over when the run's launch read it (startOversIn
+   * in the control function's messages.ts). Once the ticket has been started over more times than
+   * this, the run began before its newest start over, and is over for the ticket, wherever its own
+   * notes fell. Left out by a token from before it was carried: such a run goes by its notes alone.
+   */
+  startOvers?: number;
 }
 
 /** A commit's full name: SHA-1 or SHA-256. */
@@ -206,7 +213,31 @@ export interface RunnerCheckClaims extends TokenBase {
   kind: "runner-check";
 }
 
+/**
+ * The check of a model an admin asked to add in Settings, Models: one small Claude Code call on
+ * that model, through the sign-in the runs use. The model's id is its input, from the control
+ * function. It names nothing else.
+ */
+export interface ModelCheckClaims extends TokenBase {
+  kind: "model-check";
+}
+
+/**
+ * The check of the order of tickets sent together ("Let Autopilot decide"): Claude Code reads the
+ * tickets, the tickets already in flight and the code of their repositories, and answers which
+ * must start after which. It reads and writes nothing else. Named by its batch (the batch's id);
+ * its input comes from the control function. `person`: the sender's own Claude token is used, as
+ * their runs use it, by GitHub's number for their account. Left out: the shared one.
+ */
+export interface QueueOrderClaims extends TokenBase {
+  kind: "queue-order";
+  batch: string;
+  person?: number;
+}
+
 export type TaskClaims =
+  | QueueOrderClaims
+  | ModelCheckClaims
   | RunnerCheckClaims
   | DraftClaims
   | ReviewClaims
@@ -219,7 +250,7 @@ export type TaskClaims =
   | SkillReadingClaims
   | PlanReadClaims;
 export type TaskClaimsKind = TaskClaims["kind"];
-export const TASK_KINDS: readonly TaskClaimsKind[] = ["draft", "review", "explain", "conflicts", "mcp-test", "connector-test", "scan", "advisories", "skill-reading", "plan-read", "runner-check"];
+export const TASK_KINDS: readonly TaskClaimsKind[] = ["draft", "review", "explain", "conflicts", "mcp-test", "connector-test", "scan", "advisories", "skill-reading", "plan-read", "runner-check", "model-check", "queue-order"];
 
 export const MIN_RUN_TOKEN_KEY_LENGTH = 32;
 
@@ -293,6 +324,8 @@ function isRunClaims(value: unknown): value is RunClaims {
   if (typeof value.exp !== "number" || !Number.isFinite(value.exp)) return false;
   const person = value.person;
   if (person !== undefined && !(typeof person === "number" && Number.isSafeInteger(person) && person > 0)) return false;
+  const overs = value.startOvers;
+  if (overs !== undefined && !(typeof overs === "number" && Number.isSafeInteger(overs) && overs >= 0)) return false;
 
   // A token is one kind or the other, never a mix that could be read both ways.
   if ("kind" in value) {
@@ -332,6 +365,8 @@ function isRunClaims(value: unknown): value is RunClaims {
   );
 }
 
+/** A batch of tickets sent together: 12 hex digits, as a run's id. */
+export const BATCH_ID = /^[0-9a-f]{12}$/;
 const REPO_NAME = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const SERVER_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** Keys that only a run token has. A task's token with one of them is no token at all. */
@@ -395,7 +430,15 @@ function isTaskClaims(value: unknown): value is TaskClaims {
       );
     case "advisories":
     case "runner-check":
+    case "model-check":
       return saysOnly(value, []);
+    case "queue-order":
+      return (
+        saysOnly(value, ["batch", "person"]) &&
+        typeof value.batch === "string" &&
+        BATCH_ID.test(value.batch) &&
+        (value.person === undefined || (typeof value.person === "number" && Number.isSafeInteger(value.person) && value.person > 0))
+      );
     case "plan-read":
       return saysOnly(value, ["person"]) && (value.person === undefined || (typeof value.person === "number" && Number.isSafeInteger(value.person) && value.person > 0));
     case "connector-test":

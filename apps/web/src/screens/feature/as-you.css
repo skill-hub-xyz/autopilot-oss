@@ -1,0 +1,18 @@
+/*
+ * Merges and Update branch in the reader's name (AsYou.tsx): a line and one button beside it,
+ * wrapping under it where there is no room.
+ */
+.as-you {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-12);
+}
+
+.as-you .caption {
+  margin: 0;
+}
+
+.as-you__failed {
+  color: var(--error-text);
+}

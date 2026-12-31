@@ -27,6 +27,8 @@ import { json, publicBaseUrl, type HttpRequest, type HttpResponse } from "./http
 import type { Deps } from "./ports";
 import { moveStamp } from "./stamp";
 import type { GitHubPerson } from "@autopilot/connectors/github";
+import type { UserGrant } from "@autopilot/connectors/github-user";
+import { dropGrant, keepGrant } from "./web/team/github-token";
 import { relink } from "./web/team/link";
 import { NO_LIST, entryOf, keepMember, keptMembers, teamOrg, type Entry } from "./web/team/members";
 import { changePeople, newPerson, type KeptEmails, type KeptPerson } from "./web/team/people";
@@ -35,13 +37,20 @@ import { changePeople, newPerson, type KeptEmails, type KeptPerson } from "./web
  * Signing in to the web app with a GitHub account, in three steps.
  *
  * 1. The web app's own page sends the browser here with a form, and from here it goes to
- *    GitHub.
+ *    GitHub, asking for `offline_access`: GitHub's permission for the person then comes as an
+ *    access token that ends in eight hours and a refresh token that ends in six months.
  * 2. GitHub sends it back with a code. The function trades the code for the person's
- *    identity and sends the browser on to the web app. GitHub's token for the person is used
- *    for that one question and then dropped: Autopilot never acts as the person.
- * 3. The web app calls for its session. Only an account on the list gets one.
+ *    identity and that permission, and sends the browser on to the web app. For a person who is
+ *    let in (the same check as step three's), the permission is kept in their own secret under
+ *    the people's prefix (web/team/github-token.ts), so that what they do from inside Autopilot
+ *    is theirs on GitHub; for anyone else it is dropped. It goes nowhere else: not into the
+ *    hand-off, the session, an address, a cookie, an answer, a note or a record. Keeping it can
+ *    fail without failing the sign-in: Settings then says it is not connected.
+ * 3. The web app calls for its session. Only an account on the list gets one; a permission kept
+ *    at step two for an account refused here is dropped.
  *
- * Nothing is stored. Three things tie the steps together:
+ * The session itself is kept nowhere: signing out is the browser forgetting it, and telling the
+ * function, which drops the person's GitHub permission. Three things tie the steps together:
  * - The browser's own word for which page sent the form at step one. Only the web app's page
  *   can begin a sign-in, so nobody else can begin one in a person's browser.
  * - A cookie the function signs. GitHub's answer is only taken from the browser that began
@@ -269,6 +278,9 @@ async function start(request: HttpRequest, deps: Deps, web: WebConfig): Promise<
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     code_challenge_method: "S256",
     allow_signup: "false",
+    // An expiring permission with a refresh token, whatever the App's own setting: Autopilot
+    // renews it while it acts for the person (web/team/github-token.ts).
+    scope: "offline_access",
   });
   return onward(`${AUTHORIZE}?${query.toString()}`, [
     attemptCookie(signAttempt({ state, verifier, challenge, exp }, setup.key), ATTEMPT_SECONDS, setup.plain),
@@ -307,22 +319,28 @@ async function finish(request: HttpRequest, deps: Deps, web: WebConfig): Promise
   // Only now is anyone outside asked anything: the browser has shown it began this sign-in.
   const client = await clientId(deps);
   if (!client) return stopped(503, NOT_SET_UP, web, clear);
-  const person = await deps.identifyPerson({
+  const found = await deps.identifyPerson({
     clientId: client,
     clientSecret: setup.clientSecret,
     code,
     redirectUri: setup.redirectUri,
     codeVerifier: attempt.verifier,
   });
-  if (!person) {
+  if (!found) {
     deps.recent.note("sign-in", "turned away: GitHub did not accept the code");
     return stopped(400, "GitHub did not accept this sign-in. Please try again.", web, clear);
   }
+  // The permission is held apart from here on, and only ever goes to the person's own secret.
+  const { grant, ...person } = found;
 
   if (!GITHUB_LOGIN.test(person.login)) {
     deps.recent.note("sign-in", "turned away: GitHub gave an account name that is not one");
     return stopped(400, "GitHub did not say who is signing in. Please try again.", web, clear);
   }
+
+  const avatarUrl =
+    person.avatarUrl && person.avatarUrl.startsWith(AVATAR_HOST) && person.avatarUrl.length <= 200 ? person.avatarUrl : null;
+  if (grant) await keepIfLetIn(deps, web, { id: person.id, login: person.login, avatarUrl }, grant);
 
   // Whether the account may come in is decided at step three, where the session is given.
   // This only says who signed in, to the browser that holds the secret behind the challenge.
@@ -332,10 +350,7 @@ async function finish(request: HttpRequest, deps: Deps, web: WebConfig): Promise
       id: person.id,
       login: person.login,
       name: person.name ? person.name.slice(0, 80) : null,
-      avatarUrl:
-        person.avatarUrl && person.avatarUrl.startsWith(AVATAR_HOST) && person.avatarUrl.length <= 200
-          ? person.avatarUrl
-          : null,
+      avatarUrl,
       challenge: attempt.challenge,
       exp: nowSeconds + HANDOFF_SECONDS,
       emails: emailsFor(person, setup.key),
@@ -345,6 +360,21 @@ async function finish(request: HttpRequest, deps: Deps, web: WebConfig): Promise
   // After "#": the browser keeps that part to itself and sends it to no server. While setup is
   // open, back to its page, where the first admin goes on.
   return redirect(`${web.origin}${afterSignIn(deps)}#handoff=${handoff}`, clear);
+}
+
+/**
+ * Keeps the person's GitHub permission when they are let in, by step three's own check, asked
+ * now: the permission exists only here, and must not travel to step three. Never fails the
+ * sign-in: when it cannot be kept, or GitHub cannot say who may come in, it is not kept.
+ */
+async function keepIfLetIn(deps: Deps, web: WebConfig, who: Pick<HandoffClaims, "id" | "login" | "avatarUrl">, grant: UserGrant): Promise<void> {
+  try {
+    const entry = await admit(deps, web, who);
+    if ("down" in entry || "refused" in entry) return;
+    await keepGrant(deps, who, grant);
+  } catch (error) {
+    deps.recent.note("sign-in", `could not keep ${who.login}'s GitHub permission: ${safeReason(error)}`);
+  }
 }
 
 function readBody(raw: Buffer): unknown {
@@ -392,7 +422,9 @@ export async function openSession(
   }
   if ("refused" in entry) {
     deps.recent.note("sign-in", `refused ${who.login}: ${REFUSED_WHY[entry.refused]}`);
-    return json(403, { error: "no access", login: who.login, org: teamOrg(), why: entry.refused });
+    // A permission step two kept is not kept for an account refused here.
+    await dropGrant(deps, who.id, who.login, "not let in");
+    return json(403, { error: "no access", login: who.login, org: await teamOrg(deps), why: entry.refused });
   }
   await signedIn(deps, who);
   // Their Linear account, matched from what GitHub and Linear say of them: never their own pick.
@@ -426,11 +458,11 @@ const REFUSED_WHY: Record<NoAccessWhy, string> = {
  * GitHub at once, so a person added a minute ago comes in, with the role they have now; they are
  * put in the kept list for their next calls. When GitHub cannot be asked, the kept list decides.
  */
-async function admit(deps: Deps, web: WebConfig, who: HandoffClaims): Promise<Entry | { down: string }> {
+async function admit(deps: Deps, web: WebConfig, who: Pick<HandoffClaims, "id" | "login" | "avatarUrl">): Promise<Entry | { down: string }> {
   if (web.adminIds.includes(who.id)) return { role: "admin", fixed: true };
   const team = deps.ui.team;
   if (!team.objects) return NO_LIST;
-  const org = teamOrg();
+  const org = await teamOrg(deps);
   if (!org) return { refused: "install-only" };
   let member: { id: number; owner: boolean } | null;
   try {

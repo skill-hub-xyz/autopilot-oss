@@ -6,6 +6,7 @@ import {
   UNSAID_READS,
   THREAD_POST_MAX,
   ledgerKey,
+  readPendingAsk,
   signRunToken,
   wholeAnswerKey,
   signSession,
@@ -30,7 +31,7 @@ import type { TaskSummary } from "@autopilot/connectors/aws";
 import type { BoardNote } from "@autopilot/connectors/linear";
 import { ObjectStore } from "@autopilot/connectors/s3";
 import type { StopOutcome, WorkerTask } from "@autopilot/connectors/worker-tasks";
-import { busyComment, resultComment, startedComment } from "../src/messages";
+import { busyComment, resultComment, startOverComment, startedComment } from "../src/messages";
 import type { Deps, ObjectStorePort } from "../src/ports";
 import { STAMP_KEY } from "../src/stamp";
 import { readCursor, writeCursor } from "../src/web/runs/events";
@@ -54,7 +55,7 @@ import { ANSWER_BODY_BYTES } from "../src/web/runs/routes";
 import { SCREENSHOT_LINK_SECONDS, screenshotKey } from "../src/web/runs/screenshots";
 import { transcriptKey } from "../src/web/runs/transcript";
 import { pushing } from "./push-support";
-import { BRANCH, ISSUE, ISSUE_ID, NOW, REPO, RUN_KEY, checkedKey, http, httpEvent, noted, setup, type World } from "./world";
+import { BRANCH, ISSUE, ISSUE_ID, NOTES_SINCE, NOW, REPO, RUN_KEY, checkedKey, http, httpEvent, noted, setup, taggedObjects, type World } from "./world";
 
 /**
  * The live run screen's endpoints: a run's events, a ticket's runs, the runs going on
@@ -585,14 +586,14 @@ describe("a ticket's runs", () => {
       // A run from before notes said it.
       startedNote("bbbb33334444", "c".repeat(32), 200),
       endedNote("bbbb33334444", { status: "failed", summary: "The tests did not pass." }, 190),
-      // A model Autopilot does not offer is not one.
+      // A model Autopilot does not know, such as one added in Settings, Models and since removed, is named by its id.
       note(named.replace("aaaa11112222", "cccc55556666").replace("claude-sonnet-5-5", "claude-opus-4-1"), 100),
       endedNote("cccc55556666", { status: "failed", summary: "The tests did not pass." }, 90),
     ];
     fakeRuns(deps);
     const runs = bodyOf<TicketRuns>(await runsOf(deps));
     expect(runs.earlier.map((run) => [run.runId, run.claude])).toEqual([
-      ["cccc55556666", null],
+      ["cccc55556666", { model: "claude-opus-4-1", effort: "high" }],
       ["bbbb33334444", null],
       ["aaaa11112222", { model: "claude-sonnet-5-5", effort: "high" }],
     ]);
@@ -1258,6 +1259,9 @@ describe("a session's ask, from the worker", () => {
       // The ticket's page, as every alert: it takes the session's answer too.
       path: "/features/ENG-42",
     });
+    // The same ask sent again, its answer lost: taken as done, and alerted once.
+    expect((await http(workerCall("POST", "/runs/ask", askBody()), deps)).statusCode).toBe(200);
+    expect(push.sent).toHaveLength(1);
     // An ask turned down is not pushed.
     expect((await http(workerCall("POST", "/runs/ask", askBody({ askId: "a0123456789ac" })), deps)).statusCode).toBe(409);
     expect(push.sent).toHaveLength(1);
@@ -1776,6 +1780,283 @@ describe("a session on the run's page and on Home", () => {
   });
 });
 
+describe("Autopilot's own answers, by Settings, Runs' switches", () => {
+  const RECOMMENDED = [
+    {
+      question: "Which name should the manifest use?",
+      header: "Name",
+      options: [{ label: "Acme", description: "The product's name", recommended: true }, { label: "Acme Co" }],
+    },
+    { question: "Which sizes?", multiSelect: true, options: [{ label: "192", recommended: true }, { label: "512", recommended: true }, { label: "1024" }] },
+  ];
+  const PLAN_ID = "a0123456789ac";
+  const planAsk = (review?: unknown) => ({
+    askId: PLAN_ID,
+    kind: "plan",
+    plan: { summary: "Fill the manifest's placeholders.", steps: ["Read the manifest", "Fill each placeholder"], ...(review === undefined ? {} : { review }) },
+    waitUntil: new Date(NOW + 120 * 60_000).toISOString(),
+  });
+  const switches = (deps: Deps, approvePlans: boolean, takeRecommended: boolean, at = ago(10)) =>
+    deps.ui.store!.put("run-auto", { v: 1, approvePlans: { on: approvePlans, by: "octo-cat", at }, takeRecommended: { on: takeRecommended, by: "octo-cat", at } });
+
+  /** A run going, its bucket, alerts and run record, the switches as given; nothing asked yet. */
+  async function going(approvePlans: boolean, takeRecommended: boolean) {
+    const made = setup({ web: WEB_ON });
+    made.world.recentTasks = [listed()];
+    made.world.board = [
+      {
+        id: ISSUE_ID,
+        identifier: "ENG-42",
+        title: "[FE-web] Replace manifest placeholders",
+        url: "https://linear.app/acme/issue/ENG-42/replace-manifest-placeholders",
+        updatedAt: ago(3),
+        stateType: "started",
+        notes: [startedNote(RUN, TASK, 3)],
+      },
+    ];
+    fakeRuns(made.deps);
+    const bucket = fakeBucket(made.deps, true);
+    const push = pushing(made.deps);
+    const records = taggedObjects();
+    (made.deps.ui as { development: unknown }).development = { writes: records };
+    await switches(made.deps, approvePlans, takeRecommended);
+    const ask = (body: unknown) => http(workerCall("POST", "/runs/ask", body), made.deps);
+    const look = async (askId: string) => bodyOf<{ answer: AnswerRecord | null }>(await http(workerCall("GET", `/runs/answer?ask=${askId}`), made.deps)).answer;
+    const needsYou = async () => {
+      delete made.deps.webMemory.home;
+      return bodyOf<{ gates: { kind: string }[] }>(await http(asApp("GET", "/api/home"), made.deps)).gates.filter((one) => one.kind === "session");
+    };
+    const record = () => [...records.saved.values()].find((value) => isRecordOf(value)) as { answers: unknown[] } | undefined;
+    return { ...made, bucket, push, records, ask, look, needsYou, record };
+  }
+  const isRecordOf = (value: unknown) => typeof value === "object" && value !== null && "answers" in value;
+
+  it("takes Claude's recommended answers the moment the ask is opened, as Autopilot's, with nobody asked or alerted", async () => {
+    const { deps, bucket, push, ask, look, needsYou, record } = await going(false, true);
+    expect(bodyOf(await ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    const kept: AnswerRecord = {
+      v: 1,
+      askId: ASK_ID,
+      answer: { kind: "questions", answers: [{ picked: ["Acme"] }, { picked: ["192", "512"] }] },
+      by: "Autopilot",
+      at: new Date(NOW).toISOString(),
+      auto: true,
+    };
+    expect(bucket.get(pendingKey(RUN))).toMatchObject({ answered: ASK_ID, record: kept });
+    // The worker reads it at its next look, marked.
+    expect(await look(ASK_ID)).toEqual(kept);
+    expect(push.sent).toHaveLength(0);
+    expect(await needsYou()).toEqual([]);
+    expect(bodyOf<ShellData>(await http(asApp("GET", "/api/shell"), deps)).needsYou).toBe(0);
+    // The run's record and the ticket's history keep it as Autopilot's, never a person's.
+    expect(record()?.answers).toEqual([{ askId: ASK_ID, turn: "questions", at: NOW, by: "Autopilot", auto: true }]);
+    expect(bucket.get(ledgerKey("ENG-42")).entries).toEqual([expect.objectContaining({ kind: "answer", by: "Autopilot", auto: true })]);
+    // The page reads it whole with its mark.
+    expect(bodyOf<SessionSaid>(await http(asApp("GET", `/api/runs/${RUN}/said?ask=${ASK_ID}`), deps))).toEqual({ kind: "answer", record: kept });
+    expect(noted(deps)).toContain(`POST /runs/ask | Autopilot took Claude's recommended answers for ${ASK_ID} of run ${RUN}`);
+    // The worker's call made again, its answer lost: the same, and still nobody is alerted.
+    expect(bodyOf(await ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    expect(push.sent).toHaveLength(0);
+    expect(await look(ASK_ID)).toEqual(kept);
+  });
+
+  it("leaves the whole ask for a person when one question has no recommendation, or the switch is off", async () => {
+    const half = await going(false, true);
+    const unmarked = [RECOMMENDED[0], { ...RECOMMENDED[1], options: [{ label: "192" }, { label: "512" }] }];
+    expect(bodyOf(await half.ask(askBody({ questions: unmarked })))).toEqual({ ok: true });
+    expect(half.bucket.get(pendingKey(RUN))).toMatchObject({ askId: ASK_ID, questions: [{ options: [{ label: "Acme", recommended: true }, { label: "Acme Co" }] }, {}] });
+    expect(await half.look(ASK_ID)).toBeNull();
+    expect(half.push.sent).toHaveLength(1);
+    expect(await half.needsYou()).toHaveLength(1);
+
+    const off = await going(true, false);
+    expect(bodyOf(await off.ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    expect(await off.look(ASK_ID)).toBeNull();
+    expect(off.push.sent).toHaveLength(1);
+    // The mark shows on the page, whatever the switches say.
+    fakeRuns(off.deps, { streams: { [TASK]: [line({ title: "Read the ticket" })] } });
+    off.deps.ui.runs = { ...off.deps.ui.runs, sessions: off.bucket.objects };
+    expect(bodyOf<RunEventsPage>(await http(asApp("GET", `/api/runs/${RUN}/events`), off.deps)).pending).toMatchObject({
+      questions: [{ options: [{ label: "Acme", recommended: true }, { label: "Acme Co" }] }, {}],
+    });
+  });
+
+  it("approves a plan Codex reviewed, approved or with changes, and leaves one without a review or a blocked one", async () => {
+    for (const verdict of ["approved", "changes"] as const) {
+      const { bucket, push, ask, look, record, needsYou } = await going(true, false);
+      expect(bodyOf(await ask(planAsk({ verdict, note: "F1: say how the fallback is tested." })))).toEqual({ ok: true });
+      expect(await look(PLAN_ID)).toEqual({ v: 1, askId: PLAN_ID, answer: { kind: "plan", approved: true }, by: "Autopilot", at: new Date(NOW).toISOString(), auto: true });
+      expect(bucket.get(pendingKey(RUN))).toMatchObject({ answered: PLAN_ID });
+      expect(push.sent).toHaveLength(0);
+      expect(await needsYou()).toEqual([]);
+      expect(record()?.answers).toEqual([{ askId: PLAN_ID, turn: "plan", at: NOW, by: "Autopilot", verdict: "approved", auto: true }]);
+    }
+    // No review: Codex did not run, or gave no verdict, and the worker sent the plan without one.
+    for (const review of [undefined, { verdict: "blocked", note: "Out of scope." }]) {
+      const { push, ask, look, needsYou } = await going(true, true);
+      expect(bodyOf(await ask(planAsk(review)))).toEqual({ ok: true });
+      expect(await look(PLAN_ID)).toBeNull();
+      expect(push.sent).toHaveLength(1);
+      expect(await needsYou()).toHaveLength(1);
+    }
+    // The questions' switch approves no plan.
+    const other = await going(false, true);
+    expect(bodyOf(await other.ask(planAsk({ verdict: "approved" })))).toEqual({ ok: true });
+    expect(await other.look(PLAN_ID)).toBeNull();
+  });
+
+  it("leaves an ask a person answered first as theirs, and one kept waiting for a person, whatever the switch says when the call comes again", async () => {
+    // Asked with the switch off: a person answers, then the worker's call comes again with it on.
+    const first = await going(false, false);
+    expect(bodyOf(await first.ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    expect((await answerCall(first.deps, { askId: ASK_ID, answer: { kind: "questions", answers: [{ picked: ["Acme Co"] }, { picked: ["1024"] }] } })).statusCode).toBe(200);
+    await switches(first.deps, false, true, new Date(NOW).toISOString());
+    expect(bodyOf(await first.ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    expect(await first.look(ASK_ID)).toMatchObject({ by: "octo-cat", answer: { answers: [{ picked: ["Acme Co"] }, { picked: ["1024"] }] } });
+    expect((await first.look(ASK_ID))?.auto).toBeUndefined();
+    // Answered: nobody is alerted again.
+    expect(first.push.sent).toHaveLength(1);
+
+    // Kept waiting, then the switch is turned on, then the call comes again: still a person's, alerted once.
+    const waiting = await going(false, false);
+    expect(bodyOf(await waiting.ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    await switches(waiting.deps, false, true, new Date(NOW).toISOString());
+    expect(bodyOf(await waiting.ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    expect(await waiting.look(ASK_ID)).toBeNull();
+    expect(await waiting.needsYou()).toHaveLength(1);
+    expect(waiting.push.sent).toHaveLength(1);
+  });
+
+  it("keeps an ask it answers as answered in its one write: no reader ever finds it waiting", async () => {
+    for (const [approvePlans, takeRecommended, body, askId] of [
+      [false, true, askBody({ questions: RECOMMENDED }), ASK_ID],
+      [true, false, planAsk({ verdict: "approved" }), PLAN_ID],
+    ] as const) {
+      const { bucket, ask, look } = await going(approvePlans, takeRecommended);
+      const written: unknown[] = [];
+      const seen: unknown[] = [];
+      // A reader at every moment between writes, and every write of pending.json.
+      bucket.meddle = (key) => void seen.push(bucket.get(pendingKey(RUN)) ?? null, key);
+      const put = bucket.objects.putJsonIf;
+      bucket.objects.putJsonIf = async (key, value, condition) => {
+        if (key === pendingKey(RUN)) written.push(structuredClone(value));
+        return await put(key, value, condition);
+      };
+      expect(bodyOf(await ask(body))).toEqual({ ok: true });
+      seen.push(bucket.get(pendingKey(RUN)));
+      expect(written).toEqual([expect.objectContaining({ answered: askId, record: expect.objectContaining({ auto: true }) })]);
+      for (const value of [...written, ...seen]) expect(readPendingAsk(value)).toBeNull();
+      expect(await look(askId)).toMatchObject({ by: "Autopilot", auto: true });
+    }
+  });
+
+  it("decides nothing anew for a call made again: one it answered stays so, with no alert, after its switch is turned off", async () => {
+    const { deps, bucket, push, ask, look, needsYou } = await going(true, false);
+    expect(bodyOf(await ask(planAsk({ verdict: "approved" })))).toEqual({ ok: true });
+    const kept = bucket.kept.get(pendingKey(RUN));
+    // The answer did not come back; an admin turns the switch off; the worker sends the ask again.
+    await switches(deps, false, false, new Date(NOW).toISOString());
+    expect(bodyOf(await ask(planAsk({ verdict: "approved" })))).toEqual({ ok: true });
+    expect(bucket.kept.get(pendingKey(RUN))).toEqual(kept);
+    expect(push.sent).toHaveLength(0);
+    expect(await needsYou()).toEqual([]);
+    expect(await look(PLAN_ID)).toMatchObject({ by: "Autopilot", auto: true });
+
+    // Withdrawn by the worker, then sent again: nothing to alert of.
+    const withdrawn = await going(false, false);
+    expect(bodyOf(await withdrawn.ask(askBody()))).toEqual({ ok: true });
+    expect(bodyOf(await http(workerCall("POST", "/runs/ask/close", { askId: ASK_ID }), withdrawn.deps))).toMatchObject({ closed: true });
+    withdrawn.push.sent.length = 0;
+    expect(bodyOf(await withdrawn.ask(askBody()))).toEqual({ ok: true });
+    expect(withdrawn.push.sent).toHaveLength(0);
+  });
+
+  it("writes nothing for a call held up until its ask was answered and a later ask took its place", async () => {
+    const LATER_ID = "a0123456789ad";
+    const NEXT_ID = "a0123456789ae";
+    // What the held-up call read before it was held up: the switch off (it would keep the ask
+    // waiting), or on (it would answer it by itself).
+    for (const readOn of [false, true]) {
+      const { deps, bucket, push, ask, look, needsYou } = await going(false, readOn);
+      const written: unknown[] = [];
+      bucket.meddle = async (key) => {
+        if (key !== pendingKey(RUN)) return;
+        bucket.meddle = undefined;
+        // Held up at its write. Meanwhile the switch is on, the worker sends the ask again, reads
+        // Autopilot's answer, and Claude asks the next thing, answered the same way.
+        await switches(deps, false, true, new Date(NOW).toISOString());
+        expect(bodyOf(await ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+        expect(await look(ASK_ID)).toMatchObject({ by: "Autopilot", auto: true });
+        expect(bodyOf(await ask(askBody({ askId: LATER_ID, questions: RECOMMENDED })))).toEqual({ ok: true });
+        const put = bucket.objects.putJsonIf;
+        bucket.objects.putJsonIf = async (at, value, condition) => {
+          const etag = await put(at, value, condition);
+          if (at === pendingKey(RUN) && etag !== null) written.push(structuredClone(value));
+          return etag;
+        };
+      };
+      expect(bodyOf(await ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+      // The later ask's answer stands, the first ask waits for nobody, and nobody is alerted.
+      expect(written).toEqual([]);
+      expect(bucket.get(pendingKey(RUN))).toMatchObject({ answered: LATER_ID, record: { by: "Autopilot", auto: true } });
+      expect(push.sent).toHaveLength(0);
+      expect(await needsYou()).toEqual([]);
+      expect(await look(ASK_ID)).toMatchObject({ askId: ASK_ID, by: "Autopilot", auto: true });
+      expect(await look(LATER_ID)).toMatchObject({ askId: LATER_ID, by: "Autopilot", auto: true });
+      // The run's next ask is taken: nothing of the first one stands in its way.
+      expect((await ask(askBody({ askId: NEXT_ID }))).statusCode).toBe(200);
+      expect(readPendingAsk(bucket.get(pendingKey(RUN)))?.askId).toBe(NEXT_ID);
+    }
+  });
+
+  it("finishes what follows its answer when the call made again comes after one that died following its one write", async () => {
+    const { bucket, push, ask, look, record } = await going(false, true);
+    const put = bucket.objects.putJsonIf;
+    // The function stops right after pending.json was written with the answer, before anything else.
+    bucket.objects.putJsonIf = async (key, value, condition) => {
+      const etag = await put(key, value, condition);
+      if (key === pendingKey(RUN) && etag !== null && typeof value === "object" && value !== null && "answered" in value) throw new Error("the function stopped");
+      return etag;
+    };
+    expect((await ask(askBody({ questions: RECOMMENDED }))).statusCode).toBe(502);
+    expect(bucket.get(answerKey(RUN, ASK_ID))).toBeUndefined();
+    expect(bucket.get(ledgerKey("ENG-42"))).toBeUndefined();
+    expect(record()).toBeUndefined();
+
+    bucket.objects.putJsonIf = put;
+    expect(bodyOf(await ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    const kept = await look(ASK_ID);
+    expect(kept).toMatchObject({ by: "Autopilot", auto: true, answer: { answers: [{ picked: ["Acme"] }, { picked: ["192", "512"] }] } });
+    expect(bucket.get(answerKey(RUN, ASK_ID))).toEqual(kept);
+    expect(bucket.get(ledgerKey("ENG-42")).entries).toEqual([expect.objectContaining({ kind: "answer", by: "Autopilot", auto: true })]);
+    expect(record()?.answers).toEqual([{ askId: ASK_ID, turn: "questions", at: NOW, by: "Autopilot", auto: true }]);
+    expect(push.sent).toHaveLength(0);
+    // Made again, it changes nothing more.
+    const ledger = bucket.get(ledgerKey("ENG-42"));
+    expect(bodyOf(await ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    expect(bucket.get(ledgerKey("ENG-42"))).toEqual(ledger);
+    expect(record()?.answers).toHaveLength(1);
+  });
+
+  it("leaves every ask for a person when the switches cannot be read or understood, and says why", async () => {
+    const broken = await going(true, true);
+    await broken.deps.ui.store!.put("run-auto", { v: 2, approvePlans: true, takeRecommended: "yes" });
+    expect(bodyOf(await broken.ask(askBody({ questions: RECOMMENDED })))).toEqual({ ok: true });
+    expect(await broken.look(ASK_ID)).toBeNull();
+
+    const failing = await going(true, true);
+    failing.deps.ui.store!.get = async () => {
+      throw new Error("S3 is down");
+    };
+    expect(bodyOf(await failing.ask(planAsk({ verdict: "approved" })))).toEqual({ ok: true });
+    expect(await failing.look(PLAN_ID)).toBeNull();
+    expect(failing.push.sent).toHaveLength(1);
+    expect(noted(failing.deps)).toContain(
+      "POST /runs/ask | Settings, Runs' switches could not be read, so every ask and merge waits for a person: Error: S3 is down",
+    );
+  });
+});
+
 describe("a question left for later", () => {
   const park = (deps: Deps, askId = ASK_ID) => http(workerCall("POST", "/runs/ask/close", { askId, park: true }), deps);
   /** The ticket's notes once the run paused with Claude's question: its start, then its end. */
@@ -1899,6 +2180,28 @@ describe("a question left for later", () => {
     // Its own run the newest on the ticket: answered as before.
     const own = await leftForLater();
     own.comments.push(...paused().map((one) => one.body));
+    expect(bodyOf(await answerWith(own.deps, pick("Acme"), restart))).toEqual({ ok: true, resumes: true });
+  });
+
+  it("closes, and does not answer, a question left for later once the ticket was started over since", async () => {
+    const { deps, bucket, comments } = await leftForLater();
+    comments.push(...paused().map((one) => one.body), startOverComment("octo-cat"));
+    let started = 0;
+    const restart: Restart = async () => ((started += 1), { statusCode: 200, headers: {}, body: "{}" });
+    const refused = await answerWith(deps, pick("Acme"), restart);
+    expect(refused.statusCode).toBe(409);
+    expect(bodyOf(refused)).toEqual({ error: ASK_SUPERSEDED });
+    expect(started).toBe(0);
+    expect(bucket.get(pendingKey(RUN))).toMatchObject({ v: 1, withdrawn: ASK_ID });
+  });
+
+  it("answers a question left for later whatever another install's runs wrote on the ticket since", async () => {
+    const own = await leftForLater();
+    own.comments.push(...paused().map((one) => one.body));
+    // Another install, with the same key, started a run on the ticket after Autopilot's record began.
+    const after = new Date(Date.parse(NOTES_SINCE) + 60 * 60_000).toISOString();
+    own.world.foreign = { [ISSUE_ID]: [{ id: "their-1", body: startedComment({ repo: REPO, branch: BRANCH, runId: "bbbbbbbbbbbb", taskId: TASK }), createdAt: after }] };
+    const restart: Restart = async () => ({ statusCode: 200, headers: {}, body: "{}" });
     expect(bodyOf(await answerWith(own.deps, pick("Acme"), restart))).toEqual({ ok: true, resumes: true });
   });
 

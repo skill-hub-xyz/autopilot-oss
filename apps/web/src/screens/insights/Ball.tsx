@@ -5,6 +5,7 @@ import { Card } from "../../components/Card";
 import { PillSelect } from "../../components/PillSelect";
 import { BALL_KINDS, type BallKind, type BallStretch, type BallTicket, type BallTotals } from "@autopilot/core/screens";
 import { Swatch, SplitBar, barPath, useWidth } from "../../components/Charts";
+import { useModelName } from "../../lib/models";
 import { KIND_LABEL, TURN_WORDS, WAITING_WORDS, hoursText, repoName, totalText, whoText } from "./format";
 
 /** Rows shown before "Show all". */
@@ -233,6 +234,7 @@ function BallRow({
   ticks: readonly number[];
   now: number;
 }) {
+  const modelName = useModelName();
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState<number | null>(null);
   const length = lengthOf(ticket);
@@ -312,8 +314,8 @@ function BallRow({
               {ticket.key} · {going ? `going for ${hoursText(length)}` : dropped ? `dropped after ${hoursText(length)}` : `merged after ${hoursText(length)}`}
             </p>
             <p className="caption">
-              Sent {sinceWords(ticket.sentAt, now)} by {whoText(ticket.sender)} · {repoName(ticket.repo)} · {ticket.model}
-              {ticket.merged !== null ? ` · merged by ${whoText(ticket.merged.by)}` : ""}
+              Sent {sinceWords(ticket.sentAt, now)} by {whoText(ticket.sender)} · {repoName(ticket.repo)} · {modelName(ticket.model)}
+              {ticket.merged !== null ? (ticket.merged.auto ? " · merged by Autopilot by itself" : ` · merged by ${whoText(ticket.merged.by)}`) : ""}
             </p>
             {!ticket.steps && <p className="caption">Before steps were recorded: only working and waiting are known.</p>}
             <ul className="ins-tip__list">
@@ -380,7 +382,13 @@ function BallTable({ tickets }: { tickets: readonly BallTicket[] }) {
                 <td key={kind}>{hoursOf(ticket, kind) > 0 ? hoursText(hoursOf(ticket, kind)) : "–"}</td>
               ))}
               <td>
-                {ticket.merged === null ? (ticket.dropped != null ? "Dropped" : "Not yet") : (ticket.merged.by ?? <span className="caption">Not recorded</span>)}
+                {ticket.merged === null
+                  ? ticket.dropped != null
+                    ? "Dropped"
+                    : "Not yet"
+                  : ticket.merged.auto
+                    ? "Autopilot, by itself"
+                    : (ticket.merged.by ?? <span className="caption">Not recorded</span>)}
               </td>
             </tr>
           ))}

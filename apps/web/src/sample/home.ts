@@ -31,6 +31,9 @@ import type {
 import { sampleOwnerName } from "./mine";
 import { REPO_CHECK_ASKS, REPO_CHECKING, sampleRepoAsk } from "./repo-check";
 import { sampleWaitsForToken } from "./team";
+import { waitsForTickets } from "../screens/queue/layout";
+import { STACK, sampleAsidesOf, sampleWaitsOf, setAsideOf, withKeptWaits } from "./waits";
+import { sampleAutoRows } from "./queue-auto";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -81,6 +84,12 @@ function partsOf(row: TicketRow): TicketPart[] {
 /** Tickets started anyway from their page in this sample: they are held no more. */
 export const sampleStartedAnyway = new Set<string>();
 
+/**
+ * Tickets started over from their page in this sample, and when: each shows as a newly sent
+ * ticket does, its run still to start, as the server has it once its note is written.
+ */
+export const sampleStartedOver = new Map<string, number>();
+
 /** The tickets that block each held sample ticket, as the server words them. */
 const blocker = (key: string, title: string, waits: HeldBlocker["waits"]): HeldBlocker => ({ key, title, url: ticketUrl(key), waits });
 
@@ -125,16 +134,29 @@ function heldTickets(): TicketRow[] {
       circle: null,
       turn: null,
     }),
-    row("ENG-931", "Show pending invites on the members page", "web", 2 * HOUR, {
-      blockers: [blocker("ENG-932", "Let an admin resend or revoke an invite", "done")],
-      circle: ["ENG-931", "ENG-932"],
-      turn: null,
-    }),
-    row("ENG-932", "Let an admin resend or revoke an invite", "web", 2 * HOUR, {
-      blockers: [blocker("ENG-931", "Show pending invites on the members page", "done")],
-      circle: ["ENG-932", "ENG-931"],
-      turn: null,
-    }),
+    // Two tickets that wait for each other: `?sample=each-other` (the Queue draws them with no line).
+    ...(sampleEachOther()
+      ? [
+          row("ENG-931", "Show pending invites on the members page", "web", 2 * HOUR, {
+            blockers: [blocker("ENG-932", "Let an admin resend or revoke an invite", "done")],
+            circle: ["ENG-931", "ENG-932"],
+            turn: null,
+          }),
+          row("ENG-932", "Let an admin resend or revoke an invite", "web", 2 * HOUR, {
+            blockers: [blocker("ENG-931", "Show pending invites on the members page", "done")],
+            circle: ["ENG-932", "ENG-931"],
+            turn: null,
+          }),
+        ]
+      : []),
+    // The Queue's stack (waits.ts): each starts after tickets set in Autopilot, in Linear, or both.
+    ...[STACK.web, STACK.mobile, STACK.last].map(({ key, title }) =>
+      row(key, title, key === STACK.mobile.key ? "mobile" : key === STACK.web.key ? "web" : "backend", key === STACK.last.key ? 40 * MINUTE : 3 * HOUR, {
+        blockers: [],
+        circle: null,
+        turn: null,
+      }),
+    ),
     row("ENG-933", "Retry invoices that failed to charge, and tell the account's owner", "backend", 3 * HOUR, {
       blockers: [],
       circle: null,
@@ -161,7 +183,28 @@ function heldTickets(): TicketRow[] {
           }),
         ]
       : []),
-  ].map((ticket) => (sampleStartedAnyway.has(ticket.key) ? { ...ticket, held: undefined } : ticket));
+  ]
+    .map((ticket) => (sampleStartedAnyway.has(ticket.key) ? { ...ticket, held: undefined } : ticket))
+    .map((ticket) => {
+      // Autopilot's own waits join Linear's blocks in one list (waits.ts); its turn is said apart.
+      if (ticket.held === undefined || !waitsForTickets(ticket.held)) return ticket;
+      const setAside = setAsideOf(ticket.key, ticketUrl);
+      return { ...ticket, held: { ...ticket.held, blockers: withKeptWaits(ticket.key, ticket.held.blockers, ticketUrl), ...(setAside.length > 0 ? { setAside } : {}) } };
+    })
+    // A ticket whose last wait was taken off starts by itself, as one whose block went in Linear.
+    .map((ticket) =>
+      ticket.held !== undefined &&
+      waitsForTickets(ticket.held) &&
+      ticket.held.blockers.length === 0 &&
+      (sampleWaitsOf(ticket.key).length > 0 || sampleAsidesOf(ticket.key).length > 0)
+        ? { ...ticket, held: undefined }
+        : ticket,
+    );
+}
+
+/** `?sample=each-other`: two held tickets wait for each other. */
+function sampleEachOther(): boolean {
+  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("sample") === "each-other";
 }
 
 /** A held sample ticket's row, as Home, the ticket's page and its run page read it: one record. */
@@ -260,6 +303,27 @@ export function tickets(): TicketRow[] {
       updatedAt: ago(12 * MINUTE),
       actor: "agent",
       pull: null,
+    },
+    // The Queue's stack (waits.ts): ENG-941 started after ENG-940 merged.
+    {
+      key: STACK.working.key,
+      title: STACK.working.title,
+      url: ticketUrl(STACK.working.key),
+      repo: "backend",
+      status: "agent_working",
+      updatedAt: ago(6 * MINUTE),
+      actor: "agent",
+      pull: null,
+    },
+    {
+      key: STACK.merged.key,
+      title: STACK.merged.title,
+      url: ticketUrl(STACK.merged.key),
+      repo: "backend",
+      status: "merged",
+      updatedAt: ago(5 * HOUR),
+      actor: "person",
+      pull: { repo: "backend", number: 38, url: pullUrl("backend", 38), state: "merged" },
     },
     {
       key: "ENG-896",
@@ -373,12 +437,21 @@ export function tickets(): TicketRow[] {
     },
   ];
   // Newest first, and by key at the same moment, as the server orders them (apps/api/src/home.ts).
-  return [...plannedTickets(), ...[...single, ...heldTickets()].map((row) => ({ ...row, parts: partsOf(row) }))].sort(
+  const sent = (row: TicketRow): TicketRow => {
+    const at = sampleStartedOver.get(row.key);
+    return at === undefined ? row : { ...row, status: "queued", actor: "agent", updatedAt: new Date(at).toISOString() };
+  };
+  return [...plannedTickets(), ...[...single, ...heldTickets(), ...sampleAutoRows()].map((row) => sent({ ...row, parts: partsOf(row) }))].sort(
     (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.key.localeCompare(b.key, "en", { numeric: true }),
   );
 }
 
 export function gates(): Gate[] {
+  // A ticket started over waits on nobody: its run is starting.
+  return allGates().filter((gate) => !sampleStartedOver.has(gate.ticketKey));
+}
+
+function allGates(): Gate[] {
   return [
     {
       id: "gate-899",
@@ -537,6 +610,14 @@ export function backlog(): BacklogRow[] {
     row("ENG-932", "Load the dashboard's sections from the API", null, 3, 90 * MINUTE, "ready", ready),
     row("ENG-933", "Add a refund page", "web", 2, 3 * HOUR, "needs_input", "No acceptance criteria"),
     row("ENG-935", "Return 404 for a project that was deleted", "backend", 3, 4 * HOUR, "ready", ready),
+    // To send after the Queue's stack (Start after), and three to send in order.
+    row("ENG-970", "Let an admin pin a shared view for the whole team", "web", 2, 4 * HOUR + 10 * MINUTE, "ready", ready),
+    row("ENG-971", "Add a billing address to the account API", "backend", 2, 4 * HOUR + 20 * MINUTE, "ready", ready),
+    row("ENG-972", "Edit the billing address on the web", "web", 2, 4 * HOUR + 25 * MINUTE, "ready", ready),
+    row("ENG-973", "Edit the billing address in the mobile app", "mobile", 2, 4 * HOUR + 30 * MINUTE, "ready", ready),
+    // With ENG-971 to ENG-973, five to send with Let Autopilot decide (queue-auto.ts).
+    row("ENG-974", "Show the plan's price on the billing page", "web", 3, 4 * HOUR + 35 * MINUTE, "ready", ready),
+    row("ENG-975", "Fix the crash when a photo upload is cancelled", "mobile", 2, 4 * HOUR + 40 * MINUTE, "ready", ready),
     row("ENG-924", "Right-to-left layouts for 23 screens", "mobile", 3, 5 * HOUR, "needs_input", "Many tasks: split it"),
     row("ENG-925", "Investigate slow sign-in", "backend", 2, 8 * HOUR, "needs_input", "Asks a question"),
     row("ENG-926", "Live comments on tasks", null, 2, 26 * HOUR, "not_suitable", "Split into 3 tickets"),

@@ -15,7 +15,7 @@ import { NOW, resetBrowser, serve, shellData, signedIn, type Call } from "./supp
  */
 
 const SENTENCE = bindingsRefusal(
-  { ...defaultRepoSkillSettings().bindings, author: { model: "claude-opus-5-5", effort: "max" }, codeReviewer: { model: "claude-sonnet-5-5", effort: "high" } },
+  { ...defaultRepoSkillSettings().bindings, author: { model: "claude-opus-5-6", effort: "max" }, codeReviewer: { model: "claude-sonnet-5-6", effort: "high" } },
   false,
 )!;
 
@@ -40,7 +40,7 @@ const skillsOf = (over: Partial<RepoSkills> = {}): RepoSkills => ({
     { name: "ap-bug", summary: "A bug, reproduced in a failing test first." },
   ],
   defaultSkill: "ap-feature",
-  author: { model: "claude-opus-5-5", effort: "max" },
+  author: { model: "claude-opus-5-6", effort: "max" },
   generatedAt: new Date(NOW).toISOString(),
   ...over,
 });
@@ -95,7 +95,7 @@ describe("the Send sheet, against Settings → Skills", () => {
       // Read again once something changed: Settings switched ap-bug off and made Sonnet the author.
       "GET /api/repos/mobile/skills": [
         { status: 200, body: skillsOf() },
-        { status: 200, body: skillsOf({ library: [{ name: "ap-feature", summary: "A feature or a fix." }], author: { model: "claude-sonnet-5-5", effort: "high" } }) },
+        { status: 200, body: skillsOf({ library: [{ name: "ap-feature", summary: "A feature or a fix." }], author: { model: "claude-sonnet-5-6", effort: "high" } }) },
       ],
       "POST /api/send": [{ status: 400, body: { error: SENTENCE } }, { status: 200, body: { ok: true } }],
     });
@@ -106,18 +106,18 @@ describe("the Send sheet, against Settings → Skills", () => {
       </ResourceProvider>,
     );
     await settle();
-    expect(pill("Model").value).toBe("claude-opus-5-5");
+    expect(pill("Model").value).toBe("claude-opus-5-6");
     fireEvent.change(pill("Skill"), { target: { value: "ap-bug" } });
     // The refusal is an answer: the sheet reads again, and finds the save.
     fireEvent.click(startRun());
     await settle();
-    expect(pill("Model").value).toBe("claude-sonnet-5-5");
+    expect(pill("Model").value).toBe("claude-sonnet-5-6");
     expect(pill("Effort").value).toBe("high");
     expect(pill("Skill").value).toBe("");
     expect(screen.getByText(/^Autopilot decides: this repository has no skills of its own, so the run uses ap-feature\.$/)).toBeTruthy();
     fireEvent.click(startRun());
     await settle();
-    expect(sends().at(-1)).toEqual({ ticket: "ENG-616", model: "claude-sonnet-5-5", effort: "high" });
+    expect(sends().at(-1)).toEqual({ ticket: "ENG-616", model: "claude-sonnet-5-6", effort: "high" });
     expect(onStarted).toHaveBeenCalled();
   });
 });
@@ -179,9 +179,9 @@ describe("the sample, the same library and settings on every page", () => {
   });
 
   it("checks Start run as the server does, and can show a refusal", async () => {
-    expect((await ask("POST", "/api/send", { ticket: "ENG-942", model: "claude-opus-5-5", effort: "max" })).status).toBe(200);
+    expect((await ask("POST", "/api/send", { ticket: "ENG-942", model: "claude-opus-5-6", effort: "max" })).status).toBe(200);
     window.history.replaceState(null, "", "/?sample=refused");
-    const refused = await ask("POST", "/api/send", { ticket: "ENG-942", model: "claude-opus-5-5", effort: "max" });
+    const refused = await ask("POST", "/api/send", { ticket: "ENG-942", model: "claude-opus-5-6", effort: "max" });
     window.history.replaceState(null, "", "/");
     expect(refused).toEqual({ status: 400, body: { error: SENTENCE } });
   });

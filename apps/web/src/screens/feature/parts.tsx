@@ -1,8 +1,9 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { THREAD_POST_MAX, addTotals } from "@autopilot/core/screens";
+import { THREAD_POST_MAX, addTotals, reviewSentence } from "@autopilot/core/screens";
 import { failureWords } from "../../api/resource";
-import type { FeatureDetail, FeatureRepoRow, FeatureRun, ThreadEntry } from "../../api/types";
+import type { FeatureDetail, FeatureRepoRow, FeatureRun, GitHubNeed, GitHubNeeds, ThreadEntry } from "../../api/types";
+import type { Tone } from "../../lib/labels";
 import { Avatar } from "../../components/Avatar";
 import { Button } from "../../components/Button";
 import { Card } from "../../components/Card";
@@ -21,6 +22,7 @@ import { LongText } from "../run/Session";
 import { UsedParts, UsedTable } from "../run/Used";
 import { codexBehind, readWords } from "./behind";
 import { CodeReview } from "./CodeReview";
+import { OpenedAs, UpdateBranch } from "./AsYou";
 import { FILES_ANCHOR, jumpToFiles } from "./FilesChanged";
 
 /** Feature detail's regions. */
@@ -40,6 +42,7 @@ function PullCell({ row }: { row: FeatureRepoRow }) {
         {state} #{row.pull.number}
         {row.pull.files !== null && ` · ${plural(row.pull.files, "file")}`}
       </a>
+      {row.pull.state === "merged" && row.autoMerged && <span className="caption">{autoMergedShort(row.autoMerged.as)}</span>}
       <code className="feature-branch">{row.pull.branch}</code>
       <EarlierPulls row={row} />
     </span>
@@ -154,6 +157,32 @@ export function Repositories({ detail }: { detail: FeatureDetail }) {
   );
 }
 
+const NEED_TONE: Record<GitHubNeed["state"], Tone> = { met: "success", missing: "attention", unknown: "neutral" };
+
+/**
+ * What GitHub's merge rules need of an open pull request: each as met or missing, with who it
+ * waits on. A branch without rules is one quiet line, and the merge is as it always was.
+ */
+export function GitHubNeedsPart({ github }: { github: GitHubNeeds }) {
+  return (
+    <div className="evidence__part">
+      <h4 className="evidence__title">What GitHub needs</h4>
+      {github.needs.length === 0 || github.rules !== "some" ? (
+        <p className="caption">{github.rules === "unknown" ? "GitHub's merge rules could not be read just now." : "No merge rules on GitHub"}</p>
+      ) : null}
+      {github.needs.length > 0 && (
+        <ul className="evidence__checks evidence__needs" role="list">
+          {github.needs.map((need) => (
+            <li key={`${need.kind}:${need.text}`} className="evidence__check">
+              <StatusMark tone={NEED_TONE[need.state]} label={need.text} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /** What a person needs before merging: what changed, the tests, the screens, Codex's word, what is not done. */
 export function Evidence({ detail }: { detail: FeatureDetail }) {
   const now = useNow();
@@ -169,6 +198,10 @@ export function Evidence({ detail }: { detail: FeatureDetail }) {
           return (
             <section key={row.repo} className="evidence" aria-label={`Evidence for ${name}`}>
               {rows.length > 1 && <h3 className="evidence__repo">{name}</h3>}
+              <OpenedAs row={row} />
+              {row.pull?.state === "open" && row.github && <GitHubNeedsPart github={row.github} />}
+              {/* Steering, the ticket's person's: a reviewer reads the page with none of it. */}
+              {row.pull?.state === "open" && detail.viewer !== "reviewer" && <UpdateBranch ticketKey={detail.key} row={row} />}
               <div className="evidence__part">
                 <h4 className="evidence__title">What changed</h4>
                 <p className="feature-text">{evidence.summary ?? "The pull request does not say."}</p>
@@ -250,9 +283,15 @@ export function Evidence({ detail }: { detail: FeatureDetail }) {
   );
 }
 
+/** A part Autopilot merged by itself, in a few words: in whose name. Nobody pressed Merge. */
+export const autoMergedShort = (as: string | null) => `Merged by Autopilot, ${as === null ? "as its GitHub App" : `in ${as}'s name`}`;
+
 function heading(entry: ThreadEntry): string {
   const name = entry.who.kind === "agent" ? "Claude" : entry.who.name;
   switch (entry.kind) {
+    case "merged":
+      // Settings, Runs' "Merge automatically": Autopilot, not Claude, and nobody pressed.
+      return entry.merged ? `Autopilot merged ${shortName(entry.merged.repo)} #${entry.merged.number}` : "Autopilot merged it";
     case "question":
       return "Claude asked";
     case "plan":
@@ -263,6 +302,15 @@ function heading(entry: ThreadEntry): string {
       return `${name} asked for changes`;
     case "retry":
       return `${name} had Autopilot try again`;
+    case "start_over":
+      return `${name} started the ticket over`;
+    case "review": {
+      // A review on GitHub, made here or there alike: what it says, on which pull request and commit.
+      const review = entry.review;
+      if (!review) return `${name} reviewed`;
+      const where = `${shortName(review.repo)} #${review.number}${review.commit ? ` at ${review.commit.slice(0, 7)}` : ""}`;
+      return `${reviewSentence(name, review.state)} · ${where}`;
+    }
     default:
       return `${name} commented`;
   }
@@ -289,6 +337,9 @@ export function PostForm({
   optional = false,
   subject = "",
   before,
+  beside,
+  waits = false,
+  onWords,
 }: {
   label: string;
   button: string;
@@ -301,6 +352,12 @@ export function PostForm({
   subject?: string;
   /** What stands above the box, told whether the post is on its way. */
   before?: (busy: boolean) => ReactNode;
+  /** What stands beside the button, after it: another press on the same ticket, or why it is not offered. */
+  beside?: ReactNode;
+  /** Another press beside it has its confirm open: the button waits. */
+  waits?: boolean;
+  /** Told whether the box holds words, for a press beside it that sends none. Stable, as a state setter is. */
+  onWords?: (has: boolean) => void;
 }) {
   const fieldId = useId();
   const hintId = useId();
@@ -309,6 +366,12 @@ export function PostForm({
   const [failed, setFailed] = useState<string | null>(null);
   const post = useRef<{ key: string; text: string; subject: string } | null>(null);
   const trimmed = text.trim();
+  const has = trimmed !== "";
+  useEffect(() => {
+    if (!onWords) return;
+    onWords(has);
+    return () => onWords(false);
+  }, [has, onWords]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if ((trimmed === "" && !optional) || busy || tooLong(trimmed, THREAD_POST_MAX)) return;
@@ -352,9 +415,10 @@ export function PostForm({
         </p>
       )}
       <div className="post-form__actions">
-        <Button type="submit" variant="primary" disabled={(trimmed === "" && !optional) || busy || tooLong(trimmed, THREAD_POST_MAX)}>
+        <Button type="submit" variant="primary" disabled={(trimmed === "" && !optional) || busy || waits || tooLong(trimmed, THREAD_POST_MAX)}>
           {busy ? "Sending" : button}
         </Button>
+        {beside}
         {onCancel && (
           <Button variant="ghost" disabled={busy} onClick={onCancel}>
             Cancel

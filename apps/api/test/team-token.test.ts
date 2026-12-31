@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   CLAUDE_PLAN_ENV,
   CLAUDE_TOKEN_ROUTE,
+  OWN_TOKEN_BUSY,
   OWN_TOKEN_NOT_ALLOWED,
+  OWN_TOKEN_REFUSED,
   TOKEN_WELCOME_DISMISS_PATH,
   claudePlanOfSetting,
   claudePlanSetting,
@@ -31,6 +33,7 @@ import type { Deps, StartJob } from "../src/ports";
 import type { StartOutcome } from "../src/start";
 import { CONNECTORS_KEY } from "../src/web/settings/connector-config";
 import { PERMISSION_KEEP_MS, SAVED_LINE_MS, chooseClaudeToken, readyForToken, tokenWelcome } from "../src/web/team/claude-token";
+import { LEASE_MARGIN_MS, LEASE_MS } from "../src/web/team/github-token";
 import { refreshMembers } from "../src/web/team/members";
 import { STAMP_KEY } from "../src/stamp";
 import { PEOPLE_KEY, type KeptPerson, type PeopleDoc } from "../src/web/team/people";
@@ -293,6 +296,29 @@ describe("a run on the ticket of a person with no token", () => {
     expect(everythingKept(scene)).not.toContain(DEV_TOKEN.slice(13, 40));
   });
 
+  it("keeps who sent it and when, though it waited a day for their token", async () => {
+    const scene = await team();
+    // The ticket's pick, as a Send by another member kept it and marked it as the label went on.
+    const picks = taggedObjects();
+    const at = new Date(NOW).toISOString();
+    picks.saved.set("config/claude/ENG-42.json", { v: 1, model: "claude-opus-5-6", effort: "max", by: QA.login, at, sent: { by: QA.login, at, run: null } });
+    scene.deps.ui.objects = {
+      ...picks,
+      getJson: async (key) => structuredClone(picks.saved.get(key) ?? null),
+      putJson: async (key, value) => void picks.saved.set(key, structuredClone(value)),
+      uploadUrl: async () => "",
+      downloadUrl: async () => "",
+    };
+    expect((await run(scene.deps)).outcome).toBe("rejected");
+    await call(scene.deps, "POST", "/api/settings/account/claude-token", DEV, { value: DEV_TOKEN });
+    const later = NOW + 21 * 3_600_000;
+    scene.deps.now = () => later;
+    expect(await letGoHeld(scene.deps)).toBe("held tickets: started ENG-42");
+    expect((await handle(scene.jobs[0], scene.deps)) as StartOutcome).toMatchObject({ outcome: "started" });
+    const runId = scene.launches[0]!.environment.AUTOPILOT_RUN_ID!;
+    expect(readRunRecord(scene.records.saved.get(runRecordKey(runId)), runId)).toMatchObject({ sentBy: QA.login, sentAt: NOW, startedAt: later });
+  });
+
   it("starts at once for the shared token's owner, naming no person", async () => {
     const scene = await team(OWNER_LINEAR);
     expect((await run(scene.deps)).outcome).toBe("started");
@@ -439,6 +465,94 @@ describe("Settings, Your account: a person's own token", () => {
     await call(scene.deps, "POST", "/api/settings/account/claude-token", OWNER, { value: QA_TOKEN });
     const theirs = await call(scene.deps, "POST", "/api/settings/account/claude-token/remove", OWNER, {});
     expect(bodyOf(theirs)).toEqual({ said: "Removed. Your runs use the shared token in Settings, Connectors, which is yours." });
+  });
+
+  describe("a save and a removal at the same moment", () => {
+    /** A gate that holds a secret's write until it is opened. */
+    const gate = () => {
+      let open!: () => void;
+      const shut = new Promise<void>((resolve) => (open = resolve));
+      return { shut, open };
+    };
+    /** Whether the record and the secret agree: both say a token is kept, or neither does. */
+    const agree = async (scene: Awaited<ReturnType<typeof team>>) => {
+      const set = (await account(scene.deps, DEV)).claude?.state === "set";
+      return { set, kept: scene.secrets.held.has(`${PREFIX}${DEV.id}`) };
+    };
+
+    it("waits for the save to end, then removes, on two copies of the function", async () => {
+      const scene = await team();
+      // A second copy: its own memory, the same bucket and the same secrets.
+      const other = await team();
+      other.deps.ui.team = teamPortWith(scene.people, null, scene.secrets);
+      // The save writes its secret, then stops before its record until the gate opens.
+      const held = gate();
+      const put = scene.secrets.put;
+      scene.secrets.put = async (name, text, description) => {
+        await put(name, text, description);
+        await held.shut;
+      };
+      // The other copy, waiting for its turn, lets the save go on; and so does its end.
+      other.deps.sleep = async () => {
+        held.open();
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      };
+      const saving = call(scene.deps, "POST", "/api/settings/account/claude-token", DEV, { value: DEV_TOKEN });
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      const removing = call(other.deps, "POST", "/api/settings/account/claude-token/remove", DEV, {}).finally(held.open);
+      const [saved, removed] = await Promise.all([saving, removing]);
+      expect([saved.statusCode, removed.statusCode]).toEqual([200, 200]);
+      expect(await agree(scene)).toEqual({ set: false, kept: false });
+    });
+
+    it("refuses the second, to be tried again, when the first holds the turn too long", async () => {
+      const scene = await team();
+      await call(scene.deps, "POST", "/api/settings/account/claude-token", DEV, { value: QA_TOKEN });
+      const held = gate();
+      const remove = scene.secrets.remove;
+      scene.secrets.remove = async (name) => {
+        await held.shut;
+        return await remove(name);
+      };
+      const removing = call(scene.deps, "POST", "/api/settings/account/claude-token/remove", DEV, {});
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      const saved = await call(scene.deps, "POST", "/api/settings/account/claude-token", DEV, { value: DEV_TOKEN });
+      expect([saved.statusCode, bodyOf(saved)]).toEqual([409, { error: OWN_TOKEN_BUSY }]);
+      expect(OWN_TOKEN_REFUSED[OWN_TOKEN_BUSY]).toBe("Another change is being saved. Try again in a moment.");
+      held.open();
+      expect((await removing).statusCode).toBe(200);
+      expect(await agree(scene)).toEqual({ set: false, kept: false });
+      // Its turn now: it goes.
+      expect((await call(scene.deps, "POST", "/api/settings/account/claude-token", DEV, { value: DEV_TOKEN })).statusCode).toBe(200);
+      expect(await agree(scene)).toEqual({ set: true, kept: true });
+    });
+
+    it("never says a token is kept when its save ran past its turn", async () => {
+      const scene = await team();
+      const put = scene.secrets.put;
+      scene.secrets.put = async (name, text, description) => {
+        await put(name, text, description);
+        // AWS took longer than the lease leaves to write under it.
+        scene.deps.now = () => NOW + LEASE_MS - LEASE_MARGIN_MS;
+      };
+      const saved = await call(scene.deps, "POST", "/api/settings/account/claude-token", DEV, { value: DEV_TOKEN });
+      expect([saved.statusCode, bodyOf(saved)]).toEqual([409, { error: OWN_TOKEN_BUSY }]);
+      // The secret it wrote is used by no run: the record says none, and the next save keeps it.
+      expect((await account(scene.deps, DEV)).claude?.state).toBe("not-set");
+      expect(await chooseClaudeToken(scene.deps, ownerOf(DEV, DEV_LINEAR))).toMatchObject({ use: "none" });
+      scene.secrets.put = put;
+      expect((await call(scene.deps, "POST", "/api/settings/account/claude-token", DEV, { value: DEV_TOKEN })).statusCode).toBe(200);
+      expect(await agree(scene)).toEqual({ set: true, kept: true });
+    });
+
+    it("answers that AWS could not be asked when the bucket cannot hold the turn, and changes nothing", async () => {
+      const scene = await team();
+      const put = scene.people.putJsonIf;
+      scene.people.putJsonIf = async (key, value, condition) => (key.startsWith("config/github-grants/") ? Promise.reject(new Error("S3 is down")) : put(key, value, condition));
+      const saved = await call(scene.deps, "POST", "/api/settings/account/claude-token", DEV, { value: DEV_TOKEN });
+      expect([saved.statusCode, bodyOf(saved)]).toEqual([502, { error: "upstream", connector: "AWS" }]);
+      expect(scene.secrets.calls.filter((one) => one.startsWith("put"))).toEqual([]);
+    });
   });
 
   it("tests it in one small worker task whose token names the person, never the value", async () => {

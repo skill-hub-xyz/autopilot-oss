@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { DEFAULT_CLAUDE, canStart, type ClaudeChoice } from "@autopilot/core/screens";
+import { canStart, type ClaudeChoice } from "@autopilot/core/screens";
 import { ApiError, SignedOutError, sendTicket } from "../../api/client";
 import { useResource } from "../../api/resource";
 import type { ShellData, TicketView } from "../../api/types";
@@ -9,11 +9,13 @@ import { ExternalLink } from "../../components/ExternalLink";
 import { Notice } from "../../components/Notice";
 import { StatusMark } from "../../components/StatusPill";
 import { readinessLabel, readinessTone, startNote } from "../../lib/labels";
+import { pickIn, useModels } from "../../lib/models";
 import { routeTo } from "../../lib/router";
 import { PATHS } from "../../routes";
 import { useShell } from "../../shell/useShell";
 import { NearLimitLine } from "../runners/PlanLimitCard";
 import { ClaudePicker, skillAbout } from "./ClaudePicker";
+import { StartAfter, startAfterLine } from "../queue/StartAfter";
 import { getSkills, getTicket, skillGroups, skillsAddress, ticketAddress, useRepoName } from "./ticket";
 import "./send-sheet.css";
 import { isNotYours } from "../mine";
@@ -29,20 +31,36 @@ export const NO_REVIEW = "If there is no time for a review, or Codex cannot give
  * asks on its page when it needs the person. One that names none gets a quick repository check
  * first, across the repositories in Settings, and each repository's session then runs in turn.
  */
-function stepsFor(repo: string | null): string[] {
+export function stepsFor(repo: string | null, auto?: { approvePlans: boolean; takeRecommended: boolean; autoMerge?: boolean }): string[] {
+  // Settings, Runs' switches change what is said of a question, the plan and the merge; with all off, nothing.
+  const recommended = auto?.takeRecommended === true;
+  const approves = auto?.approvePlans === true;
+  const merges = auto?.autoMerge === true;
   if (repo === null) {
     return [
       "A quick check finds which repositories the ticket needs. If it cannot tell, it asks you to pick, in Needs you.",
-      "Each repository then gets a session of its own, in turn: Claude asks you here when anything is unclear.",
-      "Codex reviews each session's plan before any code is written.",
-      "Each part opens a pull request, which Codex reviews too. Nothing merges without you.",
+      recommended
+        ? "Each repository then gets a session of its own, in turn: when anything is unclear, Autopilot takes the answer Claude recommends, and asks you here when Claude has none."
+        : "Each repository then gets a session of its own, in turn: Claude asks you here when anything is unclear.",
+      approves
+        ? "Codex reviews each session's plan before any code is written, and the plan is approved once Codex has reviewed it."
+        : "Codex reviews each session's plan before any code is written.",
+      merges
+        ? "Each part opens a pull request, which Codex reviews too. Autopilot merges them once Codex has approved the code and every check has passed; anything else waits for you."
+        : "Each part opens a pull request, which Codex reviews too. Nothing merges without you.",
     ];
   }
   return [
     `Claude Code works on the ticket in ${repo}, in a worker of its own, as a session you can follow on this page.`,
-    "If anything is unclear, Claude asks you here and waits for your answer. The question shows in Needs you too.",
-    "Codex reviews its plan before any code is written. Then it makes the change and runs the repository's checks.",
-    "It opens a pull request, which Codex reviews too. Nothing merges without you.",
+    recommended
+      ? "If anything is unclear, Claude asks. When it recommends an answer, Autopilot takes it without waiting; any other question waits for you here, and shows in Needs you too."
+      : "If anything is unclear, Claude asks you here and waits for your answer. The question shows in Needs you too.",
+    approves
+      ? "Codex reviews its plan before any code is written, and the plan is approved once Codex has reviewed it. Then it makes the change and runs the repository's checks."
+      : "Codex reviews its plan before any code is written. Then it makes the change and runs the repository's checks.",
+    merges
+      ? "It opens a pull request, which Codex reviews too. Autopilot merges it once Codex has approved the code and every check has passed; anything else waits for you."
+      : "It opens a pull request, which Codex reviews too. Nothing merges without you.",
   ];
 }
 
@@ -86,7 +104,7 @@ const SKILLS_REFRESH_MS = 10 * 60_000;
 
 /**
  * The Send sheet: what sending a ticket to Autopilot will do, then Start run. Beside the
- * ticket's number, the model and effort its runs use: Opus 5.5 at max unless picked. It is the top of
+ * ticket's number, the model and effort its runs use: Opus 5.6 at max unless picked. It is the top of
  * the live run screen before the run starts, where Start on Home leads. Start run puts the
  * autopilot label on the ticket, and `onStarted` takes the screen on to the run, which shows
  * once Autopilot has started it. A ticket that lacks details starts too: the sheet says what
@@ -109,7 +127,12 @@ export function SendSheet({
   const repoName = useRepoName();
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  const [claude, setClaude] = useState<ClaudeChoice>(DEFAULT_CLAUDE);
+  // The models offered and the default, as the frame has them (Settings, Models).
+  const models = useModels();
+  const [claude, setClaude] = useState<ClaudeChoice>(() => ({ ...models.claude.default }));
+  // What it starts after: nothing, so it starts now, unless the person ticks tickets.
+  const [after, setAfter] = useState<readonly string[]>([]);
+  const waitLine = startAfterLine(after);
 
   const view = ticket.data;
   const repo = view === null ? null : repoName(view.repo);
@@ -122,10 +145,11 @@ export function SendSheet({
   // A ticket of one repository starts only once its settings are read: until then Model and
   // Effort would be the product's default, not the author the repository names.
   const settingsWait = skillsOf !== null && skills.data === null;
-  // Model and Effort are the repository's author binding, until the person picks their own.
+  // Model and Effort are the repository's author binding, or the frame's default, until the
+  // person picks their own. A model no longer offered shows, and goes, as the frame says.
   const [ownModel, setOwnModel] = useState(false);
-  const author = groups?.author ?? null;
-  const current: ClaudeChoice = !ownModel && author !== null ? { ...claude, model: author.model, effort: author.effort } : claude;
+  const startsOn = groups?.author ?? models.claude.default;
+  const current: ClaudeChoice = pickIn(models, ownModel ? claude : { ...claude, model: startsOn.model, effort: startsOn.effort });
   const pick = (next: ClaudeChoice) => {
     if (next.model !== current.model || next.effort !== current.effort) setOwnModel(true);
     setClaude(next);
@@ -141,7 +165,7 @@ export function SendSheet({
   const start = () => {
     setSending(true);
     setFailed(null);
-    sendTicket(ticketKey, chosen).then(
+    sendTicket(ticketKey, chosen, after).then(
       ({ already }) => {
         setSending(false);
         onStarted(already);
@@ -207,7 +231,10 @@ export function SendSheet({
           <div className="send-sheet__next">
             <h2 className="send-sheet__subtitle">What happens next</h2>
             <ol className="send-sheet__steps">
-              {stepsFor(view.repo === null ? null : (repo ?? view.repo)).map((step) => (
+              {[
+                ...(waitLine === null ? [] : [`It waits in the Queue until ${after.join(" and ")} ${after.length === 1 ? "has" : "have"} merged, then starts by itself.`]),
+                ...stepsFor(view.repo === null ? null : (repo ?? view.repo), shell.data?.runAuto),
+              ].map((step) => (
                 <li key={step}>{step}</li>
               ))}
             </ol>
@@ -255,7 +282,7 @@ export function SendSheet({
                 aria-disabled={sending || undefined}
                 onClick={sending ? undefined : start}
               >
-                {sending ? "Sending" : "Start run"}
+                {sending ? "Sending" : after.length > 0 ? "Send to the Queue" : "Start run"}
               </Button>
             )}
             <ButtonLink variant="ghost" {...routeTo(PATHS.home)}>
@@ -265,7 +292,9 @@ export function SendSheet({
             {!view.labelled && (
               <ClaudePicker value={chosen} onChange={pick} skills={groups} disabled={sending || settingsWait} />
             )}
+            {!view.labelled && <StartAfter forKey={ticketKey} picked={after} onChange={setAfter} disabled={sending} />}
           </div>
+          {!view.labelled && waitLine !== null && <p className="start-after-line">{waitLine}</p>}
           {!view.labelled && about !== null && <p className="send-sheet__skill">{about}</p>}
         </>
       )}
