@@ -29,7 +29,7 @@ describe("Autopilot's library in the worker", () => {
   it("gives nothing for a skill it does not have, a name that is not a library skill's, or a link", async () => {
     expect(await readManifest(REAL, "ap-nothing")).toBe("the library has no such skill");
     expect(await readManifest(REAL, "../skills")).toBe("not a library skill's name");
-    expect(await readRubric(REAL, "team-task", "codeReviewer")).toBeNull();
+    expect(await readRubric(REAL, "task-flow", "codeReviewer")).toBeNull();
 
     const dir = mkdtempSync(path.join(tmpdir(), "library-"));
     made.push(dir);

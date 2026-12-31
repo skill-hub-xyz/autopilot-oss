@@ -367,14 +367,14 @@ describe("start job", () => {
 
     // A skill picked with it goes to the worker, and the note says so.
     const withSkill = setup();
-    withSkill.deps.ui.objects = bucket(async () => ({ v: 1, model: "claude-sonnet-5-6", effort: "high", skill: "team-task", by: "octo-cat" }));
+    withSkill.deps.ui.objects = bucket(async () => ({ v: 1, model: "claude-sonnet-5-6", effort: "high", skill: "task-flow", by: "octo-cat" }));
     await start(startJob(), withSkill.deps);
     expect(withSkill.launches[0]!.environment).toMatchObject({
       AUTOPILOT_CLAUDE_MODEL: "claude-sonnet-5-6",
       AUTOPILOT_CLAUDE_EFFORT: "high",
-      AUTOPILOT_CLAUDE_SKILL: "team-task",
+      AUTOPILOT_CLAUDE_SKILL: "task-flow",
     });
-    expect(withSkill.comments[0]).toContain("- Skill: `team-task`, as picked when it was sent");
+    expect(withSkill.comments[0]).toContain("- Skill: `task-flow`, as picked when it was sent");
     // An imported skill's name is never said: only that one was picked.
     expect(say.startedComment({ repo: "example-org/web", branch: "b", runId: RUN_ID, taskId: "t", claude: { model: "claude-sonnet-5-6", effort: "high", skill: "safe-migrations" }, skillImported: true })).toContain(
       "- Skill: an imported skill, as picked when it was sent",

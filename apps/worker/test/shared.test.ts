@@ -184,7 +184,7 @@ describe("saving Claude's work to the shared disk", () => {
     // As the runner leaves them (context.ts): the runner's folder, beside the agent's own.
     const others = path.join(root, "work", "others", "backend", "main");
     mkdirSync(path.join(others, "src"), { recursive: true });
-    writeFileSync(path.join(others, "src", "roster.ts"), "OTHER-REPOSITORY-CODE\n");
+    writeFileSync(path.join(others, "src", "members.ts"), "OTHER-REPOSITORY-CODE\n");
     // And the tickets' pictures and files beside them (ticket-files.ts), an archive unpacked.
     const tickets = path.join(root, "work", "others", "tickets", "ENG-42", "design-concept");
     mkdirSync(tickets, { recursive: true });

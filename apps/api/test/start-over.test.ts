@@ -199,12 +199,12 @@ describe("the run after a ticket was started over", () => {
  * on the ticket, and a note about it written after the start over is not read as the new run's.
  */
 describe("a run from before the start over", () => {
-  const PLAIN_TITLE = "[Feature] Phone invites for teams";
+  const PLAIN_TITLE = "[Feature] CSV export for teams";
   const PLAN = {
-    summary: "Invites by phone need a route in the API and a form in the web app.",
+    summary: "A CSV export needs a route in the API and a button in the web app.",
     parts: [
-      { repo: "backend", task: "Add POST /circles/:id/invites." },
-      { repo: "web", task: "Add an invite form to the circle page." },
+      { repo: "backend", task: "Add POST /teams/:id/exports." },
+      { repo: "web", task: "Add an export button to the team page." },
     ],
     outside: [],
   };

@@ -31,7 +31,7 @@ The shapes are in `packages/core/src/ask.ts`, and the new event kinds (`ask`, `a
    line in the log), and allows the Skill tool. Which skill the run uses is decided by
    `chooseSkill` (docs/design/README.md, "Which skill a run uses") and said on a phase 0
    `run` event with `skillLine`, which the page shows under the title. Without a pick, Claude
-   picks the repository's skill that fits, such as team-task, or else the default library skill. The stream's Skill call becomes a `run` event with `skill` set, which the
+   picks the repository's skill that fits, such as task-flow, or else the default library skill. The stream's Skill call becomes a `run` event with `skill` set, which the
    page shows in its header.
    - A person may pick the skill on the Send sheet instead. The pick is kept with the
      model and effort (`config/claude/<key>.json`, `skill`) and reaches the worker as

@@ -312,8 +312,8 @@ const outcome = (change: Partial<Omit<TestsOutcome, "line">> = {}): TestsOutcome
 
 describe("what is said of the tests", () => {
   const old = [
-    failure("__tests__/hooks/search/useSearch.test.ts", "useSearch recovery failed (terminal) tap regenerates"),
-    failure("__tests__/utils/sessionRsvp.test.ts", "sessionRsvp words accepted tag shows the deadline"),
+    failure("__tests__/hooks/filters/useFilters.test.ts", "useFilters clears every filter on reset"),
+    failure("__tests__/utils/orderTotal.test.ts", "orderTotal adds the tax once"),
   ];
 
   it("gives the ticket one line: passed, old failures apart, or what the change broke", () => {
@@ -357,8 +357,8 @@ describe("what is said of the tests", () => {
         "Autopilot ran the repository's whole test suite: `npm test -- --ci --forceExit`. 5,249 passed, 2 failed, 3 skipped.",
         "",
         "Already failing on `main`, not caused by this change (2):",
-        "- `__tests__/hooks/search/useSearch.test.ts`: useSearch recovery failed (terminal) tap regenerates",
-        "- `__tests__/utils/sessionRsvp.test.ts`: sessionRsvp words accepted tag shows the deadline",
+        "- `__tests__/hooks/filters/useFilters.test.ts`: useFilters clears every filter on reset",
+        "- `__tests__/utils/orderTotal.test.ts`: orderTotal adds the tax once",
         "",
         "## Ticket",
       ].join("\n"),
@@ -366,7 +366,7 @@ describe("what is said of the tests", () => {
     // Without the suite, no Tests part.
     expect(pullBody(INPUT, report, review, clean)).not.toContain("## Tests");
     // With a web run's screenshots, the Tests part stays with the checks, before them.
-    const shot = { n: 1, page: "invite-landing", width: 375, imageWidth: 375, imageHeight: 812, bytes: 1_000 };
+    const shot = { n: 1, page: "pricing-page", width: 375, imageWidth: 375, imageHeight: 812, bytes: 1_000 };
     const both = pullBody(INPUT, report, review, clean, [], [shot], outcome({ old }));
     expect(both.indexOf("## Checks")).toBeLessThan(both.indexOf("## Tests"));
     expect(both.indexOf("## Tests")).toBeLessThan(both.indexOf("## Screenshots"));
@@ -396,7 +396,7 @@ describe("what is said of the tests", () => {
   });
 
   it("lists apart what failed in the full run and passed when run again alone", () => {
-    const flaky = [failure("src/pages/ProfileSettings/__tests__/phoneVerification.integration.test.jsx", "verifies the code")];
+    const flaky = [failure("src/pages/Settings/__tests__/emailCheck.integration.test.jsx", "verifies the code")];
     const body = pullBody(INPUT, report, review, clean, [], [], outcome({ old, flaky, counts: { passed: 822, failed: 3, skipped: 0 } }));
     expect(body.slice(body.indexOf("## Tests"), body.indexOf("## Ticket"))).toBe(
       [
@@ -404,11 +404,11 @@ describe("what is said of the tests", () => {
         "Autopilot ran the repository's whole test suite: `npm test -- --ci --forceExit`. 822 passed, 3 failed, 0 skipped.",
         "",
         "Already failing on `main`, not caused by this change (2):",
-        "- `__tests__/hooks/search/useSearch.test.ts`: useSearch recovery failed (terminal) tap regenerates",
-        "- `__tests__/utils/sessionRsvp.test.ts`: sessionRsvp words accepted tag shows the deadline",
+        "- `__tests__/hooks/filters/useFilters.test.ts`: useFilters clears every filter on reset",
+        "- `__tests__/utils/orderTotal.test.ts`: orderTotal adds the tax once",
         "",
         "Failed in the full run but passed when run again alone, so not counted (1):",
-        "- `src/pages/ProfileSettings/__tests__/phoneVerification.integration.test.jsx`: verifies the code",
+        "- `src/pages/Settings/__tests__/emailCheck.integration.test.jsx`: verifies the code",
         "",
         "",
       ].join("\n"),
@@ -420,8 +420,8 @@ describe("what is said of the tests", () => {
       const body = pullBody(INPUT, report, review, clean, [], [], outcome({ command: "go test -p 2 ./...", database, counts: { passed: 1780, failed: 0, skipped: 1 } }));
       return body.slice(body.indexOf("## Tests"), body.indexOf("## Ticket")).split("\n")[1];
     };
-    expect(tested({ migrations: "pkg/auth/migrations", each: "package" })).toBe(
-      "Autopilot ran the repository's whole test suite: `go test -p 2 ./...`, each package with a fresh database of its own, migrated from `pkg/auth/migrations`. 1,780 passed, 0 failed, 1 skipped.",
+    expect(tested({ migrations: "sql/migrations", each: "package" })).toBe(
+      "Autopilot ran the repository's whole test suite: `go test -p 2 ./...`, each package with a fresh database of its own, migrated from `sql/migrations`. 1,780 passed, 0 failed, 1 skipped.",
     );
     expect(tested({ migrations: "db/migrations", each: "run" })).toBe(
       "Autopilot ran the repository's whole test suite: `go test -p 2 ./...`, with a fresh database, migrated from `db/migrations`. 1,780 passed, 0 failed, 1 skipped.",

@@ -30,7 +30,7 @@ function fakeReview() {
   const state: { refuse?: Error; others: PullComment[] } = { others: [] };
   const port: ReviewPort = {
     pullText: async (_token, _owner, _name, number) =>
-      number === 7 ? { title: "Add invites", body: "Adds a route. @octocat please look.", draft: false, base: "main" } : null,
+      number === 7 ? { title: "Add exports", body: "Adds a route. @octocat please look.", draft: false, base: "main" } : null,
     // What the App posted is its bot's, after whatever others wrote.
     recentComments: async () => [...state.others, ...posted.map((comment) => ({ author: BOT, body: comment.body }))],
     comment: async (token, owner, name, number, body) => {
@@ -158,7 +158,7 @@ describe("a review task's calls", () => {
       pull: {
         number: 7,
         url: PULL_URL,
-        title: "Add invites",
+        title: "Add exports",
         body: "Adds a route. @octocat please look.",
         base: "main",
         draft: false,

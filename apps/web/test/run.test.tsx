@@ -816,14 +816,14 @@ describe("a ticket that has had no run", () => {
     expect(idle.textContent).toContain(
       "Stopped: The run stopped at its time limit. Claude's work so far is kept: trying again carries on from there.",
     );
-    fireEvent.change(within(idle).getByRole("textbox"), { target: { value: "  Carry on with the contacts table.  " } });
+    fireEvent.change(within(idle).getByRole("textbox"), { target: { value: "  Carry on with the orders table.  " } });
     fireEvent.click(within(idle).getByRole("button", { name: "Try again" }));
     await settle();
     expect(sentWord()).toBe("Sent to Autopilot. The run shows here once it starts.");
     expect(screen.queryByRole("region", { name: "No run under way" })).toBeNull();
     const posts = calls.filter((call) => call.method === "POST");
     expect(posts.map((call) => call.url)).toEqual([`/api/features/${KEY}/retry`]);
-    expect(JSON.parse(String(posts[0]!.body))).toMatchObject({ text: "Carry on with the contacts table." });
+    expect(JSON.parse(String(posts[0]!.body))).toMatchObject({ text: "Carry on with the orders table." });
 
     await act(async () => vi.advanceTimersByTime(WAIT_FIRST_MS[0]));
     await settle();
@@ -1178,7 +1178,7 @@ describe("what a ticket with no run under way waits for, on its run page", () =>
       waitUntil: ago(60 * MINUTE),
       parkedAt: ago(60 * MINUTE),
       ticket: KEY,
-      questions: [{ header: "First view", question: "What should the user see first?", multiSelect: false, options: [{ label: "The contacts" }, { label: "The schedule" }] }],
+      questions: [{ header: "First view", question: "What should the user see first?", multiSelect: false, options: [{ label: "The orders" }, { label: "The schedule" }] }],
     };
     const runs = [{ runId: RUN, kind: "code", repo: "web", startedAt: ago(4 * 60 * MINUTE), endedAt: ago(60 * MINUTE), outcome: "stopped" }];
     await idle({ pending: asked as never, runs: runs as never, questions: ["What should the user see first?"], can: { answer: true } as FeatureDetail["can"] });
@@ -1295,7 +1295,7 @@ describe("a run that has ended", () => {
         { text: "Write test file", status: "active" },
         { text: "Run jest, tsc, eslint", status: "todo" },
       ] }),
-      step({ kind: "edit", title: "Could not write __tests__/utils/lastMessagePreview.test.ts", meta: "not allowed", bad: true }),
+      step({ kind: "edit", title: "Could not write __tests__/utils/formatDate.test.ts", meta: "not allowed", bad: true }),
       step({ title: "Ran CI=true npx jest", meta: "running", code: "$ CI=true npx jest __tests__/utils" }),
       step({ title: "Ran CI=true npx jest", meta: "finished in 20 s" }),
       step({ title: "Saved the transcript", meta: "70 KB", doing: "Reporting the result" }),
@@ -1331,9 +1331,9 @@ describe("a run that has ended", () => {
     // As step 3 ended: the agent appended its tests with a shell command, then Stop came during the CI wait.
     const events = [
       step({ phase: 0, title: "Cloned app", meta: "main at dac8655", doing: "Preparing the agent's copy" }),
-      step({ title: "Ran npm ci; cat >> __tests__/utils/joinCode.test.ts", meta: "running", code: "$ npm ci" }),
-      step({ title: "Ran npm ci; cat >> __tests__/utils/joinCode.test.ts", meta: "finished in 8 min 23 s" }),
-      step({ title: "Collected the change: 1 file", files: [{ file: "__tests__/utils/joinCode.test.ts", add: 44, del: 0 }], doing: "Checking the change" }),
+      step({ title: "Ran npm ci; cat >> __tests__/utils/planCode.test.ts", meta: "running", code: "$ npm ci" }),
+      step({ title: "Ran npm ci; cat >> __tests__/utils/planCode.test.ts", meta: "finished in 8 min 23 s" }),
+      step({ title: "Collected the change: 1 file", files: [{ file: "__tests__/utils/planCode.test.ts", add: 44, del: 0 }], doing: "Checking the change" }),
       step({ title: "Opened pull request #236", doing: "" }),
       step({ phase: 4, title: "Waiting for the checks on the pull request", meta: "test.yml", doing: "Waiting for CI" }),
       step({ phase: 4, kind: "end", title: "Opened a pull request, then was stopped", status: "done", pr: PULL, doing: "" }),
@@ -1345,7 +1345,7 @@ describe("a run that has ended", () => {
       "done", "done", "done", "done", "stopped", "todo", "todo",
     ]);
     const changes = region("Changes");
-    expect(changes.textContent).toContain("__tests__/utils/joinCode.test.ts");
+    expect(changes.textContent).toContain("__tests__/utils/planCode.test.ts");
     expect(changes.textContent).not.toContain("changed no files");
     expect(within(changes).getAllByText("+44")).toHaveLength(2);
     cleanup();
@@ -1379,7 +1379,7 @@ describe("a run that has ended", () => {
     return [
       step({ phase: 0, title: "Cloned app", meta: "main at dac8655", doing: "Preparing the agent's copy" }),
       step({ phase: 3, kind: "plan", title: "Made a checklist of 1 step", items: [{ text: "Install deps, write test, run checks", status: "active" }] }),
-      step({ phase: 3, kind: "edit", title: "Created __tests__/utils/lastMessagePreview.test.ts", file: "__tests__/utils/lastMessagePreview.test.ts", add: 82, del: 0, meta: "+82" }),
+      step({ phase: 3, kind: "edit", title: "Created __tests__/utils/formatDate.test.ts", file: "__tests__/utils/formatDate.test.ts", add: 82, del: 0, meta: "+82" }),
       step({ phase: 3, title: "Opened pull request #237", doing: "" }),
       step({ phase: 4, title: "CI checks failed", meta: "test", note: "test: failed", bad: true, doing: "" }),
       step({ phase: 4, title: "Claude Code is fixing the failed checks", meta: "fix 1 of 2", doing: "Claude Code is fixing the failed checks" }),
@@ -1882,9 +1882,9 @@ describe("the transcript", () => {
 
 describe("the screenshots", () => {
   const SHOTS: Screenshot[] = [
-    { n: 1, page: "invite-landing", width: 375, imageWidth: 375, imageHeight: 1444, bytes: 20_663 },
-    { n: 2, page: "invite-landing", width: 768, imageWidth: 768, imageHeight: 1024, bytes: 22_410 },
-    { n: 3, page: "invite-landing", width: 1440, imageWidth: 1440, imageHeight: 900, bytes: 23_255 },
+    { n: 1, page: "pricing-page", width: 375, imageWidth: 375, imageHeight: 1444, bytes: 20_663 },
+    { n: 2, page: "pricing-page", width: 768, imageWidth: 768, imageHeight: 1024, bytes: 22_410 },
+    { n: 3, page: "pricing-page", width: 1440, imageWidth: 1440, imageHeight: 900, bytes: 23_255 },
   ];
   const saved = (shots: Screenshot[] = SHOTS) => [
     ...liveSteps(),
@@ -1907,9 +1907,9 @@ describe("the screenshots", () => {
     expect(within(card).getByText("3 pictures")).toBeTruthy();
     const opened = within(card).getAllByRole("link");
     expect(opened.map((link) => link.textContent)).toEqual([
-      "invite-landing at 375 px (opens the whole picture in a new tab)",
-      "invite-landing at 768 px (opens the whole picture in a new tab)",
-      "invite-landing at 1440 px (opens the whole picture in a new tab)",
+      "pricing-page at 375 px (opens the whole picture in a new tab)",
+      "pricing-page at 768 px (opens the whole picture in a new tab)",
+      "pricing-page at 1440 px (opens the whole picture in a new tab)",
     ]);
     for (const [i, link] of opened.entries()) {
       expect(link.getAttribute("href")).toBe(url(i + 1));

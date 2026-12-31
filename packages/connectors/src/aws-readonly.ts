@@ -185,7 +185,7 @@ export function revisionOf(taskDefinitionArn: string | undefined): number | null
   return match ? Number(match[1]) : null;
 }
 
-/** The tag of an image reference such as "…/acme-services:gateway-service-abc1234-17", if it has one. */
+/** The tag of an image reference such as "…/acme-services:api-service-abc1234-17", if it has one. */
 export function tagOf(image: string | undefined): string | null {
   if (!image) return null;
   const name = image.split("@")[0]!;

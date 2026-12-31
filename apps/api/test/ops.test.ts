@@ -338,7 +338,7 @@ function opsFake(
 
 /** The repositories' files, for the checks: only the mobile app runs anything on pull requests. */
 const FILES: World["files"] = {
-  "api": { ".github/workflows/ecs-deployment.yaml": "on:\n  push:\n    branches: [main]\n", "src/app.ts": "" },
+  "api": { ".github/workflows/deploy-api.yaml": "on:\n  push:\n    branches: [main]\n", "src/app.ts": "" },
   app: { ".github/workflows/test.yml": "on: [push, pull_request]\n", "src/app.test.tsx": "" },
   site: { "src/index.ts": "" },
 };
@@ -443,8 +443,8 @@ const MOBILE_RUNS = [
 const BACKEND_RUNS = [
   run({
     id: 201,
-    name: "ECS Backend Deployment",
-    path: ".github/workflows/ecs-deployment.yaml",
+    name: "Deploy the API",
+    path: ".github/workflows/deploy-api.yaml",
     workflowId: 11,
     event: "push",
     branch: "main",
@@ -596,7 +596,7 @@ describe("Runners", () => {
     expect(byId["gh-mobile-303"].status).toBe("failed");
     expect(byId["gh-mobile-304"]).toMatchObject({ status: "running", durationSeconds: null, trigger: "push to main" });
     expect(byId["gh-mobile-305"].durationSeconds).toBe(95);
-    expect(byId["gh-backend-201"]).toMatchObject({ title: "ECS Backend Deployment", status: "passed" });
+    expect(byId["gh-backend-201"]).toMatchObject({ title: "Deploy the API", status: "passed" });
     expect(byId[`agent-${TASK}`]).toEqual({
       id: `agent-${TASK}`,
       kind: "agent",
@@ -850,7 +850,7 @@ describe("Runners", () => {
     const CODING = "1".repeat(32);
     const PLANNING = "2".repeat(32);
     const ENDED = "3".repeat(32);
-    const names = { ticket: "ENG-712", repo: "acme/site", branch: "autopilot/eng-712-invite-form" };
+    const names = { ticket: "ENG-712", repo: "acme/site", branch: "autopilot/eng-712-export-form" };
     const at = (stream: string, before: number, event: Parameters<typeof eventLine>[0]) => ({
       stream: `run/worker/${stream}`,
       at: NOW - before,
@@ -883,7 +883,7 @@ describe("Runners", () => {
       title: "ENG-712",
       ticketKey: "ENG-712",
       repo: "web",
-      branch: "autopilot/eng-712-invite-form",
+      branch: "autopilot/eng-712-export-form",
       status: "passed",
       startedAt: ago(90 * MINUTE),
       durationSeconds: 3600,
@@ -1821,13 +1821,13 @@ describe("re-running a job", () => {
   });
 
   it("never re-runs a deploy that a newer run followed from another branch or tag", async () => {
-    // iOS Deploy ran from a release branch and could not publish; later it ran from main and published.
+    // Build iOS ran from a release branch and could not publish; later it ran from main and published.
     const ios = (id: number, branch: string, sha: string, createdAgo: number, conclusion: string) =>
-      run({ id, workflowId: 21, name: "iOS Deploy", path: ".github/workflows/ios-build.yml", event: "workflow_dispatch", branch, sha, conclusion, createdAt: ago(createdAgo) });
+      run({ id, workflowId: 21, name: "Build iOS", path: ".github/workflows/build-ios.yml", event: "workflow_dispatch", branch, sha, conclusion, createdAt: ago(createdAgo) });
     const t = releasesWorld({
       workflowRuns: { "app/21": [ios(403, "main", SHA.c, HOUR, "success"), ios(402, "release/x", SHA.b, 3 * HOUR, "failure")] },
       jobs: {
-        "app/402/1": [job(4021, "Detect JS vs native changes", "success"), job(4022, "Publish JS bundle via Stallion OTA", "failure")],
+        "app/402/1": [job(4021, "Check for native changes", "success"), job(4022, "Publish JS bundle as an OTA update", "failure")],
       },
     });
     expect(await t.post("/api/runners/rerun", { runnerId: "gh-mobile-402", jobId: 4022, deploys: "bbbbbbb" })).toEqual({
@@ -2214,7 +2214,7 @@ function fakeLinear(o: { notFound?: "in errors" | "as 400"; otherCaller?: boolea
       return answer({ data: null, errors: [{ message: "Entity not found: Issue", extensions: { code: "INPUT_ERROR" } }] });
     }
     if (query.includes("query AutopilotTeam(")) {
-      return answer({ data: { teams: { nodes: [{ id: "team-ski", key: variables.key }] } } });
+      return answer({ data: { teams: { nodes: [{ id: "team-eng", key: variables.key }] } } });
     }
     if (query.includes("mutation AutopilotCreateIssue(")) {
       const input = variables.input as { id: string; title: string; description: string };
@@ -2245,7 +2245,7 @@ describe("the ticket Runners makes", () => {
     // linear-write's own reads and its one way to make a ticket.
     expect(linear.asked.map((one) => nameOf(one.query))).toEqual(["AutopilotTicket", "AutopilotTeam", "AutopilotCreateIssue"]);
     expect(linear.creates().map((one) => one.variables.input)).toEqual([
-      { id: ask.id, teamId: "team-ski", title: ask.title, description: ask.description },
+      { id: ask.id, teamId: "team-eng", title: ask.title, description: ask.description },
     ]);
     expect(linear.asked.some((one) => /issueAddLabel|labelIds/.test(one.query + JSON.stringify(one.variables)))).toBe(false);
     expect(linear.asked.every((one) => one.authorization === "linear-key-for-tests")).toBe(true);
@@ -2303,8 +2303,8 @@ const deploy = (id: number, sha: string, startedAgo: number, conclusion: string 
   run({
     id,
     workflowId: 11,
-    name: "ECS Backend Deployment",
-    path: ".github/workflows/ecs-deployment.yaml",
+    name: "Deploy the API",
+    path: ".github/workflows/deploy-api.yaml",
     event: "push",
     branch: "main",
     sha,
@@ -2332,7 +2332,7 @@ const API_SERVICE: ApiService = {
       updatedAt: ago(HOUR - 5 * MINUTE),
     },
   ],
-  tags: [`gateway-service-${SHA.c.slice(0, 7)}-1764900000`],
+  tags: [`api-service-${SHA.c.slice(0, 7)}-1764900000`],
 };
 
 const amplifyJob = (id: string, status: string, startedAgo: number, commit = SHA.d): AmplifyJob => ({
@@ -2350,10 +2350,10 @@ function releasesWorld(o: Partial<OpsWorld> = {}, change: Partial<World> = {}, o
   return opsWorld(
     {
       workflows: {
-        "api": [{ id: 11, name: "ECS Backend Deployment", path: ".github/workflows/ecs-deployment.yaml", state: "active" }],
+        "api": [{ id: 11, name: "Deploy the API", path: ".github/workflows/deploy-api.yaml", state: "active" }],
         app: [
-          { id: 21, name: "iOS Deploy", path: ".github/workflows/ios-build.yml", state: "active" },
-          { id: 22, name: "Android Release", path: ".github/workflows/android-release.yml", state: "active" },
+          { id: 21, name: "Build iOS", path: ".github/workflows/build-ios.yml", state: "active" },
+          { id: 22, name: "Release Android", path: ".github/workflows/release-android.yml", state: "active" },
           { id: 23, name: "Test", path: ".github/workflows/test.yml", state: "active" },
         ],
       },
@@ -2366,9 +2366,9 @@ function releasesWorld(o: Partial<OpsWorld> = {}, change: Partial<World> = {}, o
       },
       jobs: {
         "app/401/1": [
-          job(1, "Detect JS vs native changes", "success"),
-          job(2, "Publish JS bundle via Stallion OTA", "success"),
-          job(3, "Build & upload to TestFlight (Blacksmith)", "skipped"),
+          job(1, "Check for native changes", "success"),
+          job(2, "Publish JS bundle as an OTA update", "success"),
+          job(3, "Build & upload to TestFlight (macOS runner)", "skipped"),
         ],
       },
       pulls: {
@@ -2470,15 +2470,15 @@ describe("Releases", () => {
   });
 
   it("tells an OTA update from a TestFlight upload by the job that ran", () => {
-    expect(iosDeliveryOf([job(1, "Publish JS bundle via Stallion OTA", "skipped"), job(2, "Build & upload to TestFlight", "success")])).toEqual({
+    expect(iosDeliveryOf([job(1, "Publish JS bundle as an OTA update", "skipped"), job(2, "Build & upload to TestFlight", "success")])).toEqual({
       via: "testflight",
       state: "done",
     });
-    expect(iosDeliveryOf([job(1, "Publish JS bundle via Stallion OTA", "failure"), job(2, "Build & upload to TestFlight", "skipped")])).toEqual({
+    expect(iosDeliveryOf([job(1, "Publish JS bundle as an OTA update", "failure"), job(2, "Build & upload to TestFlight", "skipped")])).toEqual({
       via: "ota",
       state: "failed",
     });
-    expect(iosDeliveryOf([job(1, "Detect JS vs native changes", "success")])).toBeNull();
+    expect(iosDeliveryOf([job(1, "Check for native changes", "success")])).toBeNull();
   });
 });
 
@@ -2762,11 +2762,11 @@ describe("what the area reads, by rules", () => {
     const one = (name: string, path: string, event = "push") => ({ name, path, event });
     // Whatever their names say, runs other than a pull request's may deploy.
     for (const [name, path] of [
-      ["ECS Backend Deployment", ".github/workflows/ecs-deployment.yaml"],
+      ["Deploy the API", ".github/workflows/deploy-api.yaml"],
       ["iOS Build", ".github/workflows/build.yml"],
       ["Promote", ".github/workflows/promote.yml"],
-      ["Register iOS Dev Devices", ".github/workflows/register-devices.yml"],
-      ["Test GitHub Variables", ".github/workflows/test-variables.yaml"],
+      ["Add test devices", ".github/workflows/add-devices.yml"],
+      ["Check variables", ".github/workflows/check-variables.yaml"],
     ] as const) {
       for (const event of ["push", "workflow_dispatch", "schedule", "release", "pull_request_target"]) {
         expect(mayDeploy(one(name, path, event)), `${name} on ${event}`).toBe(true);
@@ -2779,7 +2779,7 @@ describe("what the area reads, by rules", () => {
     expect(mayDeploy(one("CI", ".github/workflows/ci.yml", "pull_request"), jobs(["test", "Deploy to ECS"]))).toBe(true);
     // A job past the ones read may deploy.
     expect(mayDeploy(one("CI", ".github/workflows/ci.yml", "pull_request"), jobs(["test", "lint"], true))).toBe(true);
-    for (const name of ["EAS Update", "Fastlane Beta", "Push to ECR", "Submit to App Store", "Ship it", "Android Release"]) {
+    for (const name of ["EAS Update", "Fastlane Beta", "Push to ECR", "Submit to App Store", "Ship it", "Release Android"]) {
       expect(mayDeploy(one(name, ".github/workflows/x.yml", "pull_request")), name).toBe(true);
     }
     for (const name of ["Easy checks", "Variables", "Codecov upload", "Stale issues"]) {
@@ -2787,8 +2787,8 @@ describe("what the area reads, by rules", () => {
     }
     // Releases lists the deploys by the same words.
     expect(isDeployWorkflow({ name: "EAS Update", path: ".github/workflows/x.yml" })).toBe(true);
-    expect(isDeployWorkflow({ name: "ECS Backend Deployment", path: ".github/workflows/ecs-deployment.yaml" })).toBe(true);
-    expect(isDeployWorkflow({ name: "Test GitHub Variables", path: ".github/workflows/test-variables.yaml" })).toBe(false);
+    expect(isDeployWorkflow({ name: "Deploy the API", path: ".github/workflows/deploy-api.yaml" })).toBe(true);
+    expect(isDeployWorkflow({ name: "Check variables", path: ".github/workflows/check-variables.yaml" })).toBe(false);
   });
 
   it("finds the team's tickets in titles and branches", () => {
@@ -2801,7 +2801,7 @@ describe("what the area reads, by rules", () => {
   });
 
   it("reads image tags, run ids, statuses and start lines", () => {
-    expect(commitOfTag("gateway-service-abc1234-1764900000")).toBe("abc1234");
+    expect(commitOfTag("api-service-abc1234-1764900000")).toBe("abc1234");
     expect(commitOfTag("latest")).toBeNull();
     expect(parseRunnerId("gh-web-123")).toEqual({ repo: "web", runId: 123 });
     expect(parseRunnerId("gh-web-0")).toBeNull();

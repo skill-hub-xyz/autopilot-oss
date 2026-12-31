@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { suiteOf, type TestSuite } from "@autopilot/core";
@@ -68,7 +68,15 @@ describe("what the container has", () => {
   });
 
   it("finds this machine's own Node, and what CPUs and memory it has", async () => {
-    const probed = await probeTools(exec, { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: bin } });
+    // Only Node and what the probe's own script runs are on the PATH. With the machine's whole
+    // PATH, a machine that has every tool (CI's) runs twenty of them one after another, which
+    // can take the probe's twenty seconds, and the test's, while the suite keeps every CPU busy.
+    symlinkSync(process.execPath, path.join(bin, "node"));
+    for (const name of ["bash", "head", "nproc", "cat", "sed"]) {
+      const at = ["/usr/bin", "/bin"].map((dir) => path.join(dir, name)).find((file) => existsSync(file));
+      if (at) symlinkSync(at, path.join(bin, name));
+    }
+    const probed = await probeTools(exec, { env: { PATH: bin, HOME: bin } });
     expect(probed.tools.map((one) => one.label)).toEqual(TOOL_PROBES.map((probe) => probe.label));
     expect(probed.tools.find((one) => one.label === "Node.js")?.version).toBe(process.versions.node);
     if (process.platform === "linux") {

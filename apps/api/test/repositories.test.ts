@@ -53,12 +53,12 @@ const bodyOf = <T = any>(response: { body: string }) => JSON.parse(response.body
 const BEFORE = {
   prefixes: { "[BE]": "api", "[FE-RN]": "app", "[FE-web]": "site" } as Record<string, string>,
   suites: {
-    api: { runner: "go", flags: "-p 2", database: { migrations: "pkg/auth/migrations" }, minutes: 15 },
+    api: { runner: "go", flags: "-p 2", database: { migrations: "sql/migrations" }, minutes: 15 },
     app: { runner: "jest", command: "npm test -- --ci --forceExit", install: "npm ci --legacy-peer-deps", minutes: 12 },
     site: { runner: "jest", command: "CI=true npm test", install: "npm ci", minutes: 8 },
   } as Record<string, unknown>,
   protectedByRepo: {
-    api: ["infra/**", "deployment/**", "**/Dockerfile", ".dockerignore", ".LLMREADME"],
+    api: ["infra/**", "deployment/**", "**/Dockerfile", ".dockerignore", ".agent-notes"],
     app: ["e2e/**", "codemagic.yaml", "fastlane/**", "Gemfile", "Gemfile.lock", ".bundle/**", ".husky/**"],
     site: ["amplify.yml", "customHttp.yml"],
   } as Record<string, string[]>,

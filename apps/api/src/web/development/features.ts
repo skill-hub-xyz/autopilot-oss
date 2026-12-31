@@ -1,6 +1,7 @@
 import {
   ANSWERS_HEADING,
   type ConflictWord,
+  repoByKey,
   repositories,
   TRIGGER_LABEL,
   isRecord,
@@ -462,8 +463,11 @@ function repoRow(
   // Checks from before are not known now: the stage does not stand on them.
   const open = detail?.state === "open" && !detail.checksStale ? detail : null;
   const deploy = repos?.find((repo) => repo.repo === part.repo)?.checks?.find((check) => check.key === "deploy");
+  // The repository's own title prefix, as Settings, Repositories has it now.
+  const prefix = repoByKey(part.repo)?.prefix;
   const base: FeatureRepoRow = {
     repo: part.repo,
+    ...(prefix ? { prefix } : {}),
     stage: fixStage(part, row.conflicts) ?? stageOf(parts, index, beforeFix(row), part.pull?.state === "open" ? open : undefined, own),
     pull: null,
     checks: null,

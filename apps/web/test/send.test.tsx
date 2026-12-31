@@ -94,7 +94,7 @@ describe("the Send sheet", () => {
   });
 
   it("says that a quick repository check comes first for a ticket that names no repository", async () => {
-    server({ "GET /api/tickets/ENG-616": { status: 200, body: ticketView({ repo: null, title: "Invite by phone" }) } });
+    server({ "GET /api/tickets/ENG-616": { status: 200, body: ticketView({ repo: null, title: "Export as CSV" }) } });
     const { region } = await sheet();
     expect(region.textContent).toContain("A quick check picks the repositories");
     expect(within(region).getAllByRole("listitem").map((step) => step.textContent)).toEqual([
@@ -120,7 +120,7 @@ describe("the Send sheet", () => {
   it("says only what the one switch that is on changes, for a ticket that names no repository", async () => {
     server({
       "GET /api/shell": { status: 200, body: { ...shellData(), runAuto: { approvePlans: true, takeRecommended: false } } },
-      "GET /api/tickets/ENG-616": { status: 200, body: ticketView({ repo: null, title: "Invite by phone" }) },
+      "GET /api/tickets/ENG-616": { status: 200, body: ticketView({ repo: null, title: "Export as CSV" }) },
     });
     const { region } = await sheet();
     expect(within(region).getAllByRole("listitem").map((step) => step.textContent)).toEqual([

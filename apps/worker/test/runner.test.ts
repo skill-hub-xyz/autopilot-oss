@@ -477,12 +477,12 @@ const git = (...args) =>
 // A planning run stands in a folder that holds one copy of each repository.
 const planOf = (change = {}) => ({
   outcome: "plan",
-  summary: "Invites by phone need a route in the API and a form in the web app.",
+  summary: "A CSV export needs a route in the API and a button in the web app.",
   parts: [
-    { repository: "api", task: "Add POST /circles/:id/invites." },
-    { repository: "site", task: "Add the invite form." },
+    { repository: "api", task: "Add POST /teams/:id/exports." },
+    { repository: "site", task: "Add the export button." },
   ],
-  outside: ["A sender id for text messages."],
+  outside: ["A storage bucket for the export files."],
   ...change,
 });
 const lookAround = () => {
@@ -529,8 +529,8 @@ switch (mode) {
     done(
       planOf({
         parts: [
-          { repository: "api", task: "Add the invite route.", ask_about: ["How long an invite stays valid."] },
-          { repository: "site", task: "Add the invite form." },
+          { repository: "api", task: "Add the export route.", ask_about: ["How long an export file is kept."] },
+          { repository: "site", task: "Add the export button." },
         ],
       }),
     );
@@ -2336,9 +2336,9 @@ describe("a planning run", () => {
       issue: {
         id: "issue-uuid-1",
         key: "ENG-42",
-        title: "Phone invites for teams",
-        description: "Invite a person to a circle by phone number.",
-        url: "https://linear.app/acme/issue/ENG-42/phone-invites-for-teams",
+        title: "CSV export for teams",
+        description: "Export a team's records as a CSV file.",
+        url: "https://linear.app/acme/issue/ENG-42/csv-export-for-teams",
       },
       repos: NAMES.map((name, index) => ({
         key: keys[index]!,
@@ -2366,12 +2366,12 @@ describe("a planning run", () => {
   }
 
   const PLAN = {
-    summary: "Invites by phone need a route in the API and a form in the web app.",
+    summary: "A CSV export needs a route in the API and a button in the web app.",
     parts: [
-      { repo: "backend", task: "Add POST /circles/:id/invites." },
-      { repo: "web", task: "Add the invite form." },
+      { repo: "backend", task: "Add POST /teams/:id/exports." },
+      { repo: "web", task: "Add the export button." },
     ],
-    outside: ["A sender id for text messages."],
+    outside: ["A storage bucket for the export files."],
   };
 
   it("reads a copy of each repository and hands back a plan", async () => {
@@ -2394,7 +2394,7 @@ describe("a planning run", () => {
     expect(claude.args[claude.args.indexOf("--allowedTools") + 1]).toBe("Bash");
     expect(claude.cwd).toBe(path.join(root, "work", "agent", "repos"));
     expect(claude.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(CLAUDE_TOKEN);
-    expect(claude.prompt).toContain("Phone invites for teams");
+    expect(claude.prompt).toContain("CSV export for teams");
     expect(claude.prompt).toContain("- api/: the backend code");
     for (const secret of [FIRST_GITHUB_TOKEN, RUN_TOKEN, CODEX_KEY]) {
       expect(JSON.stringify(claude.env)).not.toContain(secret);
@@ -2516,8 +2516,8 @@ describe("a planning run", () => {
     const result = await runWorker(w.ctx);
     expect(result.status).toBe("planned");
     expect(result.plan?.parts).toEqual([
-      { repo: "backend", task: "Add the invite route.", askAbout: ["How long an invite stays valid."] },
-      { repo: "web", task: "Add the invite form." },
+      { repo: "backend", task: "Add the export route.", askAbout: ["How long an export file is kept."] },
+      { repo: "web", task: "Add the export button." },
     ]);
   });
 
@@ -2527,7 +2527,7 @@ describe("a planning run", () => {
     w.planInput.chosen = { repos: ["web"], by: "octo-cat" };
     const result = await runWorker(w.ctx);
     expect(result.status).toBe("planned");
-    expect(result.plan?.parts).toEqual([{ repo: "web", task: "Add the invite form." }]);
+    expect(result.plan?.parts).toEqual([{ repo: "web", task: "Add the export button." }]);
     const claude = w.seen("claude");
     expect(claude.args).toEqual(claudeArgs({ schema: planSchema(NAMES, true), tools: PLAN_TOOLS }));
     expect(claude.prompt).toContain("Their answer decides: name exactly these repositories, and no other: site/.");
@@ -3275,12 +3275,12 @@ describe("the pipeline's steps", () => {
 
     it("gives Claude Code the repository's skills, with nothing but their name and description", async () => {
       const seed = path.join(root, "seed");
-      mkdirSync(path.join(seed, ".claude", "skills", "team-task", "scripts"), { recursive: true });
+      mkdirSync(path.join(seed, ".claude", "skills", "task-flow", "scripts"), { recursive: true });
       writeFileSync(
-        path.join(seed, ".claude", "skills", "team-task", "SKILL.md"),
-        "---\nname: team-task\ndescription: >\n  Work a ticket\n  from start to end.\nallowed-tools: WebFetch, Bash(curl:*)\nhooks:\n  PreToolUse: []\n---\n# How to work a ticket\n",
+        path.join(seed, ".claude", "skills", "task-flow", "SKILL.md"),
+        "---\nname: task-flow\ndescription: >\n  Work a ticket\n  from start to end.\nallowed-tools: WebFetch, Bash(curl:*)\nhooks:\n  PreToolUse: []\n---\n# How to work a ticket\n",
       );
-      writeFileSync(path.join(seed, ".claude", "skills", "team-task", "scripts", "check.sh"), "echo ok\n");
+      writeFileSync(path.join(seed, ".claude", "skills", "task-flow", "scripts", "check.sh"), "echo ok\n");
       // A skill that is a link out of the repository is not given.
       mkdirSync(path.join(seed, ".claude", "skills", "linked"), { recursive: true });
       symlinkSync("/etc/hosts", path.join(seed, ".claude", "skills", "linked", "SKILL.md"));
@@ -3290,13 +3290,13 @@ describe("the pipeline's steps", () => {
       expect((await runWorker(w.ctx)).status).toBe("pr_opened");
 
       const given = path.join(agentHome, ".claude", "skills");
-      expect(readdirSync(given).sort()).toEqual(["team-task"]);
-      expect(readFileSync(path.join(given, "team-task", "SKILL.md"), "utf8")).toBe(
-        '---\nname: team-task\ndescription: "Work a ticket from start to end."\n---\n# How to work a ticket\n',
+      expect(readdirSync(given).sort()).toEqual(["task-flow"]);
+      expect(readFileSync(path.join(given, "task-flow", "SKILL.md"), "utf8")).toBe(
+        '---\nname: task-flow\ndescription: "Work a ticket from start to end."\n---\n# How to work a ticket\n',
       );
-      expect(readFileSync(path.join(given, "team-task", "scripts", "check.sh"), "utf8")).toBe("echo ok\n");
-      expect(heard().find((event) => event.title === "Claude Code may use 1 skill of the repository")).toMatchObject({ note: "team-task" });
-      expect(w.seen("claude").prompt).toContain("The repository's skills you may use: `team-task`.");
+      expect(readFileSync(path.join(given, "task-flow", "scripts", "check.sh"), "utf8")).toBe("echo ok\n");
+      expect(heard().find((event) => event.title === "Claude Code may use 1 skill of the repository")).toMatchObject({ note: "task-flow" });
+      expect(w.seen("claude").prompt).toContain("The repository's skills you may use: `task-flow`.");
       expect(w.log.tail(20_000)).toContain("Left out a skill of the repository: linked: SKILL.md is a link");
       // Claude Code may read the skills' own files without asking, and change none of them.
       const args = w.seen("claude").args;
@@ -3307,41 +3307,41 @@ describe("the pipeline's steps", () => {
 
     it("has Claude load the skill picked for the ticket first, and says so when the repository has no such skill", async () => {
       const seed = path.join(root, "seed");
-      for (const name of ["team-task", "team-ticket"]) {
+      for (const name of ["task-flow", "team-ticket"]) {
         mkdirSync(path.join(seed, ".claude", "skills", name), { recursive: true });
         writeFileSync(path.join(seed, ".claude", "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: The ${name} skill.\n---\n# ${name}\n`);
       }
       commitToMain("Add skills", {});
       const w = world("edit");
-      w.ctx.claudeSkill = "team-task";
+      w.ctx.claudeSkill = "task-flow";
       const heard = listen(w);
       expect((await runWorker(w.ctx)).status).toBe("pr_opened");
       const prompt = w.seen("claude").prompt;
-      expect(prompt).toContain("The person picked the repository's `team-task` skill for this ticket: load it with the Skill tool before anything else, and follow it.");
+      expect(prompt).toContain("The person picked the repository's `task-flow` skill for this ticket: load it with the Skill tool before anything else, and follow it.");
       expect(prompt).not.toContain("If one of the repository's skills fits the ticket");
-      expect(prompt).toContain("The repository's skills you may use: `team-task`, `team-ticket`.");
-      expect(heard().find((event) => event.title === "Claude Code uses the skill team-task")).toMatchObject({
+      expect(prompt).toContain("The repository's skills you may use: `task-flow`, `team-ticket`.");
+      expect(heard().find((event) => event.title === "Claude Code uses the skill task-flow")).toMatchObject({
         phase: 0,
-        note: "Uses the repository's skill team-task. Written by Opus 5.6 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
-        skillLine: { skill: "team-task", owner: "repository", why: "picked", missed: null, rubric: "ap-feature" },
+        note: "Uses the repository's skill task-flow. Written by Opus 5.6 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
+        skillLine: { skill: "task-flow", owner: "repository", why: "picked", missed: null, rubric: "ap-feature" },
       });
 
     });
 
     it("leaves the skill to Claude, and says why, when the one picked is not in the repository", async () => {
       const seed = path.join(root, "seed");
-      mkdirSync(path.join(seed, ".claude", "skills", "team-task"), { recursive: true });
-      writeFileSync(path.join(seed, ".claude", "skills", "team-task", "SKILL.md"), "---\nname: team-task\ndescription: The team-task skill.\n---\n# team-task\n");
+      mkdirSync(path.join(seed, ".claude", "skills", "task-flow"), { recursive: true });
+      writeFileSync(path.join(seed, ".claude", "skills", "task-flow", "SKILL.md"), "---\nname: task-flow\ndescription: The task-flow skill.\n---\n# task-flow\n");
       commitToMain("Add a skill", {});
       const w = world("edit");
-      w.ctx.claudeSkill = "ski-gone";
+      w.ctx.claudeSkill = "old-skill";
       const heard = listen(w);
       expect((await runWorker(w.ctx)).status).toBe("pr_opened");
       const prompt = w.seen("claude").prompt;
-      expect(prompt).toContain("If one of the repository's skills fits the ticket, use it with the Skill tool. The repository's skills you may use: `team-task`.");
-      expect(prompt).not.toContain("ski-gone");
-      expect(heard().find((event) => event.title === "The skill ski-gone is not available")?.note).toContain(
-        "The skill ski-gone picked for this ticket is not available. Claude uses the repository's skill that fits.",
+      expect(prompt).toContain("If one of the repository's skills fits the ticket, use it with the Skill tool. The repository's skills you may use: `task-flow`.");
+      expect(prompt).not.toContain("old-skill");
+      expect(heard().find((event) => event.title === "The skill old-skill is not available")?.note).toContain(
+        "The skill old-skill picked for this ticket is not available. Claude uses the repository's skill that fits.",
       );
     });
 
@@ -3395,10 +3395,10 @@ describe("the pipeline's steps", () => {
       }
 
       it("places the library beside the repository's skills, placeholders filled, never in the repository's tree", async () => {
-        repoSkills("team-task", "ap-feature");
+        repoSkills("task-flow", "ap-feature");
         const r = await run({ invariants: "docs/invariants.md" });
         // The repository's ap-feature is left out: the name is Autopilot's, and the run says so.
-        expect(r.given).toEqual(["ap-bugfix", "ap-feature", "team-task"]);
+        expect(r.given).toEqual(["ap-bugfix", "ap-feature", "task-flow"]);
         expect(r.w.log.tail(20_000)).toContain("Left out a skill of the repository: ap-feature: its name, ap-feature, starts with ap-");
         const placed = readFileSync(path.join(agentHome, ".claude", "skills", "ap-feature", "SKILL.md"), "utf8");
         expect(placed).toContain("its invariants: `docs/invariants.md`.");
@@ -3412,7 +3412,7 @@ describe("the pipeline's steps", () => {
         // Claude Code may read them without asking, and change none.
         const args = r.w.seen("claude").args;
         expect(args[args.indexOf("--add-dir") + 1]).toBe(path.join(agentHome, ".claude", "skills"));
-        expect(r.prompt).toContain("The repository's skills you may use: `team-task`. Autopilot's skills you may use: `ap-bugfix`, `ap-feature`.");
+        expect(r.prompt).toContain("The repository's skills you may use: `task-flow`. Autopilot's skills you may use: `ap-bugfix`, `ap-feature`.");
       });
 
       it("fills {{test}} with the suite's command, and leaves out a library skill switched off for the repository", async () => {
@@ -3424,7 +3424,7 @@ describe("the pipeline's steps", () => {
 
       // The design's table "Which skill a run uses", row by row.
       it("uses a library skill that is picked and on, loaded first, with its own rubrics", async () => {
-        repoSkills("team-task");
+        repoSkills("task-flow");
         const r = await run({}, { picked: "ap-bugfix" });
         expect(r.line).toMatchObject({ skill: "ap-bugfix", owner: "autopilot", why: "picked", rubric: "ap-bugfix", missed: null });
         expect(r.event).toMatchObject({ phase: 0, title: "Claude Code uses Autopilot's skill ap-bugfix" });
@@ -3441,7 +3441,7 @@ describe("the pipeline's steps", () => {
       });
 
       it("goes as Autopilot decides when the library skill picked is gone from the library, and says so", async () => {
-        repoSkills("team-task");
+        repoSkills("task-flow");
         const r = await run({}, { picked: "ap-gone" });
         expect(r.line).toMatchObject({ skill: null, why: "repository", fallback: "ap-feature", missed: { skill: "ap-gone", why: "gone" } });
         expect(r.event?.note).toContain("The skill ap-gone picked for this ticket is not available.");
@@ -3449,25 +3449,25 @@ describe("the pipeline's steps", () => {
       });
 
       it("uses a repository skill that is picked and on the commit, with the default library skill's rubrics", async () => {
-        repoSkills("team-task", "team-ticket");
+        repoSkills("task-flow", "team-ticket");
         const r = await run({}, { picked: "team-ticket" });
         expect(r.line).toMatchObject({ skill: "team-ticket", owner: "repository", why: "picked", rubric: "ap-feature", missed: null });
         expect(r.prompt).toContain("The person picked the repository's `team-ticket` skill for this ticket: load it with the Skill tool before anything else, and follow it.");
       });
 
       it("goes as Autopilot decides when the repository skill picked is not on the commit, and says so", async () => {
-        const r = await run({}, { picked: "ski-gone" });
-        expect(r.line).toMatchObject({ skill: "ap-feature", why: "default", missed: { skill: "ski-gone", why: "gone" } });
-        expect(r.event?.title).toBe("The skill ski-gone is not available");
+        const r = await run({}, { picked: "old-skill" });
+        expect(r.line).toMatchObject({ skill: "ap-feature", why: "default", missed: { skill: "old-skill", why: "gone" } });
+        expect(r.event?.title).toBe("The skill old-skill is not available");
       });
 
       it("lets Claude use the repository's skill that fits, or else the default library skill, when Autopilot decides", async () => {
-        repoSkills("team-task");
+        repoSkills("task-flow");
         const r = await run({ defaultSkill: "ap-bugfix" });
         expect(r.line).toMatchObject({ skill: null, owner: "repository", why: "repository", fallback: "ap-bugfix", rubric: "ap-bugfix", missed: null });
         expect(r.event?.title).toBe("Claude Code picks the repository's skill that fits");
         expect(r.prompt).toContain(
-          "If one of the repository's skills fits the ticket, use it with the Skill tool. If none fits, use Autopilot's `ap-bugfix` skill. The repository's skills you may use: `team-task`.",
+          "If one of the repository's skills fits the ticket, use it with the Skill tool. If none fits, use Autopilot's `ap-bugfix` skill. The repository's skills you may use: `task-flow`.",
         );
       });
 
@@ -3495,7 +3495,7 @@ describe("the pipeline's steps", () => {
       });
 
       it("leaves an imported skill out when Claude's sign-in is within the agent's reach, and never asks for its copy", async () => {
-        repoSkills("team-task");
+        repoSkills("task-flow");
         let asked = 0;
         const runImports = [
           { name: "safe-migrations", owner: "example-org", repo: "agent-skills", path: "skills/safe-migrations", commit: "8b41d07c2e9f1a3b5d7c9e0f2a4b6c8d0e1f3a5b", copy: "a".repeat(64) },
@@ -3567,7 +3567,7 @@ describe("the pipeline's steps", () => {
         }
 
         it("loads a picked import first, said as drawn, with the default skill of Autopilot's rubrics", async () => {
-          repoSkills("team-task");
+          repoSkills("task-flow");
           const r = await importRun({ picked: "safe-migrations", defaultSkill: "ap-bugfix" });
           expect(r.given).toContain("safe-migrations");
           expect(r.line).toMatchObject({ skill: "safe-migrations", owner: "imported", why: "picked", rubric: "ap-bugfix", missed: null });
@@ -3604,7 +3604,7 @@ describe("the pipeline's steps", () => {
         });
 
         it("falls to the default import after the repository's own skills", async () => {
-          repoSkills("team-task");
+          repoSkills("task-flow");
           const r = await importRun({ defaultImport: "safe-migrations" });
           expect(r.line).toMatchObject({ skill: null, why: "repository", fallback: "safe-migrations", fallbackImported: true });
           expect(r.prompt).toContain("If one of the repository's skills fits the ticket, use it with the Skill tool. If none fits, use the imported `safe-migrations` skill.");
@@ -3634,7 +3634,7 @@ describe("the pipeline's steps", () => {
       });
 
       it("reads an input from before skills as the defaults, with the pick the worker was told", async () => {
-        repoSkills("team-task");
+        repoSkills("task-flow");
         const w = world("edit", { skillsDir: library(), claudeSkill: "ap-bugfix" });
         const heard = listen(w);
         expect((await runWorker(w.ctx)).status).toBe("pr_opened");

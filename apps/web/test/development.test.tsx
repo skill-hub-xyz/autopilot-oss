@@ -131,7 +131,7 @@ function pulls(over: Partial<PullsPage> = {}): PullsPage {
         repo: "mobile",
         fullName: "example-org/mobile",
         number: 98,
-        title: "xcodegen-migration",
+        title: "build-tool-upgrade",
         author: { kind: "person", login: "sample-approver", you: true },
         review: "none",
         reviewBy: null,

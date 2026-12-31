@@ -366,8 +366,8 @@ tool call after another; no request reached Anthropic.
 | Call | What Claude Code answered |
 |---|---|
 | Bash: start a server in the background with `&`, output to a file | Done. The server was still up after the run |
-| Bash: `autopilot-browser http://localhost:3000/j/abc123 --name invite-landing` | Three PNGs and the console errors, as above |
-| Read `/work/agent/screenshots/invite-landing-375.png` | The picture itself: an `image/png` block |
+| Bash: `autopilot-browser http://localhost:3000/plans/pro --name pricing-page` | Three PNGs and the console errors, as above |
+| Read `/work/agent/screenshots/pricing-page-375.png` | The picture itself: an `image/png` block |
 | Read a PNG path in another folder, outside the copy and the screenshots folder | Refused before the file is looked for: "Permission to use Read has been denied because Claude Code is running in don't ask mode" |
 | Bash: `node -e 'require("playwright")…'` from `/tmp`, a screenshot at 390 px | Saved: `NODE_PATH` finds the image's Playwright |
 | The report | `structured_output` as asked; `permission_denials` names the one refused read |
@@ -378,9 +378,9 @@ Code look at its screenshots, and it opens that one folder only.
 
 ### The web app's own page
 
-The web app's invite landing page (`/j/:token`), in a copy of the repository (nothing pushed),
-as the agent, with its environment, 2 CPUs and 8 GB like the task. Times are under emulation:
-amd64 on an Apple Silicon Mac. Fargate runs x86_64 natively.
+A page of a web app, in a copy of the repository (nothing pushed), as the agent, with its
+environment, 2 CPUs and 8 GB like the task. Times are under emulation: amd64 on an Apple Silicon
+Mac. Fargate runs x86_64 natively.
 
 - **Install first.** The repository tracks a `node_modules` that is not whole: `npm start`
   stopped at once ("Cannot find module 'chalk'"). `npm ci` from its lockfile: 1444 packages,
@@ -389,17 +389,14 @@ amd64 on an Apple Silicon Mac. Fargate runs x86_64 natively.
   successfully!" after 40 seconds, at 1.9 GB. `autopilot-browser`, run straight after the
   start, waited for it and had its three pictures 51 seconds after the start, within its
   default minute.
-- **Without settings, a blank page.** The app sets up Firebase as it loads and throws without
-  its key ("Firebase: Error (auth/invalid-api-key)"), before React renders anything.
-  autopilot-browser printed the error and now says when a page shows no text. The pictures
-  are white.
-- **With placeholder settings,** given on the command line (`REACT_APP_FIREBASE_API_KEY=placeholder`
-  and three more, no real key, no file), the page renders: header, footer and the invite
-  card. With no backend to ask, the card says "Failed to load invite" with Retry, and `/j`
-  without a token says "This invite is no longer active".
-- **With made-up data,** a Playwright script in `/tmp` answering `invites/abc123` through
-  `page.route`, the card is whole at all three widths: "octo-cat invited you to join the
-  Payments team", the join code and Copy.
+- **Without settings, a blank page.** The app sets up a sign-in service as it loads and throws
+  without that service's key, before React renders anything. autopilot-browser printed the
+  error and now says when a page shows no text. The pictures are white.
+- **With placeholder settings,** given on the command line (four `REACT_APP_` settings set to
+  `placeholder`, no real key, no file), the page renders: header, footer and its main card.
+  With no backend to ask, the card shows its failure state with Retry.
+- **With made-up data,** a Playwright script in `/tmp` answering the page's one request through
+  `page.route`, the card is whole at all three widths.
 
 The prompt says those two things: placeholder settings on the command line when the app
 lacks them, and `page.route` for data from a service the container cannot reach, said in

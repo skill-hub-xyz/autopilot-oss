@@ -210,7 +210,7 @@ export const REPOS: RepoReadiness[] = [
     checks: [
       { key: "pr_checks", ok: false, detail: "No workflow runs on pull requests" },
       { key: "tests", ok: true, detail: "214 test files" },
-      { key: "deploy", ok: true, detail: "ecs-deployment.yaml" },
+      { key: "deploy", ok: true, detail: "deploy-api.yaml" },
       { key: "agent_notes", ok: true, detail: "CLAUDE.md" },
     ],
   },

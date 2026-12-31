@@ -34,6 +34,7 @@ import { sampleCheckFailed, sampleRules } from "./github-rules";
 import { sampleChanges, sampleCounts, sampleFiles } from "./files";
 import { ago, backlog, gates, pullUrl, sampleStartedAnyway, sampleStartedOver, tickets } from "./home";
 import { sampleRunAuto } from "./settings";
+import { SAMPLE_REPOSITORIES } from "./repositories";
 
 /**
  * Settings, Runs' "Merge automatically" in the samples (`?sample=auto-merge`, `auto-all`): ENG-893
@@ -314,10 +315,17 @@ const DEPLOY: Readonly<Record<RepoKey, string | undefined>> = {
   web: "Amplify deploys on merge",
 };
 
+/** Each sample repository's title prefix, as Settings, Repositories has it (repositories.ts). */
+function prefixOf(repo: RepoKey): { prefix?: string } {
+  const prefix = SAMPLE_REPOSITORIES.find((target) => target.key === repo)?.prefix;
+  return prefix ? { prefix } : {};
+}
+
 function repoRow(feature: FeatureRow, part: FeaturePart, index: number): FeatureRepoRow {
   if (part.pull === null) {
     return {
       ...part,
+      ...prefixOf(part.repo),
       pull: null,
       checks: null,
       checksStale: false,
@@ -332,6 +340,7 @@ function repoRow(feature: FeatureRow, part: FeaturePart, index: number): Feature
   const running = part.stage === "checks_running";
   return {
     ...part,
+    ...prefixOf(part.repo),
     pull: {
       ...part.pull,
       title: `${feature.key} ${feature.title}`,

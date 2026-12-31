@@ -53,11 +53,11 @@ const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOStri
 const DAY = 24 * 60;
 
 const READY_TEXT = [
-  "Show the invoice total on the web invoices screen, with tax on its own line.",
+  "Show the order total on the orders page, with shipping on its own line.",
   "",
   "Done when",
-  "- the total shows on the screen",
-  "- tax shows on its own line",
+  "- the total shows on the page",
+  "- shipping shows on its own line",
   "- a test covers the sum",
 ].join("\n");
 
@@ -84,7 +84,7 @@ describe("whether Autopilot could take a ticket", () => {
   it("is ready when the ticket says what done looks like", () => {
     expect(judged({})).toEqual({ readiness: "ready", reason: "Has acceptance criteria" });
     for (const done of ["Acceptance criteria:", "Definition of done", "- [ ] the total shows", "Expected behaviour:"]) {
-      const text = `${"Show the total on the invoices screen with tax. ".repeat(4)}\n\n${done}`;
+      const text = `${"Show the total on the orders page with shipping. ".repeat(4)}\n\n${done}`;
       expect(judged({ description: text }).readiness).toBe("ready");
     }
   });
@@ -96,7 +96,7 @@ describe("whether Autopilot could take a ticket", () => {
     });
     expect(judged({ children: 1 }).reason).toBe("Split into 1 ticket");
     expect(judged({ children: 3, title: "Add WAF to ALB" }).reason).toBe("Split into 3 tickets");
-    for (const title of ["Add WAF to ALB", "[BE] Rotate the chat vendor's live secrets on prod, full redeploy", "Fix DNS", "IAC: new bucket"]) {
+    for (const title of ["Add WAF to ALB", "[BE] Move the app's secrets to a new store, then redeploy", "Fix DNS", "IAC: new bucket"]) {
       expect(judged({ title })).toEqual({ readiness: "not_suitable", reason: "Infrastructure work" });
     }
     expect(judged({ description: "  " })).toEqual({ readiness: "needs_input", reason: "No description" });
@@ -158,7 +158,7 @@ describe("whether Autopilot could take a ticket", () => {
 });
 
 describe("a UI ticket that links a design", () => {
-  const DESIGN = `${READY_TEXT}\n\nDesign: https://www.figma.com/design/abc123/Invoices?node-id=1-2`;
+  const DESIGN = `${READY_TEXT}\n\nDesign: https://www.figma.com/design/abc123/Orders?node-id=1-2`;
   const asked = (figma: boolean | null | undefined, change: Partial<OpenIssue> = {}) =>
     judge({ ...openIssue(1, { description: DESIGN, ...change }), figma });
 
@@ -333,7 +333,7 @@ describe("the backlog on Home", () => {
   });
 
   it("holds back a UI ticket that links a design while Figma is not connected", async () => {
-    const design = `${READY_TEXT}\n\nDesign: https://www.figma.com/design/abc123/Invoices`;
+    const design = `${READY_TEXT}\n\nDesign: https://www.figma.com/design/abc123/Orders`;
     const open = [
       openIssue(1, { description: design }),
       openIssue(2, { title: "[BE] Ticket 2", description: design }),
@@ -527,16 +527,16 @@ describe("the repositories' checks", () => {
   it("finds pull request checks, tests, a deploy and notes for agents", () => {
     expect(
       judgeRepo(
-        [".github/workflows/test.yml", ".github/workflows/android-release.yml", "__tests__/App.test.tsx", "src/a.spec.ts", "CLAUDE.md"],
+        [".github/workflows/test.yml", ".github/workflows/release-android.yml", "__tests__/App.test.tsx", "src/a.spec.ts", "CLAUDE.md"],
         [
           { path: ".github/workflows/test.yml", text: MOBILE_TEST },
-          { path: ".github/workflows/android-release.yml", text: DEPLOY },
+          { path: ".github/workflows/release-android.yml", text: DEPLOY },
         ],
       ),
     ).toEqual([
       { key: "pr_checks", ok: true, detail: "test.yml runs on pull requests" },
       { key: "tests", ok: true, detail: "2 test files" },
-      { key: "deploy", ok: true, detail: "android-release.yml" },
+      { key: "deploy", ok: true, detail: "release-android.yml" },
       { key: "agent_notes", ok: true, detail: "CLAUDE.md" },
     ]);
   });
@@ -594,16 +594,16 @@ describe("the repositories' checks", () => {
     // The backend: a deploy on push, a workflow run by hand, and no check on pull requests.
     expect(
       judgeRepo(
-        ["pkg/ai/client_test.go", "go.mod"],
+        ["pkg/mail/client_test.go", "go.mod"],
         [
-          { path: ".github/workflows/ecs-deployment.yaml", text: DEPLOY },
-          { path: ".github/workflows/test-variables.yaml", text: "on:\n  workflow_dispatch:\n# pull_request is not on\n" },
+          { path: ".github/workflows/deploy-api.yaml", text: DEPLOY },
+          { path: ".github/workflows/check-variables.yaml", text: "on:\n  workflow_dispatch:\n# pull_request is not on\n" },
         ],
       ),
     ).toEqual([
       { key: "pr_checks", ok: false, detail: "No workflow runs on pull requests" },
       { key: "tests", ok: true, detail: "1 test file" },
-      { key: "deploy", ok: true, detail: "ecs-deployment.yaml" },
+      { key: "deploy", ok: true, detail: "deploy-api.yaml" },
       { key: "agent_notes", ok: false, detail: "No CLAUDE.md or AGENTS.md" },
     ]);
     // The web app: no workflows, and Amplify builds it.
@@ -903,18 +903,18 @@ describe("sending a ticket from Home", () => {
     const { deps } = ready({ issue: structuredClone(unlabelled) });
     const kept = new Map<string, unknown>();
     deps.ui.objects = bucket(kept);
-    const response = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "high", skill: "team-task" }), deps);
+    const response = await http(send({ ticket: "ENG-42", model: "claude-sonnet-5-6", effort: "high", skill: "task-flow" }), deps);
     expect(response.statusCode).toBe(200);
     expect(kept.get("config/claude/ENG-42.json")).toEqual({
       v: 1,
       model: "claude-sonnet-5-6",
       effort: "high",
-      skill: "team-task",
+      skill: "task-flow",
       by: "octo-cat",
       at: new Date(NOW).toISOString(),
       sent: { by: "octo-cat", at: new Date(NOW).toISOString(), run: null },
     });
-    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-sonnet-5-6 at high effort, with the skill team-task");
+    expect(noted(deps).at(-1)).toBe("POST /api/send | octo-cat sent ENG-42, on claude-sonnet-5-6 at high effort, with the skill task-flow");
 
     // A null skill is Autopilot's call, as a left-out one is; and a later send without one drops the old pick.
     const again = ready({ issue: structuredClone(unlabelled) });
@@ -1084,7 +1084,7 @@ describe("sending a ticket from Home", () => {
   it("refuses a pick it has nowhere to keep, before the label goes on, and sends the default as before", async () => {
     const { deps, labelled } = ready({ issue: structuredClone(unlabelled) });
     expect(deps.ui.objects).toBeNull();
-    for (const pick of [{ model: "claude-sonnet-5-6", effort: "high" }, { skill: "team-task" }]) {
+    for (const pick of [{ model: "claude-sonnet-5-6", effort: "high" }, { skill: "task-flow" }]) {
       const response = await http(send({ ticket: "ENG-42", ...pick }), deps);
       expect(response.statusCode, JSON.stringify(pick)).toBe(400);
       expect(JSON.parse(response.body).error).toMatch(/^[A-Z].*\.$/);
@@ -1096,7 +1096,7 @@ describe("sending a ticket from Home", () => {
   });
 
   it("refuses a skill by a name no skill can have, and changes nothing", async () => {
-    for (const skill of ["../../etc/passwd", "Team Task", "", 7, { name: "team-task" }, `s${"k".repeat(64)}`]) {
+    for (const skill of ["../../etc/passwd", "Task Flow", "", 7, { name: "task-flow" }, `s${"k".repeat(64)}`]) {
       const { deps, labelled } = ready({ issue: structuredClone(unlabelled) });
       const kept = new Map<string, unknown>();
       deps.ui.objects = bucket(kept);

@@ -141,7 +141,7 @@ export function sameCommit(a: string | null | undefined, b: string | null | unde
   return x.startsWith(y) || y.startsWith(x);
 }
 
-/** The commit an image tag such as "gateway-service-abc1234-1732493542" was built from. */
+/** The commit an image tag such as "api-service-abc1234-1732493542" was built from. */
 export function commitOfTag(tag: string): string | null {
   const match = /^[a-z][a-z0-9-]*?-([0-9a-f]{7,40})-\d{1,12}$/.exec(tag);
   return match ? match[1]! : null;

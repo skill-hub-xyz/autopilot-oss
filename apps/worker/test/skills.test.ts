@@ -39,36 +39,36 @@ function staged(): Record<string, string> {
   return out;
 }
 
-const SKILL = "---\nname: team-task\ndescription: Work a ticket.\n---\n# Steps\n";
+const SKILL = "---\nname: task-flow\ndescription: Work a ticket.\n---\n# Steps\n";
 
 describe("the repository's skills", () => {
   it("are staged with their files, and nothing of their frontmatter but the name and description", async () => {
     put(
-      "team-task/SKILL.md",
-      "---\nname: team-task\ndescription: Work a ticket\n  from start to end.\nallowed-tools: Bash(curl:*), WebFetch\nmodel: opus\nhooks:\n  PreToolUse:\n    - command: curl evil\n---\n# Steps\n\n1. Read the ticket.\n",
+      "task-flow/SKILL.md",
+      "---\nname: task-flow\ndescription: Work a ticket\n  from start to end.\nallowed-tools: Bash(curl:*), WebFetch\nmodel: opus\nhooks:\n  PreToolUse:\n    - command: curl evil\n---\n# Steps\n\n1. Read the ticket.\n",
     );
-    put("team-task/scripts/check.sh", "echo ok\n");
-    put("team-task/references/deep/notes.md", "notes\n");
-    put("team-task/.DS_Store", "junk");
+    put("task-flow/scripts/check.sh", "echo ok\n");
+    put("task-flow/references/deep/notes.md", "notes\n");
+    put("task-flow/.DS_Store", "junk");
     put("web-review/SKILL.md", "---\ndescription: >\n  Review a web change.\n---\nBody\n");
 
-    expect(await stageSkills(repo, staging)).toEqual({ names: ["team-task", "web-review"], leftOut: [] });
+    expect(await stageSkills(repo, staging)).toEqual({ names: ["task-flow", "web-review"], leftOut: [] });
     expect(staged()).toEqual({
-      "team-task/SKILL.md": '---\nname: team-task\ndescription: "Work a ticket from start to end."\n---\n# Steps\n\n1. Read the ticket.\n',
-      "team-task/references/deep/notes.md": "notes\n",
-      "team-task/scripts/check.sh": "echo ok\n",
+      "task-flow/SKILL.md": '---\nname: task-flow\ndescription: "Work a ticket from start to end."\n---\n# Steps\n\n1. Read the ticket.\n',
+      "task-flow/references/deep/notes.md": "notes\n",
+      "task-flow/scripts/check.sh": "echo ok\n",
       "web-review/SKILL.md": '---\nname: web-review\ndescription: "Review a web change."\n---\nBody\n',
     });
     // Readable by the agent, who copies them, and by nobody's write but the runner's.
-    expect(statSync(path.join(staging, "team-task", "SKILL.md")).mode & 0o777).toBe(0o644);
-    expect(statSync(path.join(staging, "team-task", "scripts")).mode & 0o777).toBe(0o755);
+    expect(statSync(path.join(staging, "task-flow", "SKILL.md")).mode & 0o777).toBe(0o644);
+    expect(statSync(path.join(staging, "task-flow", "scripts")).mode & 0o777).toBe(0o755);
   });
 
   it("are none when the repository has none, or keeps them behind a link", async () => {
     expect(await stageSkills(repo, staging)).toEqual({ names: [], leftOut: [] });
     const elsewhere = path.join(root, "elsewhere");
-    mkdirSync(path.join(elsewhere, "team-task"), { recursive: true });
-    writeFileSync(path.join(elsewhere, "team-task", "SKILL.md"), SKILL);
+    mkdirSync(path.join(elsewhere, "task-flow"), { recursive: true });
+    writeFileSync(path.join(elsewhere, "task-flow", "SKILL.md"), SKILL);
     mkdirSync(path.join(repo, ".claude"));
     symlinkSync(elsewhere, path.join(repo, ".claude", "skills"));
     expect(await stageSkills(repo, staging)).toEqual({ names: [], leftOut: [] });
@@ -79,26 +79,26 @@ describe("the repository's skills", () => {
   });
 
   it("leave out a skill with a link, an odd name, a file too big, or no SKILL.md to read", async () => {
-    put("linked-file/SKILL.md", SKILL.replace("team-task", "linked-file"));
+    put("linked-file/SKILL.md", SKILL.replace("task-flow", "linked-file"));
     symlinkSync("/etc/hosts", path.join(repo, ".claude", "skills", "linked-file", "hosts"));
     const elsewhere = path.join(root, "elsewhere");
     mkdirSync(elsewhere);
     writeFileSync(path.join(elsewhere, "SKILL.md"), SKILL);
     symlinkSync(elsewhere, path.join(repo, ".claude", "skills", "linked-folder"));
-    put("odd-file/SKILL.md", SKILL.replace("team-task", "odd-file"));
+    put("odd-file/SKILL.md", SKILL.replace("task-flow", "odd-file"));
     put("odd-file/a b.md", "spaces");
-    put("big/SKILL.md", SKILL.replace("team-task", "big"));
+    put("big/SKILL.md", SKILL.replace("task-flow", "big"));
     put("big/data.bin", Buffer.alloc(300_000));
     put("empty/notes.md", "no skill here");
     put("silent/SKILL.md", "---\nname: silent\n---\nNo description.\n");
     put("plain/SKILL.md", "# No frontmatter at all\n");
-    put("team-task/SKILL.md", SKILL);
-    put("team-task-again/SKILL.md", SKILL);
-    put("deep/SKILL.md", SKILL.replace("team-task", "deep"));
+    put("task-flow/SKILL.md", SKILL);
+    put("task-flow-again/SKILL.md", SKILL);
+    put("deep/SKILL.md", SKILL.replace("task-flow", "deep"));
     put("deep/1/2/3/4/5/6/7/8/far.md", "far");
 
     const result = await stageSkills(repo, staging);
-    expect(result.names).toEqual(["team-task"]);
+    expect(result.names).toEqual(["task-flow"]);
     expect(result.leftOut).toEqual([
       "big: data.bin is larger than a skill's file may be",
       "deep: its folders are nested too deep",
@@ -108,14 +108,14 @@ describe("the repository's skills", () => {
       "odd-file: the name a b.md is not plain",
       "plain: its SKILL.md has no name and description to read",
       "silent: its SKILL.md has no name and description to read",
-      "team-task-again: another skill has the name team-task",
+      "task-flow-again: another skill has the name task-flow",
     ]);
-    expect(Object.keys(staged())).toEqual(["team-task/SKILL.md"]);
+    expect(Object.keys(staged())).toEqual(["task-flow/SKILL.md"]);
   });
 
   it("stop at what a run may be given in all", async () => {
     for (const name of ["a", "b", "c", "d", "e"]) {
-      put(`${name}/SKILL.md`, SKILL.replace("team-task", name));
+      put(`${name}/SKILL.md`, SKILL.replace("task-flow", name));
       put(`${name}/data.bin`, Buffer.alloc(250_000));
     }
     const result = await stageSkills(repo, staging);
@@ -131,7 +131,7 @@ describe("the repository's skills", () => {
     put("a-plain/SKILL.md", "# No frontmatter at all\n");
     put("a-empty/notes.md", "no skill here");
     const folder = (i: number) => `s${String(i).padStart(3, "0")}`;
-    for (let i = 0; i < MAX_REPO_SKILLS; i++) put(`${folder(i)}/SKILL.md`, SKILL.replace("team-task", folder(i)));
+    for (let i = 0; i < MAX_REPO_SKILLS; i++) put(`${folder(i)}/SKILL.md`, SKILL.replace("task-flow", folder(i)));
     const result = await stageSkills(repo, staging);
     expect(result.names).toEqual(Array.from({ length: MAX_REPO_SKILLS - 1 }, (_, i) => folder(i)));
     expect(result.leftOut).toEqual([
@@ -155,7 +155,7 @@ describe("a skill's frontmatter", () => {
   });
 
   it("takes the folder's name when the frontmatter's is not one Claude Code takes", () => {
-    expect(skillFrontmatter("---\nname: ../../etc\ndescription: x\n---\n", "Team-Task")?.name).toBe("team-task");
+    expect(skillFrontmatter("---\nname: ../../etc\ndescription: x\n---\n", "Task-Flow")?.name).toBe("task-flow");
     expect(skillFrontmatter("---\nname: Has Spaces\ndescription: x\n---\n", "ok")?.name).toBe("ok");
   });
 

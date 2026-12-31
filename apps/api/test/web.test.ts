@@ -1549,7 +1549,7 @@ describe("what Home shows for a ticket", () => {
 });
 
 describe("what Home shows for a ticket that was planned", () => {
-  const TITLE = "Phone invites for teams";
+  const TITLE = "CSV export for teams";
 
   it("shows the agent at work while the ticket is being planned", () => {
     const planning = one(ticket(1, TITLE, [planStarted(3)]));
@@ -2148,7 +2148,7 @@ describe("Home as a whole", () => {
     const newest = all.slice(-NOTES_PER_TICKET);
     const { deps, asked } = ready({
       board: [
-        ticket(1, "Phone invites for teams", newest),
+        ticket(1, "CSV export for teams", newest),
         // A ticket with fewer notes is not asked about again.
         ticket(2, "[FE-web] Add readiness tests", [started(50, "eeeeeeeeeeee")]),
       ],
@@ -2157,7 +2157,7 @@ describe("Home as a whole", () => {
     });
 
     // With the newest thirty alone, the ticket looks like one run with one pull request.
-    expect(one(ticket(1, "Phone invites for teams", newest), planPulls(undefined, pullState(48, "open"))).gate?.detail).toBe(
+    expect(one(ticket(1, "CSV export for teams", newest), planPulls(undefined, pullState(48, "open"))).gate?.detail).toBe(
       "Pull request #48 in site is open.",
     );
 

@@ -37,11 +37,11 @@ import {
 import { HISTORY_LIMITS, handover, readHistory, readLedger, shortenAnswer, wholeAnswerKey, withEntry } from "../src/history";
 
 const question = {
-  question: "After installing from an invite, what should the user see first?",
+  question: "After signing up from the pricing page, what should the user see first?",
   header: "First screen",
   options: [
-    { label: "Join your project card", description: "Uses the code the invite link carries." },
-    { label: "Open the project", description: "Skips the welcome screen." },
+    { label: "Choose your plan card", description: "Uses the plan the pricing link carries." },
+    { label: "Open billing", description: "Skips the welcome screen." },
   ],
 };
 
@@ -49,7 +49,7 @@ const asked: Ask = { askId: "a0123456789ab", kind: "questions", questions: [ques
 const planned: Ask = {
   askId: "a0123456789ac",
   kind: "plan",
-  plan: { summary: "Keep the project code through the install.", steps: ["Keep the code", "Show the card"] },
+  plan: { summary: "Keep the chosen plan through sign-up.", steps: ["Keep the plan", "Show the card"] },
 };
 
 describe("Claude's questions", () => {
@@ -130,7 +130,7 @@ describe("an ask as it is kept", () => {
 
   it("reads a page's ask with the answer kept for it only when the run left it for later, and never from a kept record", () => {
     const parked = { ...asked, v: 1, runId: "0123456789ab", askedAt: "2026-12-09T04:00:00.000Z", waitUntil: "2026-12-09T06:00:00.000Z", parkedAt: "2026-12-09T06:00:00.000Z" };
-    const kept = { v: 1, askId: asked.askId, answer: { kind: "questions", answers: [{ picked: ["Open the project"] }] }, by: "octo-cat", at: "2026-12-09T07:00:00.000Z" };
+    const kept = { v: 1, askId: asked.askId, answer: { kind: "questions", answers: [{ picked: ["Open billing"] }] }, by: "octo-cat", at: "2026-12-09T07:00:00.000Z" };
     expect(readShownAsk({ ...parked, kept })).toEqual({ ...parked, kept });
     // Not left for later, another ask's, or an answer the ask does not take: the ask without it.
     const { parkedAt: _at, ...waiting } = parked;
@@ -144,14 +144,14 @@ describe("an ask as it is kept", () => {
 
 describe("the person's answer", () => {
   it("picks only the question's own options, one unless it takes several", () => {
-    expect(checkAnswer({ kind: "questions", answers: [{ picked: ["Open the project"] }] }, asked)).toEqual({
+    expect(checkAnswer({ kind: "questions", answers: [{ picked: ["Open billing"] }] }, asked)).toEqual({
       ok: true,
-      value: { kind: "questions", answers: [{ picked: ["Open the project"] }] },
+      value: { kind: "questions", answers: [{ picked: ["Open billing"] }] },
     });
     expect(checkAnswer({ kind: "questions", answers: [{ picked: ["Something else"] }] }, asked).ok).toBe(false);
-    expect(checkAnswer({ kind: "questions", answers: [{ picked: ["Open the project", "Join your project card"] }] }, asked).ok).toBe(false);
+    expect(checkAnswer({ kind: "questions", answers: [{ picked: ["Open billing", "Choose your plan card"] }] }, asked).ok).toBe(false);
     const several: Ask = { ...asked, questions: [{ ...question, multiSelect: true }] } as Ask;
-    expect(checkAnswer({ kind: "questions", answers: [{ picked: ["Open the project", "Join your project card"] }] }, several).ok).toBe(true);
+    expect(checkAnswer({ kind: "questions", answers: [{ picked: ["Open billing", "Choose your plan card"] }] }, several).ok).toBe(true);
   });
 
   it("takes the person's own words alone, but not an empty answer", () => {
@@ -180,18 +180,18 @@ describe("the person's answer", () => {
   });
 
   it("is kept with who gave it, and read back only for its own ask", () => {
-    const record = { v: 1, askId: asked.askId, answer: { kind: "questions", answers: [{ picked: ["Open the project"] }] }, by: "mona-lisa", at: "2026-12-09T04:10:00.000Z" };
+    const record = { v: 1, askId: asked.askId, answer: { kind: "questions", answers: [{ picked: ["Open billing"] }] }, by: "mona-lisa", at: "2026-12-09T04:10:00.000Z" };
     expect(readAnswerRecord(record, asked)).toEqual(record);
     expect(readAnswerRecord(record, planned)).toBeNull();
     expect(readAnswerRecord({ ...record, by: "not a login" }, asked)).toBeNull();
   });
 
   it("is told to Claude in full, and to the transcript in a few words", () => {
-    const answer = { kind: "questions" as const, answers: [{ picked: ["Open the project"], own: "after sign-in" }] };
+    const answer = { kind: "questions" as const, answers: [{ picked: ["Open billing"], own: "after sign-in" }] };
     expect(answerForClaude(asked, answer, "mona-lisa")).toBe(
-      `mona-lisa answered:\n\nQ: ${question.question}\nA: Open the project\nIn their words: after sign-in`,
+      `mona-lisa answered:\n\nQ: ${question.question}\nA: Open billing\nIn their words: after sign-in`,
     );
-    expect(answerSummary(asked, answer)).toBe("Open the project · after sign-in");
+    expect(answerSummary(asked, answer)).toBe("Open billing · after sign-in");
     expect(answerForClaude(planned, { kind: "plan", approved: true }, "mona-lisa")).toBe("mona-lisa approved the plan. Implement it now.");
     expect(answerForClaude(planned, { kind: "plan", approved: false, feedback: "Smaller" }, "a")).toContain("send it again with the plan tool");
   });
@@ -223,11 +223,11 @@ describe("the session's events", () => {
   });
 
   it("links an answer to its ask, and names who gave it", () => {
-    const line = JSON.stringify({ ...base, kind: "answer", askId: asked.askId, by: "mona-lisa", note: "Open the project" });
+    const line = JSON.stringify({ ...base, kind: "answer", askId: asked.askId, by: "mona-lisa", note: "Open billing" });
     expect(parseRunEventLine(line)).toMatchObject({ kind: "answer", askId: asked.askId, by: "mona-lisa" });
     expect(readRunEvent({ ...base, kind: "answer" })).toBeNull();
     // A person's words need the person and the words.
-    expect(readRunEvent({ ...base, kind: "answer", askId: asked.askId, note: "Open the project" })).toBeNull();
+    expect(readRunEvent({ ...base, kind: "answer", askId: asked.askId, note: "Open billing" })).toBeNull();
     expect(readRunEvent({ ...base, kind: "answer", askId: asked.askId, by: "mona-lisa" })).toBeNull();
     expect(readRunEvent({ ...base, kind: "message", by: "mona-lisa", note: " " })).toBeNull();
     expect(readRunEvent({ ...base, kind: "message", by: "user-", note: "Hi" })).toBeNull();
@@ -235,7 +235,7 @@ describe("the session's events", () => {
 
   it("keeps a message's writer and the skill in use, when they read right", () => {
     expect(readRunEvent({ ...base, kind: "message", by: "mona-lisa", note: "Hi" })).toMatchObject({ by: "mona-lisa" });
-    expect(readRunEvent({ ...base, kind: "run", skill: "team-task" })).toMatchObject({ skill: "team-task" });
+    expect(readRunEvent({ ...base, kind: "run", skill: "task-flow" })).toMatchObject({ skill: "task-flow" });
     expect(readRunEvent({ ...base, kind: "run", skill: "../x" })).not.toHaveProperty("skill");
   });
 });
@@ -292,7 +292,7 @@ describe("long answers", () => {
     expect(lines[0]!.startsWith("This · 語")).toBe(true);
     // Its event fits a line in the worst script, with room to spare.
     expect(new TextEncoder().encode(said.note).length * 3).toBeLessThan(EVENT_LINE_BYTES);
-    expect(answerExcerpt(asked, { kind: "questions", answers: [{ picked: ["Open the project"] }] }, 1_500)).toEqual({ note: "Open the project" });
+    expect(answerExcerpt(asked, { kind: "questions", answers: [{ picked: ["Open billing"] }] }, 1_500)).toEqual({ note: "Open billing" });
     const plan = answerExcerpt(planned, { kind: "plan", approved: false, feedback: LONG }, 1_500);
     expect(plan.note.startsWith("Asked for changes: 語")).toBe(true);
     expect(plan.note.length).toBeLessThanOrEqual(1_500);
@@ -306,12 +306,12 @@ describe("long answers", () => {
   });
 
   it("go to Claude in parts the worker can hand over as a file, and whole in place as before", () => {
-    const answer = { kind: "questions" as const, answers: [{ picked: ["Open the project"], own: "after sign-in" }] };
+    const answer = { kind: "questions" as const, answers: [{ picked: ["Open billing"], own: "after sign-in" }] };
     expect(answerParts(asked, answer, "octo-cat")).toEqual({
       lead: "octo-cat answered",
-      whole: `Q: ${question.question}\nA: Open the project\nIn their words: after sign-in`,
+      whole: `Q: ${question.question}\nA: Open billing\nIn their words: after sign-in`,
     });
-    expect(answerForClaude(asked, answer, "octo-cat")).toBe(`octo-cat answered:\n\nQ: ${question.question}\nA: Open the project\nIn their words: after sign-in`);
+    expect(answerForClaude(asked, answer, "octo-cat")).toBe(`octo-cat answered:\n\nQ: ${question.question}\nA: Open billing\nIn their words: after sign-in`);
     expect(answerParts(planned, { kind: "plan", approved: true }, "octo-cat")).toBeNull();
     expect(answerForClaude(planned, { kind: "plan", approved: true }, "octo-cat")).toBe("octo-cat approved the plan. Implement it now.");
   });
@@ -369,13 +369,13 @@ describe("Claude's recommended answers and Autopilot's own answers", () => {
       why: "Question 1, option 1's recommended must be true or false.",
     });
     // A label that says it is recommended is only a label.
-    const worded = checkQuestions([{ ...question, options: [{ label: "Open the project (Recommended)" }, { label: "Wait" }] }]);
+    const worded = checkQuestions([{ ...question, options: [{ label: "Open billing (Recommended)" }, { label: "Wait" }] }]);
     expect(worded.ok && autoAnswerOf({ askId: asked.askId, kind: "questions", questions: worded.value }, on)).toBeNull();
   });
 
   it("leaves an ask's identity as it was: a mark changes neither the labels nor what an answer may pick", () => {
     const marked: Ask = { ...asked, questions: [recommending] };
-    const answer = { kind: "questions", answers: [{ picked: ["Open the project"] }] };
+    const answer = { kind: "questions", answers: [{ picked: ["Open billing"] }] };
     expect(checkAnswer(answer, marked)).toEqual(checkAnswer(answer, asked));
     expect(readAsk(marked)).toEqual(marked);
     // An ask from before the mark reads as it always did.
@@ -384,7 +384,7 @@ describe("Claude's recommended answers and Autopilot's own answers", () => {
 
   it("answers questions with exactly the recommended options, only when every question has one and the switch is on", () => {
     const both: Ask = { askId: asked.askId, kind: "questions", questions: [recommending, apps] };
-    expect(autoAnswerOf(both, on)).toEqual({ kind: "questions", answers: [{ picked: ["Join your project card"] }, { picked: ["Web", "iOS"] }] });
+    expect(autoAnswerOf(both, on)).toEqual({ kind: "questions", answers: [{ picked: ["Choose your plan card"] }, { picked: ["Web", "iOS"] }] });
     expect(autoAnswerOf(both, { ...on, takeRecommended: false })).toBeNull();
     expect(autoAnswerOf(both, RUN_AUTO_OFF)).toBeNull();
     // One question without a mark: the whole ask waits for a person.
@@ -441,7 +441,7 @@ describe("Claude's recommended answers and Autopilot's own answers", () => {
     const both: Ask = { askId: asked.askId, kind: "questions", questions: [recommending] };
     const said = answerForClaude(both, autoAnswerOf(both, on)!, AUTO_BY, true);
     expect(said.startsWith("Nobody was asked: this Autopilot is set to take your recommended answers")).toBe(true);
-    expect(said).toContain("A: Join your project card");
+    expect(said).toContain("A: Choose your plan card");
     expect(said.endsWith("Go on with these answers.")).toBe(true);
     // A person's answer reads as it always did.
     expect(answerForClaude(planned, { kind: "plan", approved: true }, "mona-lisa")).toBe("mona-lisa approved the plan. Implement it now.");

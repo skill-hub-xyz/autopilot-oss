@@ -38,7 +38,7 @@ afterEach(() => {
 
 const RUN = "6c4d2f1e0a93";
 const KEY = "ENG-918";
-const TITLE = "Tell a user how to get back to their project";
+const TITLE = "Bring a user back to the plan they chose";
 const PERSON = "lena-approver";
 const QUESTION_ID = "a3f9c2e1b7d40";
 const PLAN_ID = "a7c1d9e4b0001";
@@ -51,8 +51,8 @@ const QUESTIONS: Ask = {
       header: "First screen",
       question: "What should the user see first?",
       options: [
-        { label: "A card", description: "On the welcome screen, while the code waits." },
-        { label: "The project", description: "Straight in after sign-in." },
+        { label: "A card", description: "On the welcome screen, while the plan waits." },
+        { label: "Billing", description: "Straight in after sign-in." },
       ],
     },
     { question: "Which apps?", multiSelect: true, options: [{ label: "Web" }, { label: "iOS" }, { label: "Android" }] },
@@ -63,9 +63,9 @@ const PLAN: Ask = {
   askId: PLAN_ID,
   kind: "plan",
   plan: {
-    summary: "Keep the project code through the install.",
-    steps: ["Keep the code from the invite link.", "Show a Join your project card.", "Open the project after sign-in."],
-    doneWhen: "A user from an invite lands in the project.",
+    summary: "Keep the chosen plan through sign-up.",
+    steps: ["Keep the chosen plan from the pricing link.", "Show a Choose your plan card.", "Open billing after sign-in."],
+    doneWhen: "A user from the pricing page lands in billing.",
     review: { verdict: "approved", note: "No backend change is needed." },
   },
 };
@@ -197,7 +197,7 @@ describe("a session read by one of the ticket's reviewers", () => {
     expect(screen.queryByRole("form", { name: "Message Claude" })).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     // The plan itself is in the stream, as the ticket's person reads it, waiting on them.
-    expect(screen.getByText("Keep the project code through the install.")).toBeTruthy();
+    expect(screen.getByText("Keep the chosen plan through sign-up.")).toBeTruthy();
     expect(screen.getByText("Claude's plan, for the ticket's person's OK")).toBeTruthy();
     expect(screen.getByText("Waiting for the ticket's person.")).toBeTruthy();
     expect(document.querySelector(".run-now")?.textContent).toBe("Waiting for the ticket's person");
@@ -225,7 +225,7 @@ describe("a session that waits on the person", () => {
     expect(first.querySelector("legend")?.textContent).toBe("First screenWhat should the user see first?");
     const option = within(first).getByRole("radio", { name: "A card" });
     expect(document.getElementById(option.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
-      "On the welcome screen, while the code waits.",
+      "On the welcome screen, while the plan waits.",
     );
     const apps = within(asks).getByRole("group", { name: "Which apps?" });
     expect(within(apps).getAllByRole("checkbox")).toHaveLength(3);
@@ -246,7 +246,7 @@ describe("a session that waits on the person", () => {
     expect(within(asks).getByRole("alert").textContent).toBe("Question 1 has no answer.");
     expect(answer.send).not.toHaveBeenCalled();
 
-    fireEvent.click(within(asks).getByRole("radio", { name: "The project" }));
+    fireEvent.click(within(asks).getByRole("radio", { name: "Billing" }));
     // One option of a question that takes one: the last picked.
     fireEvent.click(within(asks).getByRole("radio", { name: "A card" }));
     fireEvent.click(within(asks).getByRole("checkbox", { name: "Web" }));
@@ -267,13 +267,13 @@ describe("a session that waits on the person", () => {
     const answer = answerState();
     view({ events: { events: [step({ phase: 2 })], pending: pendingOf(PLAN) }, answer });
     const plan = card(/^Plan ready for your OK/);
-    expect(plan.textContent).toContain("Keep the project code through the install.");
+    expect(plan.textContent).toContain("Keep the chosen plan through sign-up.");
     expect(within(plan).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-      "Keep the code from the invite link.",
-      "Show a Join your project card.",
-      "Open the project after sign-in.",
+      "Keep the chosen plan from the pricing link.",
+      "Show a Choose your plan card.",
+      "Open billing after sign-in.",
     ]);
-    expect(plan.textContent).toContain("Done when A user from an invite lands in the project.");
+    expect(plan.textContent).toContain("Done when A user from the pricing page lands in billing.");
     expect(plan.textContent).toContain("Codex approved this plan.No backend change is needed.");
 
     fireEvent.click(within(plan).getByRole("button", { name: "Approve and start coding" }));
@@ -360,11 +360,11 @@ describe("the session's transcript", () => {
     view({
       events: {
         events: [
-          step({ phase: 0, title: "Read src/invite/InvitePage.tsx", kind: "read" }),
+          step({ phase: 0, title: "Read src/pricing/PricingPage.tsx", kind: "read" }),
           step({ kind: "note", title: "Claude", note: "One question before I plan." }),
           askEvent(QUESTIONS),
           answerEvent(QUESTION_ID, "A card\nWeb, iOS"),
-          step({ kind: "message", title: "Message", by: PERSON, note: "Use the invite page's purple." }),
+          step({ kind: "message", title: "Message", by: PERSON, note: "Use the pricing page's purple." }),
           askEvent(refused),
           answerEvent("a7c1d9e4b0002", "Asked for changes: Only the web app."),
           askEvent(PLAN),
@@ -376,7 +376,7 @@ describe("the session's transcript", () => {
     const rows = within(stream).getAllByRole("listitem").filter((row) => row.parentElement === stream);
     const said = (row: HTMLElement) => row.querySelector(".run-say__head")?.textContent ?? row.textContent;
     expect(rows.map(said)).toEqual([
-      expect.stringContaining("Read src/invite/InvitePage.tsx"),
+      expect.stringContaining("Read src/pricing/PricingPage.tsx"),
       expect.stringContaining("One question before I plan."),
       "Claude asked 2 questions",
       `${PERSON} answered`,
@@ -390,8 +390,8 @@ describe("the session's transcript", () => {
     expect(rows[1]?.querySelector(".spark")).not.toBeNull();
     expect(rows[1]?.textContent).toContain("Claude: One question before I plan.");
     expect(rows[0]?.querySelector(".run-event__icon")).not.toBeNull();
-    expect(rows[2]?.textContent).toContain("A card · The project");
-    expect(rows[4]?.textContent).toContain("Use the invite page's purple.");
+    expect(rows[2]?.textContent).toContain("A card · Billing");
+    expect(rows[4]?.textContent).toContain("Use the pricing page's purple.");
     expect(rows[6]?.textContent).toContain("Only the web app.");
   });
 
@@ -399,9 +399,9 @@ describe("the session's transcript", () => {
     view({
       events: {
         events: [
-          step({ phase: 0, kind: "read", title: "Looked up ENG-12", note: "Roster endpoint" }),
-          step({ phase: 0, kind: "read", title: "Read backend, read-only: to find what the roster endpoint returns for a group", meta: "main at 1a2b3c4" }),
-          step({ phase: 0, kind: "read", title: "Read backend at pull request #31, read-only: to find the roster's fields", meta: "pull/31 at 7c1d2e3" }),
+          step({ phase: 0, kind: "read", title: "Looked up ENG-12", note: "Members endpoint" }),
+          step({ phase: 0, kind: "read", title: "Read backend, read-only: to find what the members endpoint returns for a group", meta: "main at 1a2b3c4" }),
+          step({ phase: 0, kind: "read", title: "Read backend at pull request #31, read-only: to find the members' fields", meta: "pull/31 at 7c1d2e3" }),
           step({ kind: "note", title: "Claude", note: "ENG-12's pull request #31 returns name and role. One question before I plan." }),
         ],
       },
@@ -410,10 +410,10 @@ describe("the session's transcript", () => {
     const rows = within(stream).getAllByRole("listitem").filter((row) => row.parentElement === stream);
     expect(rows).toHaveLength(4);
     expect(rows[0]?.textContent).toContain("Looked up ENG-12");
-    expect(rows[0]?.textContent).toContain("Roster endpoint");
-    expect(rows[1]?.textContent).toContain("Read backend, read-only: to find what the roster endpoint returns for a group");
+    expect(rows[0]?.textContent).toContain("Members endpoint");
+    expect(rows[1]?.textContent).toContain("Read backend, read-only: to find what the members endpoint returns for a group");
     expect(rows[1]?.textContent).toContain("main at 1a2b3c4");
-    expect(rows[2]?.textContent).toContain("Read backend at pull request #31, read-only: to find the roster's fields");
+    expect(rows[2]?.textContent).toContain("Read backend at pull request #31, read-only: to find the members' fields");
     expect(rows[2]?.textContent).toContain("pull/31 at 7c1d2e3");
     // Each with its kind's mark, as any read.
     for (const row of rows.slice(0, 3)) expect(row.querySelector(".run-event__icon")).not.toBeNull();
@@ -453,9 +453,9 @@ describe("the session's transcript", () => {
   });
 
   it("names the skill the session uses in the header", () => {
-    view({ events: { events: [step({ phase: 0, title: "Loaded the team-task skill", skill: "team-task" })] } });
+    view({ events: { events: [step({ phase: 0, title: "Loaded the task-flow skill", skill: "task-flow" })] } });
     const meta = document.querySelector(".ticket-top__meta") as HTMLElement;
-    expect(within(meta).getByText("Using the repo's team-task skill")).toBeTruthy();
+    expect(within(meta).getByText("Using the repo's task-flow skill")).toBeTruthy();
     expect(skillWords("superpowers:brainstorm")).toBe("Using the superpowers:brainstorm skill");
     expect(skillWords("safe-migrations", true)).toBe("Using the imported safe-migrations skill");
   });
@@ -471,7 +471,7 @@ describe("what Autopilot answered by itself", () => {
         question: "What should the user see first?",
         options: [
           { label: "A card", description: "On the welcome screen.", recommended: true },
-          { label: "The project", description: "Straight in after sign-in." },
+          { label: "Billing", description: "Straight in after sign-in." },
         ],
       },
     ],
@@ -481,13 +481,13 @@ describe("what Autopilot answered by itself", () => {
     view({ events: { events: [askEvent(RECOMMENDING)], pending: pendingOf(RECOMMENDING) } });
     const question = card(/^Claude needs you/);
     expect(within(question).getByRole("radio", { name: "A card, Recommended" })).toBeTruthy();
-    expect(within(question).getByRole("radio", { name: "The project" })).toBeTruthy();
+    expect(within(question).getByRole("radio", { name: "Billing" })).toBeTruthy();
     expect(within(question).getAllByText("Recommended")).toHaveLength(1);
     cleanup();
     // Once answered, the question is a line of the stream, its recommended option marked there.
-    view({ events: { events: [askEvent(RECOMMENDING), answerEvent(QUESTION_ID, "The project")] } });
+    view({ events: { events: [askEvent(RECOMMENDING), answerEvent(QUESTION_ID, "Billing")] } });
     const stream = screen.getByRole("list", { name: "Steps, oldest first" });
-    expect(stream.textContent).toContain("A card (Recommended) · The project");
+    expect(stream.textContent).toContain("A card (Recommended) · Billing");
   });
 
   it("shows an answer Autopilot took as nobody's: the spark, its own words, never a person's name", () => {
@@ -552,18 +552,18 @@ describe("the reply box", () => {
     const words = within(box).getByRole("textbox", { name: "Message Claude" });
     fireEvent.click(within(box).getByRole("button", { name: "Send" }));
     expect(messages.send).not.toHaveBeenCalled();
-    fireEvent.change(words, { target: { value: "Use the invite page's purple." } });
+    fireEvent.change(words, { target: { value: "Use the pricing page's purple." } });
     // Cmd+Enter sends, as Send does.
     await act(async () => {
       fireEvent.keyDown(words, { key: "Enter", metaKey: true });
     });
-    expect(messages.send).toHaveBeenCalledWith("Use the invite page's purple.", events.at(-1)?.seq);
+    expect(messages.send).toHaveBeenCalledWith("Use the pricing page's purple.", events.at(-1)?.seq);
     expect((words as HTMLTextAreaElement).value).toBe("");
 
-    const sent = { id: 1, text: "Use the invite page's purple.", after: events.at(-1)?.seq ?? 0 };
+    const sent = { id: 1, text: "Use the pricing page's purple.", after: events.at(-1)?.seq ?? 0 };
     rerender(ui({ events: { events }, messages: messagesState({ sent: [sent] }) }));
     const mine = screen.getByText("You").closest("li") as HTMLElement;
-    expect(mine.textContent).toContain("Use the invite page's purple.");
+    expect(mine.textContent).toContain("Use the pricing page's purple.");
     expect(mine.textContent).toContain("Sent. Claude reads it after its current step.");
 
     // Another person writes to Claude at the same moment: that is not this page's message.
@@ -571,10 +571,10 @@ describe("the reply box", () => {
     rerender(ui({ events: { events: [...events, theirs] }, messages: messagesState({ sent: [sent] }) }));
     expect(screen.getByText("You").closest("li")?.textContent).toContain("Sent. Claude reads it after its current step.");
 
-    const printed = step({ kind: "message", title: "Message", by: PERSON, note: "Use the invite page's purple." });
+    const printed = step({ kind: "message", title: "Message", by: PERSON, note: "Use the pricing page's purple." });
     rerender(ui({ events: { events: [...events, theirs, printed] }, messages: messagesState({ sent: [sent] }) }));
     expect(screen.queryByText("You")).toBeNull();
-    expect(screen.getByText(PERSON).closest("li")?.textContent).toContain("Use the invite page's purple.");
+    expect(screen.getByText(PERSON).closest("li")?.textContent).toContain("Use the pricing page's purple.");
   });
 
   it("says why a message was not sent, and takes none once the session has ended", () => {
@@ -598,7 +598,7 @@ describe("the reply box", () => {
   });
 
   it("comes with This session in the side column", () => {
-    view({ events: { events: [step({ phase: 0, skill: "team-task" })] } });
+    view({ events: { events: [step({ phase: 0, skill: "task-flow" })] } });
     const side = screen.getByRole("region", { name: "This session" });
     expect([...side.querySelectorAll("dt")].map((term) => term.textContent)).toEqual([
       "Runs in",
@@ -606,7 +606,7 @@ describe("the reply box", () => {
       "When it needs you",
       "At the end",
     ]);
-    expect(side.textContent).toContain("team-task, from the repo's .claude/skills.");
+    expect(side.textContent).toContain("task-flow, from the repo's .claude/skills.");
     expect(side.textContent).toContain("waits up to 2 hours in all");
   });
 });
@@ -866,7 +866,7 @@ describe("talking to a session through the server", () => {
     const calls = serve({
       [`GET /api/tickets/${KEY}/runs`]: { status: 200, body: ticketRuns() },
       [`GET /api/runs/${RUN}/events`]: page(first, "c2", pendingOf(QUESTIONS)),
-      [`GET /api/runs/${RUN}/events?after=c2`]: page([answerEvent(QUESTION_ID, "The project\niOS", { by: "mo-admin" })], "c3", null),
+      [`GET /api/runs/${RUN}/events?after=c2`]: page([answerEvent(QUESTION_ID, "Billing\niOS", { by: "mo-admin" })], "c3", null),
       [`POST /api/runs/${RUN}/answer`]: { status: 409, body: { error: "This ask was answered already." } },
     });
     open();

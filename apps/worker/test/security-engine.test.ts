@@ -229,9 +229,9 @@ describe("the packages of a tree", () => {
     const listed = packagesOfSbom({
       bomFormat: "CycloneDX",
       components: [
-        { "bom-ref": "app", type: "application", name: "services/auth/go.mod" },
+        { "bom-ref": "app", type: "application", name: "services/accounts/go.mod" },
         // The module the go.mod declares, as Trivy lists it: a package URL with no version.
-        { "bom-ref": "own", type: "library", name: "github.com/acme/shop/services/auth", purl: "pkg:golang/github.com/acme/shop/services/auth" },
+        { "bom-ref": "own", type: "library", name: "github.com/acme/shop/services/accounts", purl: "pkg:golang/github.com/acme/shop/services/accounts" },
         // A module replaced by a folder of the tree: no package URL and no version.
         { "bom-ref": "local", type: "library", name: "../shared", version: "" },
         { "bom-ref": "echo", type: "library", name: "github.com/labstack/echo/v4", version: "v4.11.0", purl: "pkg:golang/github.com/labstack/echo/v4@v4.11.0" },
@@ -243,7 +243,7 @@ describe("the packages of a tree", () => {
         { ref: "own", dependsOn: ["echo", "local", "odd"] },
       ],
     });
-    expect(listed!.packages.map((one) => `${one.ecosystem} ${one.name} ${one.version} ${one.path}`)).toEqual(["Go github.com/labstack/echo/v4 v4.11.0 services/auth/go.mod"]);
+    expect(listed!.packages.map((one) => `${one.ecosystem} ${one.name} ${one.version} ${one.path}`)).toEqual(["Go github.com/labstack/echo/v4 v4.11.0 services/accounts/go.mod"]);
     expect(listed!.skipped).toBe(1);
   });
 

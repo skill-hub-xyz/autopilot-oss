@@ -4,7 +4,7 @@ import { CONTEXT_LIMITS, RECORD_READS, readLinked, readOthers, readRunRecord, re
 /** What a run may find out beyond its own repository: the input's lists and the reads its record keeps. */
 describe("run context", () => {
   it("keeps a reason as one line, cut to its limit", () => {
-    expect(whyOf("  to find what\nthe roster   returns ")).toBe("to find what the roster returns");
+    expect(whyOf("  to find what\nthe members list   returns ")).toBe("to find what the members list returns");
     expect(whyOf("   ")).toBeNull();
     expect(whyOf(42)).toBeNull();
     expect(whyOf("x".repeat(500))!.length).toBe(CONTEXT_LIMITS.why);
@@ -13,7 +13,7 @@ describe("run context", () => {
   it("reads the linked tickets and the other repositories as handed, leaving out what does not read", () => {
     expect(
       readLinked([
-        { key: "ENG-12", title: "Roster", how: "blocked_by", stands: "merged" },
+        { key: "ENG-12", title: "Members", how: "blocked_by", stands: "merged" },
         { key: "ENG-13", title: "x", how: "duplicate", stands: "merged" },
         { key: "ENG-14", title: "The feature", how: "parent", stands: "not_worked" },
         { key: "not a key", title: "x", how: "related", stands: "merged" },
@@ -29,7 +29,7 @@ describe("run context", () => {
   });
 
   it("keeps each read with the run's record, the newest few", () => {
-    const read = { repo: "acme/api", ref: "main", why: "the roster", at: 1_800_000_000_000 };
+    const read = { repo: "acme/api", ref: "main", why: "the members list", at: 1_800_000_000_000 };
     let record = runReadIn(null, "aaaa11112222", read)!;
     expect(record.reads).toEqual([read]);
     for (let i = 0; i < RECORD_READS + 5; i++) record = runReadIn(record, "aaaa11112222", { ...read, ref: refWord({ pull: i + 1 }) })!;

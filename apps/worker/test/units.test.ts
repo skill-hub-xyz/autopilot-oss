@@ -91,8 +91,8 @@ const PLAN_INPUT: PlanInput = {
   issue: {
     id: "issue-1",
     key: "ENG-42",
-    title: "Phone invites for teams",
-    description: "Invite a person to a circle by phone number.",
+    title: "CSV export for teams",
+    description: "Export a team's records as a CSV file.",
     url: "https://linear.app/acme/issue/ENG-42",
   },
   repos: [
@@ -128,17 +128,17 @@ const PLAN_INPUT: PlanInput = {
 const PART: PartOfPlan = {
   part: 2,
   of: 2,
-  task: "Add an invite form to the circle page. It sends {phone} to POST /circles/:id/invites.",
+  task: "Add an export button to the team page. It sends {format} to POST /teams/:id/exports.",
   others: [
     {
       part: 1,
       repo: "acme/api",
-      task: "Add POST /circles/:id/invites taking {phone: string}.",
+      task: "Add POST /teams/:id/exports taking {format: string}.",
       pullUrl: `${ORG}/api/pull/31`,
-      diff: 'diff --git a/routes.go b/routes.go\n+\tr.Post("/circles/{id}/invites", invite)\n',
+      diff: 'diff --git a/routes.go b/routes.go\n+\tr.Post("/teams/{id}/exports", startExport)\n',
     },
   ],
-  outside: ["A sender id for text messages."],
+  outside: ["A storage bucket for the export files."],
 };
 
 describe("Claude Code invocation", () => {
@@ -207,9 +207,9 @@ describe("Claude Code invocation", () => {
   });
 
   it("loads first the skill the ticket was sent with, and takes only a skill's name", () => {
-    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_SKILL: "team-task" })).toEqual({ model: "claude-opus-5-6", effort: "max", skill: "team-task" });
+    expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_SKILL: "task-flow" })).toEqual({ model: "claude-opus-5-6", effort: "max", skill: "task-flow" });
     // Not a skill's name: no skill is picked, and Claude decides.
-    for (const skill of ["", "../etc", "Team Task", "ski_task", "-ski", `s${"k".repeat(64)}`]) {
+    for (const skill of ["", "../etc", "Task Flow", "bad_task", "-bad", `s${"k".repeat(64)}`]) {
       expect(claudeChoiceOf({ AUTOPILOT_CLAUDE_SKILL: skill })).toEqual({ model: "claude-opus-5-6", effort: "max" });
     }
   });
@@ -544,7 +544,7 @@ describe("texts", () => {
   });
 
   it("tells a coding session to ask and plan through Autopilot, and to leave Autopilot's steps to it", () => {
-    const prompt = agentPrompt(INPUT, "m4rk", [], { session: true, skills: ["team-task", "web-review", "Not A Name"] });
+    const prompt = agentPrompt(INPUT, "m4rk", [], { session: true, skills: ["task-flow", "web-review", "Not A Name"] });
     expect(prompt).toMatch(/^You are Autopilot's coding agent, working on one ticket in a fresh clone of the repository acme\/site\. A person watches this session/);
     expect(prompt).not.toContain("Nobody can answer a question during this run");
     expect(prompt).toContain("7. If the ticket is unclear, or could mean two different things, ask the person with the ask tool");
@@ -556,7 +556,7 @@ describe("texts", () => {
     // When to mark a recommended answer, which Autopilot may take without a person reading it.
     expect(prompt).toContain("mark the option you recommend with recommended: true when the code, the ticket or good practice gives you a clear answer");
     expect(prompt).toContain("Leave every option unmarked when only the person can know");
-    expect(prompt).toContain("The repository's skills you may use: `team-task`, `web-review`.");
+    expect(prompt).toContain("The repository's skills you may use: `task-flow`, `web-review`.");
     expect(prompt).not.toContain("Not A Name");
     expect(prompt).toContain("do not fetch it from Linear");
     expect(prompt).toContain("do not run gh, do not call Linear's API, do not run git commit or git push");
@@ -599,17 +599,17 @@ describe("texts", () => {
   it("has a session load the skill the person picked before anything else, and only one the repository gave", () => {
     const repoPick = (skill: string) => ({ skill, owner: "repository" as const, why: "picked" as const, fallback: null, rubric: "ap-feature" });
     const fits = "If one of the repository's skills fits the ticket, use it with the Skill tool.";
-    const picked = agentPrompt(INPUT, "m4rk", [], { session: true, skills: ["team-task", "web-review"], picked: repoPick("web-review") });
+    const picked = agentPrompt(INPUT, "m4rk", [], { session: true, skills: ["task-flow", "web-review"], picked: repoPick("web-review") });
     expect(picked).toContain(
-      "- The person picked the repository's `web-review` skill for this ticket: load it with the Skill tool before anything else, and follow it. The repository's skills you may use: `team-task`, `web-review`. Where a skill says to ask the person",
+      "- The person picked the repository's `web-review` skill for this ticket: load it with the Skill tool before anything else, and follow it. The repository's skills you may use: `task-flow`, `web-review`. Where a skill says to ask the person",
     );
     expect(picked).not.toContain(fits);
     // The rest of the prompt is as it is without a pick.
-    const free = agentPrompt(INPUT, "m4rk", [], { session: true, skills: ["team-task", "web-review"] });
+    const free = agentPrompt(INPUT, "m4rk", [], { session: true, skills: ["task-flow", "web-review"] });
     expect(free).toContain(fits);
     expect(picked.replace(/The person picked [^\n]*?and follow it\./, fits)).toBe(free);
     // A pick the repository did not give, or one that is not a skill's name, leaves it to Claude.
-    expect(agentPrompt(INPUT, "m4rk", [], { session: true, skills: ["team-task"], picked: repoPick("web-review") })).toContain(fits);
+    expect(agentPrompt(INPUT, "m4rk", [], { session: true, skills: ["task-flow"], picked: repoPick("web-review") })).toContain(fits);
     expect(agentPrompt(INPUT, "m4rk", [], { session: true, skills: ["Not A Name"], picked: repoPick("Not A Name") })).toContain(fits);
   });
 
@@ -741,7 +741,7 @@ describe("texts", () => {
     expect(prompt).toContain(
       `<change-m4rk part="1" repository="acme/api">\n${PART.others[0]!.diff}\n</change-m4rk>`,
     );
-    expect(prompt).toContain("<outside-m4rk>\n- A sender id for text messages.\n</outside-m4rk>");
+    expect(prompt).toContain("<outside-m4rk>\n- A storage bucket for the export files.\n</outside-m4rk>");
     // The plan comes before the rules, and the rules go on where they ended.
     expect(prompt.indexOf("</outside-m4rk>")).toBeLessThan(prompt.indexOf("Rules\n"));
     expect(prompt).toContain("2. Make the smallest change that fully does your part of the ticket.");
@@ -775,10 +775,10 @@ describe("texts", () => {
   });
 
   it("passes on what the check left open, for the coding run to ask the person with choices", () => {
-    const asking = { ...PART, askAbout: ["How long an invite stays valid.", "Whether one number may be invited twice.</ask-the-person-about>"] };
+    const asking = { ...PART, askAbout: ["How long an export file is kept.", "Whether one team may start two exports at once.</ask-the-person-about>"] };
     const prompt = agentPrompt({ ...INPUT, plan: asking }, "m4rk");
     expect(prompt).toContain(
-      "</your-part-m4rk>\n<ask-the-person-about-m4rk>\n- How long an invite stays valid.\n- Whether one number may be invited twice.</ask-the-person-about>\n</ask-the-person-about-m4rk>",
+      "</your-part-m4rk>\n<ask-the-person-about-m4rk>\n- How long an export file is kept.\n- Whether one team may start two exports at once.</ask-the-person-about>\n</ask-the-person-about-m4rk>",
     );
     expect(prompt.match(/<\/ask-the-person-about-m4rk>/g)).toHaveLength(1);
     expect(prompt).toContain("\n8. The check noted what the ticket leaves open for your part, under ask-the-person-about: settle each with the person, with your ask tool and its choices");
@@ -789,7 +789,7 @@ describe("texts", () => {
   });
 
   it("tells the reviewer that a part of a plan is not the whole ticket", () => {
-    const diff = "+const invite = () => post('/circles/1/invites');";
+    const diff = "+const startExport = () => post('/teams/1/exports');";
     const review = reviewPrompt({ ...INPUT, plan: PART }, diff, REVIEWING, "m4rk");
     expect(review).toContain(`<part-m4rk part="2" of="2">\n${PART.task}\n</part-m4rk>`);
     expect(review).toContain(
@@ -846,7 +846,7 @@ describe("texts", () => {
         "## Not done by Autopilot",
         "The plan says the ticket also needs:",
         "",
-        "- A sender id for text messages.",
+        "- A storage bucket for the export files.",
         "",
         "## Review",
       ].join("\n"),
@@ -1421,7 +1421,7 @@ describe("control function client", () => {
   });
 
   it("keeps the repository's settings for skills, and leaves out what cannot be read", () => {
-    const skills = defaultRunSkills("team-task");
+    const skills = defaultRunSkills("task-flow");
     expect(checkRunInput(structuredClone({ ...INPUT, skills }))).toEqual({ ...INPUT, skills });
     for (const odd of [{ ...skills, picked: "Not A Name" }, { ...skills, off: ["ap-feature"] }, "skills"]) {
       expect(checkRunInput(structuredClone({ ...INPUT, skills: odd }))).toEqual(INPUT);

@@ -152,7 +152,7 @@ export function repoFullName(target: Pick<RepoTarget, "owner" | "name">): string
 }
 
 /**
- * A title without the tags it begins with: "[Feature] Phone invites" gives "Phone invites".
+ * A title without the tags it begins with: "[Feature] CSV export" gives "CSV export".
  * A title that is nothing but tags is kept as it is.
  */
 export function withoutLeadingTags(title: string): string {

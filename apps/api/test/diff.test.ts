@@ -7,23 +7,23 @@ import { filesOfDiff, unquotePath } from "../src/web/development/diff";
  */
 
 const ADDED = [
-  "diff --git a/docs/contacts.md b/docs/contacts.md",
+  "diff --git a/docs/orders.md b/docs/orders.md",
   "new file mode 100644",
   "index 0000000..6038fa0",
   "--- /dev/null",
-  "+++ b/docs/contacts.md",
+  "+++ b/docs/orders.md",
   "@@ -0,0 +1,3 @@",
-  "+# Contacts",
+  "+# Orders",
   "+",
-  "+One table holds every person.",
+  "+One table holds every order.",
 ];
 
 const MODIFIED = [
-  "diff --git a/pkg/phone/phone.go b/pkg/phone/phone.go",
+  "diff --git a/pkg/money/money.go b/pkg/money/money.go",
   "index 1111111..2222222 100644",
-  "--- a/pkg/phone/phone.go",
-  "+++ b/pkg/phone/phone.go",
-  "@@ -10,4 +10,5 @@ func NormalizeE164(raw string) (string, error) {",
+  "--- a/pkg/money/money.go",
+  "+++ b/pkg/money/money.go",
+  "@@ -10,4 +10,5 @@ func ParseAmount(raw string) (string, error) {",
   " \ttrimmed := strings.TrimSpace(raw)",
   "-\tif trimmed == \"\" {",
   "+\tif len(trimmed) == 0 {",
@@ -82,15 +82,15 @@ describe("a pull request's diff, file by file", () => {
     const { files, cut } = filesOfDiff(diffOf(ADDED, MODIFIED, DELETED, RENAMED));
     expect(cut).toBe(false);
     expect(files.map((file) => [file.path, file.from, file.status, file.additions, file.deletions, file.binary])).toEqual([
-      ["docs/contacts.md", null, "added", 3, 0, false],
-      ["pkg/phone/phone.go", null, "modified", 2, 2, false],
+      ["docs/orders.md", null, "added", 3, 0, false],
+      ["pkg/money/money.go", null, "modified", 2, 2, false],
       ["old/notes.txt", null, "deleted", 0, 2, false],
       ["pkg/new.go", "pkg/old.go", "renamed", 1, 1, false],
     ]);
     const [, modified] = files;
     expect(modified!.hunks).toEqual([
       {
-        header: "@@ -10,4 +10,5 @@ func NormalizeE164(raw string) (string, error) {",
+        header: "@@ -10,4 +10,5 @@ func ParseAmount(raw string) (string, error) {",
         oldStart: 10,
         newStart: 10,
         lines: MODIFIED.slice(5, 11),
@@ -167,7 +167,7 @@ describe("a pull request's diff, file by file", () => {
     expect(cut).toBe(true);
     expect(files.map((file) => [file.path, file.additions, file.hunks === null])).toEqual([
       ["big.sql", 200, true],
-      ["docs/contacts.md", 3, false],
+      ["docs/orders.md", 3, false],
     ]);
   });
 

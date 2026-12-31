@@ -206,7 +206,7 @@ describe("Claude Code's stream, as the live run screen shows it", () => {
     const refusal = "Permission to use Write has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools.";
     s.translator.push(
       lines(
-        call("w", "Write", { file_path: `${CWD}/__tests__/utils/lastMessagePreview.test.ts`, content: "test" }),
+        call("w", "Write", { file_path: `${CWD}/__tests__/utils/formatDate.test.ts`, content: "test" }),
         answer("w", refusal, { error: true, extra: `Error: ${refusal}` }),
         call("e", "Edit", { file_path: `${CWD}/src/a.ts`, old_string: "x", new_string: "y" }),
         answer("e", "<tool_use_error>String to replace not found in file.</tool_use_error>", { error: true }),
@@ -218,7 +218,7 @@ describe("Claude Code's stream, as the live run screen shows it", () => {
     );
     const heard = s.heard();
     expect(heard.map((e) => [e.kind, e.title, e.meta, e.bad])).toEqual([
-      ["edit", "Could not write __tests__/utils/lastMessagePreview.test.ts", "not allowed", true],
+      ["edit", "Could not write __tests__/utils/formatDate.test.ts", "not allowed", true],
       ["edit", "Could not edit src/a.ts", "failed", true],
       ["run", "Ran rm -rf build", "not allowed", true],
       ["read", "Could not read .env", "not allowed", true],
@@ -432,8 +432,8 @@ describe("a session's stream", () => {
     const s = stream();
     s.translator.push(
       lines(
-        call("k1", "Skill", { skill: "team-task" }),
-        answer("k1", "Launching skill: team-task"),
+        call("k1", "Skill", { skill: "task-flow" }),
+        answer("k1", "Launching skill: task-flow"),
         call("k2", "Skill", { command: "/web-review --strict" }),
         answer("k2", "Unknown skill", { error: true }),
         call("k3", "Skill", { skill: "../../etc" }),
@@ -442,7 +442,7 @@ describe("a session's stream", () => {
     );
     s.translator.end();
     expect(s.heard().map((e) => [e.kind, e.title, e.skill ?? "", e.bad ?? false])).toEqual([
-      ["run", "Using the team-task skill", "team-task", false],
+      ["run", "Using the task-flow skill", "task-flow", false],
       ["run", "Using the web-review skill", "web-review", false],
       ["run", "Could not use the web-review skill", "web-review", true],
       ["run", "Using a skill", "", false],

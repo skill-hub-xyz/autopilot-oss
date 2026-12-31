@@ -10,9 +10,9 @@ import { HIDDEN, KeyGuard, cleanLine, eachLine } from "./log-lines";
  * step and the start of the next, or several quick steps. So a line goes to the step it is in
  * by time, and where a second is shared, to the next step once the line that opens it comes:
  * "##[group]Run …" for a step that runs an action or a script, "Post job cleanup." for a post
- * step, and the runner's own first words for the steps it adds. Checked against real logs of
- * app and api: GitHub-hosted and Blacksmith runners, failed steps,
- * post steps sharing a second, steps that were skipped.
+ * step, and the runner's own first words for the steps it adds. Checked against real logs:
+ * GitHub-hosted and third-party runners, failed steps, post steps sharing a second, steps that
+ * were skipped.
  */
 
 /** A line of GitHub's log as it was written, before it is cleaned. */

@@ -12,8 +12,8 @@ import { stopNote } from "../src/web/runs/notes";
  * closed by hand, a run stopped or lost while its pull request lives on. GitHub's word on a
  * pull request and Linear's on a ticket win; the run's own word is a detail.
  *
- * The first block is ENG-634 as it was on 2026-12-11: its real notes, in their order and at
- * their times, and what GitHub and Linear said.
+ * The first block is ENG-634 on one day: its notes, in their order and at their times, and what
+ * GitHub and Linear said.
  */
 
 const BACKEND = "acme/api";
@@ -61,7 +61,7 @@ function one(
 
 // --- ENG-634 --------------------------------------------------------------------------------
 
-const BRANCH_634 = "autopilot/eng-634-every-writer-saves-a-sales-lead-through";
+const BRANCH_634 = "autopilot/eng-634-orders-import-the-three-importers-share";
 const claims634 = claimsFor("ENG-634", BRANCH_634);
 const FIRST = "a1a1a1a1a1a1";
 const SECOND = "b2b2b2b2b2b2";
@@ -97,8 +97,8 @@ const STOPPED = () => [
 const ski634 = (notes: BoardNote[], change: Partial<BoardIssue> = {}): BoardIssue => ({
   id: "issue-ENG-634",
   identifier: "ENG-634",
-  title: "[BE] Every writer saves a sales lead through one path: no duplicates, people linked by email, do-not-contact final",
-  url: "https://linear.app/acme/issue/ENG-634/every-writer-saves-a-sales-lead-through-one-path",
+  title: "[BE] Orders import: the three importers share one save step",
+  url: "https://linear.app/acme/issue/ENG-634/orders-import-the-three-importers-share-one-save-step",
   updatedAt: "2026-12-11T22:42:58.900Z",
   stateType: "started",
   notes,
@@ -159,7 +159,7 @@ describe("ENG-634: its pull request was merged on GitHub while a later run was o
  * ENG-636 on the same day: three runs, the last opened #121 at 23:37Z, and a person merged it on
  * GitHub at 23:50Z. Its last note is the one that opened the pull request.
  */
-const BRANCH_636 = "autopilot/eng-636-sales-rep-can-record-what-they-did-with";
+const BRANCH_636 = "autopilot/eng-636-order-notes-a-log-of-calls-and-follow-up";
 const claims636 = claimsFor("ENG-636", BRANCH_636);
 const ASKED = "7e7304d989bb";
 const WAITED = "2daa4ce8aa58";
@@ -184,7 +184,7 @@ const NOTES_636 = (): BoardNote[] => [
   note(
     say.resultComment(claims636(OPENED), {
       status: "pr_opened",
-      summary: "Sales rep can now record what they did with a contact.",
+      summary: "Support can now keep notes on an order.",
       prUrl: pullUrl(BACKEND, 121),
       prNumber: 121,
     }),
@@ -194,8 +194,8 @@ const NOTES_636 = (): BoardNote[] => [
 const ski636 = (change: Partial<BoardIssue> = {}): BoardIssue => ({
   id: "issue-ENG-636",
   identifier: "ENG-636",
-  title: "[BE] Sales rep can record what they did with a contact: a try, how it went, a follow-up date",
-  url: "https://linear.app/acme/issue/ENG-636/sales-rep-can-record-what-they-did-with-a-contact",
+  title: "[BE] Order notes: a log of calls and follow-ups for support",
+  url: "https://linear.app/acme/issue/ENG-636/order-notes-a-log-of-calls-and-follow-ups-for-support",
   updatedAt: "2026-12-11T23:37:17.900Z",
   stateType: "started",
   notes: NOTES_636(),

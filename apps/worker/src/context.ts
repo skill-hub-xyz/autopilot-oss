@@ -39,7 +39,8 @@ import type { TicketFiles } from "./ticket-files";
  *   are out: Claude Code can read nothing of a copy half made. Its place is a folder of the
  *   runner's beside the agent's own (never inside its repository), which Claude Code is given
  *   read-only. The answer names the folder and the commit: never the token.
- *   One copy for each repository and ref, at most CONTEXT_LIMITS.copies a run.
+ *   One copy for each repository and ref, at most CONTEXT_LIMITS.copies a run: a copy holds its
+ *   place from the moment it is asked for, so reads asked at the same time cannot all pass.
  *
  * Copies are never saved with the session: the shared disk and the bucket keep only Claude Code's
  * session file and the agent's own repository's changes. A worker that picks the session up has
@@ -188,12 +189,35 @@ const repoFolder = (name: string) => {
   const folder = safe(name);
   return folder.toLowerCase() === TICKETS_DIR ? `${folder}-repository` : folder;
 };
+/**
+ * A copy's folder in its repository's: `pull-<n>` for a pull request's head, the default branch's
+ * name otherwise. A default branch whose name reads as a pull request's folder (`pull-31`, in any
+ * case, for a disk that ignores it) gets `branch-pull-31`: the two copies never share a folder.
+ */
+const refFolder = (ref: CopyRef) => {
+  if ("pull" in ref) return safe(`pull-${ref.pull}`);
+  const folder = safe(ref.branch);
+  return /^pull-\d+$/i.test(folder) ? `branch-${folder}` : folder;
+};
+
+/** The place a copy holds among CONTEXT_LIMITS.copies while it is made: kept once it is made, given back otherwise. */
+interface Place {
+  keep(): void;
+  giveBack(): void;
+  /**
+   * Holds the copy under the repository's own name too, from the moment that name is known. When
+   * another request holds that name already, gives that request's copy instead: one repository
+   * and ref asked for by two names at the same time is still one copy.
+   */
+  claim(id: string): Promise<Made | ContextText> | undefined;
+}
 
 export class RunContext {
   private readonly cards = new Map<string, string>();
   private lookups = 0;
   private readonly copies = new Map<string, Promise<Made | ContextText>>();
-  private made = 0;
+  /** Places taken among CONTEXT_LIMITS.copies: copies made, and copies in the making. */
+  private held = 0;
   private closed = false;
 
   constructor(private readonly options: ContextOptions) {}
@@ -264,15 +288,38 @@ export class RunContext {
       const made = await before;
       return "folder" in made ? { text: this.told(made, true) } : made;
     }
-    if (this.made >= CONTEXT_LIMITS.copies) {
+    if (this.held >= CONTEXT_LIMITS.copies) {
       return refused(`You have read ${CONTEXT_LIMITS.copies} copies of other repositories in this run, the most one run may: use the copies you have, or ask the person.`);
     }
-    const making = this.make(calls, home, name, why, pull as number | undefined);
+    // The place is taken here, before anything is waited for: Claude Code may ask for several
+    // copies at once, and each must see the others' places. A copy made keeps it; a refusal, a
+    // failure, or the same copy by another name gives it back (make), and so does anything else.
+    this.held += 1;
+    let settled = false;
+    const claimed: string[] = [];
+    const place: Place = {
+      keep: () => {
+        settled = true;
+      },
+      giveBack: () => {
+        if (!settled) this.held -= 1;
+        settled = true;
+      },
+      claim: (other) => {
+        const holder = this.copies.get(other);
+        if (holder && holder !== making) return holder;
+        this.copies.set(other, making);
+        claimed.push(other);
+        return undefined;
+      },
+    };
+    const making: Promise<Made | ContextText> = this.make(calls, home, name, why, pull as number | undefined, place).finally(place.giveBack);
     this.copies.set(id, making);
     const made = await making;
     // A refusal or a failure is not kept: the same call later may get through.
     if (!("folder" in made)) {
       this.copies.delete(id);
+      for (const other of claimed) if (this.copies.get(other) === making) this.copies.delete(other);
       return made;
     }
     // Kept by the name Settings gives the repository too (backend, api): asked by it later, the same copy.
@@ -308,7 +355,7 @@ export class RunContext {
     }
   }
 
-  private async make(calls: ContextCalls, home: string, name: string, why: string, pull: number | undefined): Promise<Made | ContextText> {
+  private async make(calls: ContextCalls, home: string, name: string, why: string, pull: number | undefined, place: Place): Promise<Made | ContextText> {
     let grant: RepositoryGrant;
     try {
       grant = await calls.readRepository({ name, why, ...(pull === undefined ? {} : { pull }) });
@@ -327,10 +374,16 @@ export class RunContext {
       return refused(`${grant.name} ${NOT_NOW}`);
     }
     // The same repository and ref by another name (backend, api): the same copy.
+    // Held under its own name from here, with nothing waited for in between: a request by yet
+    // another name, or by its own, that comes while this copy is made gets this copy too.
     const sameId = `${grant.name.toLowerCase()}|${"pull" in grant.ref ? grant.ref.pull : "default"}`;
-    const same = sameId === `${name.toLowerCase()}|${pull ?? "default"}` ? undefined : this.copies.get(sameId);
-    if (same) return await same;
-    const folder = path.join(home, repoFolder(grant.name), safe("pull" in grant.ref ? `pull-${grant.ref.pull}` : grant.ref.branch));
+    const same = sameId === `${name.toLowerCase()}|${pull ?? "default"}` ? undefined : place.claim(sameId);
+    if (same) {
+      // That copy holds a place already: this one's is free again at once, not when it is made.
+      place.giveBack();
+      return await same;
+    }
+    const folder = path.join(home, repoFolder(grant.name), refFolder(grant.ref));
     // Made where only the runner can look, and moved to its place whole: see MAKING.
     const making = path.join(home, MAKING, randomUUID());
     let placed = false;
@@ -346,7 +399,7 @@ export class RunContext {
       await rename(making, folder);
       placed = true;
       await lock(folder);
-      this.made += 1;
+      place.keep();
       const made: Made = { name: grant.name, ref: grant.ref, folder, commit, left };
       const lead = "pull" in grant.ref ? `Read ${grant.name} at pull request #${grant.ref.pull}, read-only` : `Read ${grant.name}, read-only`;
       const title = `${lead}: ${why}`;

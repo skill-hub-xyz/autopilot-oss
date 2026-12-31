@@ -411,22 +411,22 @@ describe("the explanation's input, prompt and answer", () => {
     expect(fields).toContain("- summary: in one line, what the change does, for a person using the product. One sentence, at most 25 words.");
 
     const fine = {
-      summary: "Admins can upload lead files from LinkedIn, Google and TikTok, on iOS too.",
-      problem: "Nothing could read those files. People who filled in an ad form never reached the contacts list.",
-      now: ["An admin uploads one file at a time.", "Every upload is logged.", "The same file twice adds nobody."],
+      summary: "Admins can upload order files from each of their shops, on iOS too.",
+      problem: "Nothing could read those files. Orders placed in a shop never reached the orders list.",
+      now: ["An admin uploads one file of orders at a time.", "Every upload is logged.", "The same file twice adds nothing."],
       flow: "file → check size and kind → read rows → save good rows, list bad ones → log the upload",
-      files: [{ path: "pkg/contacts/import.go", note: "Reads the file and saves the people in it." }],
-      check: ["The column names for each platform are best guesses; try one real file from each."],
+      files: [{ path: "pkg/orders/import.go", note: "Reads the file and saves the orders in it." }],
+      check: ["The column names for each shop are best guesses; try one real file from each."],
     };
     expect(overCaps(fine)).toEqual([]);
     expect(
       overCaps({
         summary: "It adds `Store.Import`. It is long.",
         problem: "One. Two. Three.",
-        now: ["It calls parseImport() and SaveMany.", "Rows land in contacts.runs with source_ref set."],
+        now: ["It calls parseImport() and SaveMany.", "Rows land in orders.runs with source_ref set."],
         flow: ["a → b", "c", "d", "e", "f"].join("\n"),
         files: [{ path: "a.go", note: "word ".repeat(16) }],
-        check: ["POST /api/v1/admin/contacts/imports answers status 413 when it is too big.", "pkg/contacts/importfile.go is new."],
+        check: ["POST /api/v1/admin/orders/imports answers status 413 when it is too big.", "pkg/orders/upload.go is new."],
       }),
     ).toEqual([
       "summary has 2 sentences; at most 1.",
@@ -436,8 +436,8 @@ describe("the explanation's input, prompt and answer", () => {
       "now line 1 names a function (parseImport()): say it in plain words.",
       "now line 2 names a code name (source_ref): say it in plain words.",
       "flow has 5 lines; at most 4.",
-      "check line 1 names a raw route (POST /api/v1/admin/contacts/imports): say it in plain words.",
-      "check line 2 names a file's path (pkg/contacts/importfile.go): say it in plain words.",
+      "check line 1 names a raw route (POST /api/v1/admin/orders/imports): say it in plain words.",
+      "check line 2 names a file's path (pkg/orders/upload.go): say it in plain words.",
       "the note on a.go has 16 words; at most 15.",
     ]);
     const again = shortenPrompt(fine, ["summary has 30 words; at most 25."], "m4rk");

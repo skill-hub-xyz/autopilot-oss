@@ -464,7 +464,7 @@ describe("the folder of read-only copies", () => {
     const others = path.join(root, "work", "others");
     const copy: CopyMaker = async (_grant, into) => {
       mkdirSync(into, { recursive: true });
-      writeFileSync(path.join(into, "roster.ts"), "x");
+      writeFileSync(path.join(into, "members.ts"), "x");
       return { commit: "1".repeat(40) };
     };
     const ctx = new RunContext({

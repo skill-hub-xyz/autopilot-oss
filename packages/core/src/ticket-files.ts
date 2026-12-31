@@ -29,7 +29,7 @@ export const TICKET_FILE_LIMITS = {
   otherTickets: 5,
   /** Tickets' files on disk in one run, downloaded and unpacked. */
   runBytes: 300 * MB,
-  /** An archive's entries, at most. */
+  /** An archive's files and folders, at most: every folder unpacking would make, those its paths only imply too. */
   archiveEntries: 2_000,
   /** An archive's entries, unpacked, at most. */
   archiveBytes: 200 * MB,

@@ -50,6 +50,7 @@ function repo(over: Partial<FeatureRepoRow> & Pick<FeatureRepoRow, "repo">): Fea
   const name = over.repo === "backend" ? "example-org/backend" : "example-org/mobile";
   const number = over.repo === "backend" ? 12 : 40;
   return {
+    prefix: over.repo === "backend" ? "[BE]" : "[FE-RN]",
     stage: "ready_to_merge",
     pull: {
       repo: name,
@@ -375,6 +376,21 @@ describe("Feature detail", () => {
         "Not known",
       ],
     ]);
+  });
+
+  it("names each row's repository by its own title prefix, and the ticket's key alone when it has none", async () => {
+    // A team whose backend's prefix is [API], and whose mobile app has none.
+    const bare = repo({ repo: "mobile" });
+    delete bare.prefix;
+    open({}, detail({ repos: [repo({ repo: "backend", prefix: "[API]" }), bare] }));
+    await title();
+    const rows = within(screen.getByRole("table", { name: "Repositories" })).getAllByRole("row").slice(1);
+    expect(rows.map((row) => within(row).getAllByRole("cell")[1]?.textContent)).toEqual([
+      "ENG-310 [API] (opens in a new tab)",
+      "ENG-310 (opens in a new tab)",
+    ]);
+    // No prefix of the page's own: the backend is not [BE] here.
+    expect(screen.getByRole("table", { name: "Repositories" }).textContent).not.toMatch(/\[BE\]|\[FE-RN\]|\[FE-web\]/);
   });
 
   it("shows the evidence: what changed, tests, screens only when there are some, Codex, not done", async () => {
@@ -1763,7 +1779,7 @@ describe("Feature detail's The fix, explained", () => {
     const older: FixExplanation = {
       headSha: BACKEND_SHA,
       at: ago(5 * MINUTE),
-      problem: "`pkg/contacts` had no import. Leads never reached the contacts list.",
+      problem: "`pkg/orders` had no import. New orders never reached the list.",
       fix: "A new route, `POST /imports`, reads the file with `parseImport`.",
       files: [{ path: "api/internal/handlers/sections.go", note: "The `Import` handler." }],
       check: ["`SaveMany` runs in batches.", "One.", "Two.", "Three."],
@@ -1777,7 +1793,7 @@ describe("Feature detail's The fix, explained", () => {
       "By file",
     ]);
     expect(within(backend).getByText("A new route, POST /imports, reads the file with parseImport.")).toBeTruthy();
-    expect(within(backend).getByText("pkg/contacts had no import. Leads never reached the contacts list.")).toBeTruthy();
+    expect(within(backend).getByText("pkg/orders had no import. New orders never reached the list.")).toBeTruthy();
     expect(within(backend).getAllByRole("listitem").length).toBeGreaterThanOrEqual(5);
     expect(backend.textContent).not.toContain("`");
   });

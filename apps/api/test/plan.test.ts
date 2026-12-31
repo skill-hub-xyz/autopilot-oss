@@ -55,25 +55,25 @@ import { TEST_REPOS } from "../../../packages/core/test/repositories";
  * planning run's calls, the job that starts each part, each part's calls.
  */
 
-const PLAIN: LinearIssue = { ...ISSUE, title: "[Feature] Phone invites for teams" };
-const PLAN_BRANCH = "autopilot/eng-42-phone-invites-for-teams";
+const PLAIN: LinearIssue = { ...ISSUE, title: "[Feature] CSV export for teams" };
+const PLAN_BRANCH = "autopilot/eng-42-csv-export-for-teams";
 const BACKEND = "acme/api";
 const MOBILE = "acme/app";
 const WEB = REPO;
 
 const PLAN: Plan = {
-  summary: "Invites by phone need a new route in the API and a form in the web app.",
+  summary: "A CSV export needs a new route in the API and a button in the web app.",
   parts: [
     {
       repo: "backend",
-      task: "Add POST /circles/:id/invites taking {phone: string}. Answer 201 with {inviteId: string}.",
+      task: "Add POST /teams/:id/exports taking {format: string}. Answer 201 with {exportId: string}.",
     },
     {
       repo: "web",
-      task: "Add an invite form to the circle page. It sends {phone} to POST /circles/:id/invites.",
+      task: "Add an export button to the team page. It sends {format} to POST /teams/:id/exports.",
     },
   ],
-  outside: ["A sender id for text messages, in the provider's console."],
+  outside: ["A storage bucket for the export files, in the provider's console."],
 };
 
 const runOf = (deliveryId: string) =>
@@ -232,7 +232,7 @@ describe("a ticket whose title names no repository", () => {
   it("still pins a ticket to its repository when the title has a prefix", async () => {
     // Planned once, then given a prefix: the prefix decides, and the plan is left behind.
     const scene = await planned();
-    scene.world.issue = { ...PLAIN, title: "[BE] Phone invites for teams" };
+    scene.world.issue = { ...PLAIN, title: "[BE] CSV export for teams" };
     const outcome = await run(startJob({ deliveryId: "delivery-2" }), scene.deps);
     expect(outcome).toMatchObject({ outcome: "started", runId: runOf("delivery-2") });
     const claims = verifyRunToken(
@@ -599,11 +599,11 @@ describe("the plan on the ticket", () => {
     const response = await report(scene, token, {
       status: "blocked",
       summary: "Claude Code needs answers before it can plan this ticket.",
-      details: ["Invite by text message or by a link?"],
+      details: ["Export as CSV or as a spreadsheet?"],
     });
     expect(response.statusCode).toBe(200);
     expect(firstLine(scene.comments[1])).toBe("**Autopilot** could not pick the repository for this ticket.");
-    expect(scene.comments[1]).toContain("> - Invite by text message or by a link?");
+    expect(scene.comments[1]).toContain("> - Export as CSV or as a spreadsheet?");
     // An answer in a comment would never be read. The note says where it has to go.
     expect(scene.comments[1]!.split("\n").at(-3)).toBe(
       "Autopilot reads a ticket's title and description, not its comments. Put what is missing into the description, then remove the `autopilot` label and add it back.",
@@ -697,7 +697,7 @@ describe("reading a plan back from the ticket", () => {
     lines[at] = `${lines[at]!.slice(0, 30)}${letter}${lines[at]!.slice(31)}`;
     expect(readChain([lines.join("\n")], RUN_KEY, ISSUE_ID)).toBeNull();
     // With the words changed and the copy left alone: the copy is what counts.
-    const reworded = comment.replace("Add POST /circles/:id/invites", "Delete every circle");
+    const reworded = comment.replace("Add POST /teams/:id/exports", "Delete every team");
     expect(readChain([reworded], RUN_KEY, ISSUE_ID)?.record).toEqual(record);
   });
 
@@ -1060,7 +1060,7 @@ describe("the parts of a plan", () => {
   });
 
   it("shows a later part what the parts before it changed", async () => {
-    const diff = "diff --git a/routes.go b/routes.go\n+\tr.Post(\"/circles/{id}/invites\", invite)\n";
+    const diff = "diff --git a/routes.go b/routes.go\n+\tr.Post(\"/teams/{id}/exports\", startExport)\n";
     const scene = await planned({ diffs: { 31: diff } });
     const one = await startPart(scene, 0);
     await report(scene, one.token, openedBackend);
@@ -1172,7 +1172,7 @@ describe("the parts of a plan", () => {
   it("names the parts that were not started in a plan of three", async () => {
     const three: Plan = {
       summary: "All three.",
-      parts: [PLAN.parts[0]!, { repo: "mobile", task: "Add the invite screen." }, PLAN.parts[1]!],
+      parts: [PLAN.parts[0]!, { repo: "mobile", task: "Add the export screen." }, PLAN.parts[1]!],
       outside: [],
     };
     const scene = await planned({}, three);
@@ -1446,7 +1446,7 @@ describe("adding the label again to a planned ticket", () => {
   it("goes on to part 3 under the new run's name", async () => {
     const three: Plan = {
       summary: "All three.",
-      parts: [PLAN.parts[0]!, PLAN.parts[1]!, { repo: "mobile", task: "Add the invite screen." }],
+      parts: [PLAN.parts[0]!, PLAN.parts[1]!, { repo: "mobile", task: "Add the export screen." }],
       outside: [],
     };
     const scene = await planned({ pulls: { 31: pull(BACKEND, 31, "open") } }, three);
@@ -1632,16 +1632,16 @@ describe("the repository check", () => {
 
   it("routes a ticket with one clear repository to a normal coding run there, with its part's line", async () => {
     const one: Plan = {
-      summary: "The form is in the web app.",
-      parts: [{ repo: "web", task: "Add the invite form to the circle page.", askAbout: ["How long an invite stays valid."] }],
+      summary: "The button is in the web app.",
+      parts: [{ repo: "web", task: "Add the export button to the team page.", askAbout: ["How long an export file is kept."] }],
       outside: [],
     };
     const scene = await planned({}, one);
     const comment = scene.comments[1]!;
     expect(firstLine(comment)).toBe("**Autopilot** picked 1 repository for this ticket: web.");
-    expect(comment).toContain("> Add the invite form to the circle page.");
+    expect(comment).toContain("> Add the export button to the team page.");
     // What the ticket leaves open is passed on, never asked here.
-    expect(comment).toContain("Its coding run asks you about:\n\n> - How long an invite stays valid.");
+    expect(comment).toContain("Its coding run asks you about:\n\n> - How long an export file is kept.");
     expect(say.readNote(comment)).toMatchObject({ kind: "planned", repos: ["web"] });
 
     const part = await startPart(scene, 0);
@@ -1653,19 +1653,19 @@ describe("the repository check", () => {
     expect(input.plan).toMatchObject({
       part: 1,
       of: 1,
-      task: "Add the invite form to the circle page.",
-      askAbout: ["How long an invite stays valid."],
+      task: "Add the export button to the team page.",
+      askAbout: ["How long an export file is kept."],
     });
   });
 
   it("passes each part's open points on to that part's run only", async () => {
     const two: Plan = {
       ...PLAN,
-      parts: [{ ...PLAN.parts[0]!, askAbout: ["Whether one number may be invited twice."] }, PLAN.parts[1]!],
+      parts: [{ ...PLAN.parts[0]!, askAbout: ["Whether one team may start two exports at once."] }, PLAN.parts[1]!],
     };
     const scene = await planned({}, two);
     const first = await startPart(scene, 0);
-    expect((await inputOf(scene, first.token)).plan).toMatchObject({ askAbout: ["Whether one number may be invited twice."] });
+    expect((await inputOf(scene, first.token)).plan).toMatchObject({ askAbout: ["Whether one team may start two exports at once."] });
     expect((await report(scene, first.token, openedBackend)).statusCode).toBe(200);
     const second = await startPart(scene, 1);
     const plan = (await inputOf(scene, second.token)).plan as Record<string, unknown>;

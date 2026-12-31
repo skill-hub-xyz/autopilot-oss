@@ -257,7 +257,7 @@ describe("a pull request's kept review", () => {
   it("is refused when any part is not well formed", () => {
     expect(readKeptPullReview({ ...kept, v: 2 })).toBeNull();
     expect(readKeptPullReview({ ...kept, rounds: 4 })).toBeNull();
-    expect(readKeptPullReview({ ...kept, rubric: "team-task" })).toBeNull();
+    expect(readKeptPullReview({ ...kept, rubric: "task-flow" })).toBeNull();
     expect(readKeptPullReview({ ...kept, findings: [{ ...kept.findings[0], outcome: undefined }] })).toBeNull();
   });
 
@@ -297,7 +297,7 @@ describe("the run page's skill line and review cards", () => {
     expect(skillLineText({ ...line, skill: null, owner: "repository", why: "repository", fallback: "ap-feature", missed: { skill: "ap-old", why: "off" } })).toBe(
       "The skill ap-old picked for this ticket is switched off for this repository. Claude uses the repository's skill that fits, or else Autopilot's ap-feature. Written by Opus 5.5 · Max effort. Plan and code reviewed by Codex · High effort, with ap-feature's rubrics.",
     );
-    expect(skillLineText({ ...line, skill: "team-task", owner: "repository", why: "picked" })).toContain("Uses the repository's skill team-task.");
+    expect(skillLineText({ ...line, skill: "task-flow", owner: "repository", why: "picked" })).toContain("Uses the repository's skill task-flow.");
     expect(reviewCardTitle(card)).toBe("Code review by Codex · High effort");
     expect(reviewCardTitle({ ...card, role: "plan", round: 2 })).toBe("Plan review by Codex · High effort, second round");
     expect(reviewCardTitle({ ...card, settled: true })).toBe("What became of the code review's findings");
@@ -306,7 +306,7 @@ describe("the run page's skill line and review cards", () => {
   it("travel on events, and are dropped, not the event, when not well formed", () => {
     expect(readRunEvent({ ...base, skillLine: line })?.skillLine).toEqual(line);
     expect(readRunEvent({ ...base, kind: "review", phase: 5, verdict: "changes", reviewCard: card })?.reviewCard).toEqual(card);
-    const dropped = readRunEvent({ ...base, skillLine: { ...line, rubric: "team-task" }, reviewCard: { ...card, role: "other" } });
+    const dropped = readRunEvent({ ...base, skillLine: { ...line, rubric: "task-flow" }, reviewCard: { ...card, role: "other" } });
     expect(dropped).not.toBeNull();
     expect(dropped?.skillLine).toBeUndefined();
     expect(dropped?.reviewCard).toBeUndefined();

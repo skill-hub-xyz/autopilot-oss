@@ -179,8 +179,8 @@ describe("a new run on a ticket goes on from the ticket's last session, however 
     const { deps } = setup();
     const store = bucket(deps);
     expect((await inputOf(deps)).skills).toEqual(defaultRunSkills(null));
-    store.put(claudeChoiceKey("ENG-42"), { v: 1, model: "claude-opus-5-5", effort: "max", skill: "team-task", by: "octo-cat", at: new Date(NOW).toISOString() });
-    expect((await inputOf(deps)).skills).toEqual(defaultRunSkills("team-task"));
+    store.put(claudeChoiceKey("ENG-42"), { v: 1, model: "claude-opus-5-5", effort: "max", skill: "task-flow", by: "octo-cat", at: new Date(NOW).toISOString() });
+    expect((await inputOf(deps)).skills).toEqual(defaultRunSkills("task-flow"));
   });
 
   it("tells the run why it starts afresh, and when the session it goes on from was kept", async () => {

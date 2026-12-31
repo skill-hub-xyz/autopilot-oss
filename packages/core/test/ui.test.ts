@@ -183,7 +183,7 @@ describe("a live run's events", () => {
 
   it("keeps every file of a collected change, and drops a bad or partial list rather than the event", () => {
     const files = [
-      { file: "__tests__/utils/joinCode.test.ts", add: 44, del: 0 },
+      { file: "__tests__/utils/planCode.test.ts", add: 44, del: 0 },
       { file: "logo.png" },
     ];
     const collected = event({ title: "Collected the change: 2 files", files });
@@ -324,7 +324,7 @@ describe("a live run's events", () => {
 });
 
 describe("whether a session can start a ticket", () => {
-  const LONG = "The user sees the project name on the invite page, and the page links to the store. ".repeat(3);
+  const LONG = "The user sees the project name on the pricing page, and the page links to billing. ".repeat(3);
   const judged = (title: string, description: string, more: { stateType?: string; children?: number; figma?: boolean | null } = {}) =>
     judge({ title, description, stateType: more.stateType ?? "unstarted", children: more.children ?? 0, figma: more.figma });
 

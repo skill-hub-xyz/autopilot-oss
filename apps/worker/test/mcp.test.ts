@@ -825,8 +825,8 @@ describe("the session's own server at the gate", () => {
     // The lookup and the read are passed on as the session's own.
     const looking = post(gate.address("autopilot"), rpc(11, "tools/call", { name: "ticket", arguments: { key: "ENG-12" } }), { accept: "application/json" });
     await new Promise((done) => setTimeout(done, 30));
-    held.release("ENG-12: Roster endpoint");
-    expect(JSON.parse((await looking).text).result.content[0].text).toBe("ENG-12: Roster endpoint");
+    held.release("ENG-12: Members endpoint");
+    expect(JSON.parse((await looking).text).result.content[0].text).toBe("ENG-12: Members endpoint");
     expect(held.calls[1]).toMatchObject({ name: "ticket", args: { key: "ENG-12" } });
   });
 

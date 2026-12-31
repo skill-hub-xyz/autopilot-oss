@@ -245,7 +245,7 @@ describe("a repository's settings for skills", () => {
     expect(save({ invariants: "docs/invariants.md" })).toEqual({ ok: true, value: { ...defaultRepoSkillSettings(), invariants: "docs/invariants.md" } });
     expect(save({ off: ["ap-feature"] })).toEqual({ ok: false, why: SKILLS_SAID.defaultOff });
     expect(save({ off: ["ap-gone"] })).toEqual({ ok: false, why: SKILLS_SAID.unknownSkill });
-    expect(save({ defaultSkill: "team-task" })).toEqual({ ok: false, why: SKILLS_SAID.unknownSkill });
+    expect(save({ defaultSkill: "task-flow" })).toEqual({ ok: false, why: SKILLS_SAID.unknownSkill });
     expect(save({ invariants: "../etc/passwd" })).toEqual({ ok: false, why: SKILLS_SAID.invariants });
     expect(save({ bindings: { author: DEFAULT_BINDINGS.author } })).toEqual({ ok: false, why: SKILLS_SAID.bindings });
     const sameKind = save({ bindings: { ...DEFAULT_BINDINGS, codeReviewer: { model: "claude-haiku-5-5", effort: "low" } } });
@@ -284,7 +284,7 @@ describe("a repository's settings for skills", () => {
 
 describe("what a run's input carries about skills", () => {
   it("is the repository's settings and the ticket's pick, and reads back", () => {
-    const skills = runSkillsOf(defaultRepoSkillSettings(), "team-task");
+    const skills = runSkillsOf(defaultRepoSkillSettings(), "task-flow");
     expect(readRunSkills(JSON.parse(JSON.stringify(skills)))).toEqual(skills);
     expect(runSkillsOf(defaultRepoSkillSettings(), undefined).picked).toBeNull();
     expect(defaultRunSkills()).toEqual({ ...defaultRepoSkillSettings(), picked: null });
@@ -322,7 +322,7 @@ describe("which skill a run uses", () => {
   const library = ["ap-feature", "ap-bugfix"];
 
   it("is a picked library skill, with its own rubrics", () => {
-    expect(chooseSkill(settings("ap-bugfix"), ["team-task"], library)).toEqual({
+    expect(chooseSkill(settings("ap-bugfix"), ["task-flow"], library)).toEqual({
       skill: "ap-bugfix",
       owner: "autopilot",
       why: "picked",
@@ -332,8 +332,8 @@ describe("which skill a run uses", () => {
   });
 
   it("is a picked repository skill, judged with the default library skill's rubrics", () => {
-    expect(chooseSkill(settings("team-task", { defaultSkill: "ap-bugfix" }), ["team-task"], library)).toEqual({
-      skill: "team-task",
+    expect(chooseSkill(settings("task-flow", { defaultSkill: "ap-bugfix" }), ["task-flow"], library)).toEqual({
+      skill: "task-flow",
       owner: "repository",
       why: "picked",
       fallback: null,
@@ -342,7 +342,7 @@ describe("which skill a run uses", () => {
   });
 
   it("under Autopilot decides, prefers the repository's skills, and falls to the default library skill", () => {
-    expect(chooseSkill(settings(null), ["team-task", "other"], library)).toEqual({
+    expect(chooseSkill(settings(null), ["task-flow", "other"], library)).toEqual({
       skill: null,
       owner: "repository",
       why: "repository",
@@ -361,8 +361,8 @@ describe("which skill a run uses", () => {
       rubric: "ap-feature",
       missed: { skill: "ap-bugfix", why: "off" },
     });
-    expect(chooseSkill(settings("ap-old"), ["team-task"], library).missed).toEqual({ skill: "ap-old", why: "gone" });
-    expect(chooseSkill(settings("team-task"), [], library)).toMatchObject({ skill: "ap-feature", why: "default", missed: { skill: "team-task", why: "gone" } });
+    expect(chooseSkill(settings("ap-old"), ["task-flow"], library).missed).toEqual({ skill: "ap-old", why: "gone" });
+    expect(chooseSkill(settings("task-flow"), [], library)).toMatchObject({ skill: "ap-feature", why: "default", missed: { skill: "task-flow", why: "gone" } });
   });
 
   it("falls to ap-feature when the repository's default is gone, and to no skill when nothing is on", () => {
@@ -378,6 +378,6 @@ describe("which skill a run uses", () => {
 
   it("names the owner of a skill by its name", () => {
     expect(skillOwnerOf("ap-feature")).toBe("autopilot");
-    expect(skillOwnerOf("team-task")).toBe("repository");
+    expect(skillOwnerOf("task-flow")).toBe("repository");
   });
 });

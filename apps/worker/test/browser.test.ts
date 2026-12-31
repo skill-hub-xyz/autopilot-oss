@@ -27,8 +27,8 @@ const INPUT: RunInput = {
   issue: {
     id: "issue-1",
     key: "ENG-617",
-    title: "Invite landing page",
-    description: "Show the project on the invite page. Screenshots at 375, 768 and 1440.",
+    title: "Pricing page",
+    description: "Show the plans on the pricing page. Screenshots at 375, 768 and 1440.",
     url: "https://linear.app/acme/issue/ENG-617",
   },
   repo: {
@@ -37,16 +37,16 @@ const INPUT: RunInput = {
     cloneUrl: "https://github.com/acme/site.git",
     defaultBranch: "main",
   },
-  branch: "autopilot/eng-617-invite-landing-page",
+  branch: "autopilot/eng-617-pricing-page",
   github: { token: "ghs_x", expiresAt: "2030-01-01T00:00:00Z" },
   author: { name: "bot", email: "bot@example.com" },
 };
 
 describe("a screenshot's name", () => {
   it("says the page and the width it was taken at", () => {
-    expect(readShotName("invite-landing-375.png")).toEqual({ page: "invite-landing", width: 375 });
+    expect(readShotName("pricing-page-375.png")).toEqual({ page: "pricing-page", width: 375 });
     expect(readShotName("home_1440px.PNG")).toEqual({ page: "home", width: 1440 });
-    expect(readShotName("join.png")).toEqual({ page: "join", width: null });
+    expect(readShotName("pricing.png")).toEqual({ page: "pricing", width: null });
     // A number too large for a width is part of the page's name.
     expect(readShotName("order-123456.png")).toEqual({ page: "order-123456", width: null });
   });
@@ -58,13 +58,13 @@ describe("a screenshot's name", () => {
   });
 
   it("is made from the page's address, a single-page app's route included", () => {
-    expect(pageNameOf("http://localhost:3000/j/abc123")).toBe("j-abc123");
+    expect(pageNameOf("http://localhost:3000/plans/pro")).toBe("plans-pro");
     expect(pageNameOf("http://localhost:3000/")).toBe("home");
     expect(pageNameOf("http://localhost:3000/#/settings/profile?tab=1")).toBe("settings-profile");
-    expect(pageNameOf("file:///tmp/page/Invite.html")).toBe("invite");
-    expect(plainName("  Invite Landing!! ")).toBe("invite-landing");
-    expect(shotFile("invite-landing", 768)).toBe("invite-landing-768.png");
-    expect(readShotName(shotFile(pageNameOf("http://localhost:3000/j/abc"), 375))).toEqual({ page: "j-abc", width: 375 });
+    expect(pageNameOf("file:///tmp/page/Pricing.html")).toBe("pricing");
+    expect(plainName("  Pricing Page!! ")).toBe("pricing-page");
+    expect(shotFile("pricing-page", 768)).toBe("pricing-page-768.png");
+    expect(readShotName(shotFile(pageNameOf("http://localhost:3000/plans/team"), 375))).toEqual({ page: "plans-team", width: 375 });
   });
 });
 
@@ -83,10 +83,10 @@ describe("autopilot-browser's arguments", () => {
   const env = { AUTOPILOT_SCREENSHOTS: "/work/agent/screenshots" };
 
   it("opens the page at the three usual widths, in the screenshots folder, by default", () => {
-    expect(readOptions(["localhost:3000/j/abc"], env)).toEqual({
-      url: "http://localhost:3000/j/abc",
+    expect(readOptions(["localhost:3000/plans/team"], env)).toEqual({
+      url: "http://localhost:3000/plans/team",
       widths: [375, 768, 1440],
-      page: "j-abc",
+      page: "plans-team",
       out: "/work/agent/screenshots",
       timeoutMs: 60_000,
       waitFor: null,
@@ -98,10 +98,10 @@ describe("autopilot-browser's arguments", () => {
 
   it("takes the widths a ticket names, a name, and the rest", () => {
     const options = readOptions(
-      ["http://localhost:5173/", "--widths", "390, 1280px,390", "--name=Invite Landing", "--wait-for", "main h1", "--timeout", "120"],
+      ["http://localhost:5173/", "--widths", "390, 1280px,390", "--name=Pricing Page", "--wait-for", "main h1", "--timeout", "120"],
       env,
     );
-    expect(options).toMatchObject({ widths: [390, 1280], page: "invite-landing", waitFor: "main h1", timeoutMs: 120_000 });
+    expect(options).toMatchObject({ widths: [390, 1280], page: "pricing-page", waitFor: "main h1", timeoutMs: 120_000 });
   });
 
   it("says what is wrong", () => {
@@ -121,10 +121,10 @@ describe("autopilot-browser's arguments", () => {
 
   it("says each console error once, with the widths it came at when not all", () => {
     const found = new Findings();
-    found.add("Invite lookup failed: 404", 375);
-    found.add("Invite lookup failed:   404", 768);
+    found.add("Price lookup failed: 404", 375);
+    found.add("Price lookup failed:   404", 768);
     found.add("Only on the phone", 375);
-    expect(found.lines([375, 768])).toEqual(["Invite lookup failed: 404", "Only on the phone (at 375 px)"]);
+    expect(found.lines([375, 768])).toEqual(["Price lookup failed: 404", "Only on the phone (at 375 px)"]);
     for (let i = 0; i < 25; i++) found.add(`error ${i}`, 375);
     expect(found.lines([375, 768]).at(-1)).toBe("… and 7 more");
   });
@@ -206,13 +206,13 @@ describe("Claude Code's browser", () => {
 });
 
 describe("the pull request's screenshots", () => {
-  const report = { outcome: "done" as const, summary: "Showed the project on the invite page.", checks: "npm test: passed", questions: [] };
+  const report = { outcome: "done" as const, summary: "Showed the plans on the pricing page.", checks: "npm test: passed", questions: [] };
   const review = { ran: false as const, reason: "Codex reviews it once its checks have run." };
   const clean = (text: string) => text;
   const shots: Screenshot[] = [
-    { n: 1, page: "invite-landing", width: 375, imageWidth: 375, imageHeight: 1444, bytes: 20_663 },
-    { n: 2, page: "invite-landing", width: 768, imageWidth: 768, imageHeight: 1024, bytes: 22_410 },
-    { n: 3, page: "invite-landing", width: 1440, imageWidth: 1440, imageHeight: 900, bytes: 23_255 },
+    { n: 1, page: "pricing-page", width: 375, imageWidth: 375, imageHeight: 1444, bytes: 20_663 },
+    { n: 2, page: "pricing-page", width: 768, imageWidth: 768, imageHeight: 1024, bytes: 22_410 },
+    { n: 3, page: "pricing-page", width: 1440, imageWidth: 1440, imageHeight: 900, bytes: 23_255 },
   ];
 
   it("lists each by page and width, and links to the run page, where they show", () => {
@@ -220,7 +220,7 @@ describe("the pull request's screenshots", () => {
     const body = pullBody({ ...INPUT, runPage }, report, review, clean, [], shots);
     const section = body.slice(body.indexOf("## Screenshots"), body.indexOf("## Ticket"));
     expect(section).toContain(`Its 3 screenshots are on [the ticket's run page](${runPage}) in Autopilot, for 30 days`);
-    expect(section).toContain("- `invite-landing` at 375 px\n- `invite-landing` at 768 px\n- `invite-landing` at 1440 px");
+    expect(section).toContain("- `pricing-page` at 375 px\n- `pricing-page` at 768 px\n- `pricing-page` at 1440 px");
     // The pictures are private: GitHub could not load them, so none is in the body.
     expect(body).not.toMatch(/!\[|<img|amazonaws/);
     expect(body.indexOf("## Checks")).toBeLessThan(body.indexOf("## Screenshots"));
@@ -337,9 +337,9 @@ describe("the runner's upload of the screenshots", () => {
   }
 
   it("uploads each PNG by page, then width, after one ask for all their addresses, and says so", async () => {
-    writeFileSync(path.join(folder, "invite-landing-1440.png"), png(1440, 30));
-    writeFileSync(path.join(folder, "invite-landing-375.png"), png(375, 80));
-    writeFileSync(path.join(folder, "invite-landing-768.png"), png(768, 40));
+    writeFileSync(path.join(folder, "pricing-page-1440.png"), png(1440, 30));
+    writeFileSync(path.join(folder, "pricing-page-375.png"), png(375, 80));
+    writeFileSync(path.join(folder, "pricing-page-768.png"), png(768, 40));
     writeFileSync(path.join(folder, "about.png"), png(500, 10));
     const { kit, events, asked, uploads, put } = kitFor();
 
@@ -348,9 +348,9 @@ describe("the runner's upload of the screenshots", () => {
     expect(saved.leftOut).toEqual([]);
     expect(saved.shots.map((shot) => [shot.n, shot.page, shot.width, shot.imageWidth, shot.imageHeight])).toEqual([
       [1, "about", 500, 500, 10],
-      [2, "invite-landing", 375, 375, 80],
-      [3, "invite-landing", 768, 768, 40],
-      [4, "invite-landing", 1440, 1440, 30],
+      [2, "pricing-page", 375, 375, 80],
+      [3, "pricing-page", 768, 768, 40],
+      [4, "pricing-page", 1440, 1440, 30],
     ]);
     expect(asked).toEqual([saved.shots.map((shot) => ({ n: shot.n, bytes: shot.bytes }))]);
     expect(uploads.map((upload) => upload.url)).toEqual([1, 2, 3, 4].map((n) => `https://bucket.s3.amazonaws.com/${n}.png?signed`));
@@ -470,14 +470,14 @@ describe.runIf(IN_IMAGE)("the browser in the worker image", () => {
     try {
       chmodSync(dir, 0o755);
       writeFileSync(
-        path.join(dir, "invite.html"),
-        `<!doctype html><title>Invite</title><h1 style="height:2000px">You're invited</h1>
-        <script>console.error("Invite lookup failed: 404")</script>`,
+        path.join(dir, "pricing.html"),
+        `<!doctype html><title>Pricing</title><h1 style="height:2000px">Pick a plan</h1>
+        <script>console.error("Price lookup failed: 404")</script>`,
       );
       const out = path.join(dir, "shots");
       mkdirSync(out);
       if (AS_USER !== undefined) chownSync(out, AS_USER, AS_USER);
-      const run = await exec("autopilot-browser", [`file://${dir}/invite.html`, "--out", out], {
+      const run = await exec("autopilot-browser", [`file://${dir}/pricing.html`, "--out", out], {
         uid: AS_USER,
         gid: AS_USER,
         env: { PATH: process.env.PATH ?? "", HOME: "/tmp" },
@@ -485,10 +485,10 @@ describe.runIf(IN_IMAGE)("the browser in the worker image", () => {
       });
       expect(run.code, `signal ${run.signal}\n${run.stdout}${run.stderr}`).toBe(0);
       expect(run.stdout).toMatch(/in Chromium \d+\./);
-      expect(run.stdout).toContain("Console errors:\n  Invite lookup failed: 404");
-      expect(readdirSync(out).sort()).toEqual(["invite-1440.png", "invite-375.png", "invite-768.png"]);
+      expect(run.stdout).toContain("Console errors:\n  Price lookup failed: 404");
+      expect(readdirSync(out).sort()).toEqual(["pricing-1440.png", "pricing-375.png", "pricing-768.png"]);
       // The whole page, not the window: it is 2000 px tall and more.
-      const size = pngSize(readFileSync(path.join(out, "invite-375.png")));
+      const size = pngSize(readFileSync(path.join(out, "pricing-375.png")));
       expect(size?.width).toBe(375);
       expect(size?.height).toBeGreaterThan(2000);
     } finally {

@@ -130,7 +130,7 @@ describe("Needs you", () => {
           ask: {
             askId: "a7c1d9e4b0001",
             kind: "plan",
-            plan: { summary: "Add the project name to the invite email: 3 steps.", steps: ["One", "Two", "Three"] },
+            plan: { summary: "Add the project name to the welcome email: 3 steps.", steps: ["One", "Two", "Three"] },
           },
         }),
       ],
@@ -143,7 +143,7 @@ describe("Needs you", () => {
     expect(asks?.textContent).toContain("and 1 more question");
     expect(plan?.textContent).toContain("ENG-919 · Backend");
     expect(plan?.textContent).toContain("Plan ready for your OK");
-    expect(plan?.textContent).toContain("Add the project name to the invite email: 3 steps.");
+    expect(plan?.textContent).toContain("Add the project name to the welcome email: 3 steps.");
     const answer = within(asks!).getByRole("link", { name: "Answer" });
     const review = within(plan!).getByRole("link", { name: "Review the plan" });
     // The ticket's page takes every answer: a session's, as one asked on the ticket.

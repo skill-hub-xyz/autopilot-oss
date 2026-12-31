@@ -302,6 +302,11 @@ export interface CodexVerdict {
 
 /** One repository's row on Feature detail, and what its pull request shows before a merge. */
 export interface FeatureRepoRow extends FeaturePart {
+  /**
+   * The repository's title prefix, as Settings, Repositories has it: "[API]". Left out when the
+   * repository has none, and by an older API.
+   */
+  prefix?: string;
   pull: FeaturePullDetail | null;
   /**
    * The ticket's earlier pull requests in this repository, oldest first: each was merged or

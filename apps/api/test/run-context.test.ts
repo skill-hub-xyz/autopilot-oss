@@ -62,9 +62,9 @@ function featureIssue(key: string, change: Partial<FeatureIssue> = {}): FeatureI
   return {
     id: `issue-${key}`,
     identifier: key,
-    title: `Roster endpoint for ${key}`,
-    description: "Add GET /groups/:id/roster. It returns each member's name and role.",
-    url: `https://linear.app/example/issue/${key}/roster`,
+    title: `Members endpoint for ${key}`,
+    description: "Add GET /groups/:id/members. It returns each member's name and role.",
+    url: `https://linear.app/example/issue/${key}/members`,
     updatedAt: at(10),
     teamKey: "ENG",
     stateName: "In Review",
@@ -78,10 +78,10 @@ function featureIssue(key: string, change: Partial<FeatureIssue> = {}): FeatureI
 
 /** ENG-12: worked by Autopilot on the backend, its pull request #31 open. */
 function worked12(): FeatureIssue {
-  const runClaims = claims({ runId: OTHER_RUN, issueId: "issue-ENG-12", issueKey: "ENG-12", repo: BACKEND, branch: "autopilot/eng-12-roster" });
+  const runClaims = claims({ runId: OTHER_RUN, issueId: "issue-ENG-12", issueKey: "ENG-12", repo: BACKEND, branch: "autopilot/eng-12-members" });
   const notes = [
-    say.startedComment({ repo: BACKEND, branch: "autopilot/eng-12-roster", runId: OTHER_RUN, taskId: "task-1" }),
-    say.resultComment(runClaims, { status: "pr_opened", summary: "Added the roster endpoint.", prUrl: `https://github.com/${BACKEND}/pull/31`, prNumber: 31 }),
+    say.startedComment({ repo: BACKEND, branch: "autopilot/eng-12-members", runId: OTHER_RUN, taskId: "task-1" }),
+    say.resultComment(runClaims, { status: "pr_opened", summary: "Added the members endpoint.", prUrl: `https://github.com/${BACKEND}/pull/31`, prNumber: 31 }),
   ];
   return featureIssue("ENG-12", {
     comments: notes.map((body, index) => ({ id: `note-${index}`, body, createdAt: at(60 - index * 30), user: { name: "Autopilot", avatarUrl: null, me: true } })),
@@ -91,11 +91,11 @@ function worked12(): FeatureIssue {
 const sha = (n: number) => n.toString(16).padStart(40, "0");
 const PULL_31: OpenPull = {
   number: 31,
-  title: "ENG-12 roster endpoint",
+  title: "ENG-12 members endpoint",
   url: `https://github.com/${BACKEND}/pull/31`,
   draft: false,
   author: { login: "autopilot[bot]", bot: true },
-  branch: "autopilot/eng-12-roster",
+  branch: "autopilot/eng-12-members",
   headSha: sha(31),
   createdAt: at(40),
   updatedAt: at(20),
@@ -180,13 +180,13 @@ const ASKED: Ask = {
   kind: "questions",
   questions: [
     {
-      question: "Does the roster list members who left the group?",
+      question: "Does the list include members who left the group?",
       header: "Left members",
       options: [{ label: "Yes, marked as left" }, { label: "No" }],
     },
   ],
 };
-const PLANNED: Ask = { askId: "a0123456789ac", kind: "plan", plan: { summary: "Add the roster endpoint.", steps: ["Read the group's members", "Answer name and role"] } };
+const PLANNED: Ask = { askId: "a0123456789ac", kind: "plan", plan: { summary: "Add the members endpoint.", steps: ["Read the group's members", "Answer name and role"] } };
 
 /** ENG-12's ledger: its plan approved, and one question answered. */
 function ledgerOf12(): unknown {
@@ -206,11 +206,11 @@ const EXPLAINED_31: ExplainRecord = {
   headSha: sha(31),
   startedAt: NOW - 1_000_000,
   endedAt: NOW - 900_000,
-  ticket: { key: "ENG-12", title: "Roster endpoint", description: "" },
+  ticket: { key: "ENG-12", title: "Members endpoint", description: "" },
   explanation: {
     problem: "Groups had no way to list their members.",
     fix: "A new route reads the members and answers each one's name and role.",
-    files: [{ path: "src/groups/roster.ts", note: "the new route" }],
+    files: [{ path: "src/groups/members.ts", note: "the new route" }],
     check: [],
     headSha: sha(31),
     at: at(15),
@@ -228,17 +228,17 @@ describe("a run's lookup of another ticket", () => {
     const response = await lookUp(deps, "eng-12");
     expect(response.statusCode).toBe(200);
     const { card } = bodyOf<{ card: string }>(response);
-    expect(card).toContain("ENG-12: Roster endpoint for ENG-12");
-    expect(card).toContain("Link: https://linear.app/example/issue/ENG-12/roster");
+    expect(card).toContain("ENG-12: Members endpoint for ENG-12");
+    expect(card).toContain("Link: https://linear.app/example/issue/ENG-12/members");
     expect(card).toContain("In Linear: In Review");
     expect(card).toMatch(/In Autopilot: [A-Z]/);
-    expect(card).toContain("Add GET /groups/:id/roster.");
-    expect(card).toContain(`- backend: pull request #31 (open), branch autopilot/eng-12-roster, https://github.com/${BACKEND}/pull/31`);
+    expect(card).toContain("Add GET /groups/:id/members.");
+    expect(card).toContain(`- backend: pull request #31 (open), branch autopilot/eng-12-members, https://github.com/${BACKEND}/pull/31`);
     expect(card).toContain("A new route reads the members");
-    expect(card).toContain("- src/groups/roster.ts: the new route");
+    expect(card).toContain("- src/groups/members.ts: the new route");
     expect(card).toContain("The plan sample-lead approved on");
     expect(card).toContain("1. Read the group's members");
-    expect(card).toContain("Q: Does the roster list members who left the group?");
+    expect(card).toContain("Q: Does the list include members who left the group?");
     expect(card).toContain("A (sample-lead,");
     expect(card.length).toBeLessThanOrEqual(CONTEXT_LIMITS.card);
     // Nothing was started: no explanation, no task.
@@ -296,7 +296,7 @@ describe("a run's lookup of another ticket", () => {
     const { deps, tokens } = world();
     expect((await http(asWorker("/runs/result", { status: "no_changes", summary: "Nothing to change." }), deps)).statusCode).toBe(200);
     expect((await lookUp(deps, "ENG-12")).statusCode).toBe(409);
-    expect((await readRepo(deps, { name: "backend", why: "the roster" })).statusCode).toBe(409);
+    expect((await readRepo(deps, { name: "backend", why: "the members list" })).statusCode).toBe(409);
     expect(tokens).toHaveLength(0);
   });
 });
@@ -305,8 +305,8 @@ describe("a card", () => {
   const detail = (change: Partial<FeatureDetail> = {}): FeatureDetail =>
     ({
       key: "ENG-12",
-      title: "Roster endpoint",
-      url: "https://linear.app/example/issue/ENG-12/roster",
+      title: "Members endpoint",
+      url: "https://linear.app/example/issue/ENG-12/members",
       status: "merged",
       state: "Done",
       runs: [{}],
@@ -314,14 +314,14 @@ describe("a card", () => {
         {
           repo: "backend",
           stage: "merged",
-          pull: { repo: BACKEND, number: 31, url: `https://github.com/${BACKEND}/pull/31`, state: "merged", title: "Roster", draft: false, branch: "autopilot/eng-12-roster", headSha: sha(31) },
+          pull: { repo: BACKEND, number: 31, url: `https://github.com/${BACKEND}/pull/31`, state: "merged", title: "Members", draft: false, branch: "autopilot/eng-12-members", headSha: sha(31) },
         },
       ],
       questions: [],
       explanations: { pulls: [] },
       ...change,
     }) as unknown as FeatureDetail;
-  const issue = { title: "Roster endpoint", url: "https://linear.app/example/issue/ENG-12/roster", state: "Done", description: "Add the roster." };
+  const issue = { title: "Members endpoint", url: "https://linear.app/example/issue/ENG-12/members", state: "Done", description: "Add the members list." };
 
   it("says where the ticket stands in the page's words", () => {
     expect(ticketCard({ key: "ENG-12", issue, detail: detail(), history: null })).toContain("In Autopilot: Merged");
@@ -360,7 +360,7 @@ describe("a card", () => {
 describe("a run's read of another repository", () => {
   it("gives a token that reads that one repository, after the read is kept with the run", async () => {
     const { deps, tokens, bucket } = world();
-    const response = await readRepo(deps, { name: "backend", why: "  to find what the roster\nendpoint returns  " });
+    const response = await readRepo(deps, { name: "backend", why: "  to find what the members\nendpoint returns  " });
     expect(response.statusCode).toBe(200);
     expect(bodyOf(response)).toEqual({
       name: "backend",
@@ -373,13 +373,13 @@ describe("a run's read of another repository", () => {
     });
     expect(tokens).toEqual([{ repo: ["api"], access: "read" }]);
     const record = readRunRecord(bucket.saved.get(runRecordKey(RUN)) ?? null, RUN);
-    expect(record?.reads).toEqual([{ repo: BACKEND, ref: "main", why: "to find what the roster endpoint returns", at: NOW }]);
+    expect(record?.reads).toEqual([{ repo: BACKEND, ref: "main", why: "to find what the members endpoint returns", at: NOW }]);
   });
 
   it("gives a pull request's head only for one Autopilot holds for a ticket", async () => {
     const { deps, tokens } = world();
     await keepOwnPull(deps, { v: 1, repo: BACKEND, number: 31, ticket: "ENG-12", run: OTHER_RUN, as: { app: true, why: "no person" }, at: NOW });
-    const held = await readRepo(deps, { name: "backend", why: "the roster at the open change", pull: 31 });
+    const held = await readRepo(deps, { name: "backend", why: "the members list at the open change", pull: 31 });
     expect(bodyOf(held)).toMatchObject({ name: "backend", ref: { pull: 31 }, token: "token-read" });
     const made = await readRepo(deps, { name: "backend", why: "a made-up one", pull: 77 });
     expect(bodyOf(made)).toEqual({
@@ -404,7 +404,7 @@ describe("a run's read of another repository", () => {
     const { deps, tokens } = world();
     const port = deps.ui.development;
     deps.ui.development = { ...port, writes: { ...port.writes!, putJsonIf: async () => Promise.reject(new Error("S3 is down")) } };
-    const response = await readRepo(deps, { name: "backend", why: "the roster" });
+    const response = await readRepo(deps, { name: "backend", why: "the members list" });
     expect(bodyOf(response)).toEqual({ refused: "Autopilot could not keep a record of this read just now, so backend is not given: go on without it, or ask the person." });
     // The token was made, never handed out.
     expect(response.body).not.toContain("token-read");
@@ -412,7 +412,7 @@ describe("a run's read of another repository", () => {
 
     const bare = world();
     bare.deps.ui.development = { ...bare.deps.ui.development, writes: null };
-    expect(bodyOf(await readRepo(bare.deps, { name: "backend", why: "the roster" }))).toMatchObject({ refused: expect.stringContaining("could not keep a record") });
+    expect(bodyOf(await readRepo(bare.deps, { name: "backend", why: "the members list" }))).toMatchObject({ refused: expect.stringContaining("could not keep a record") });
   });
 
   it("answers in words when GitHub does not answer", async () => {
@@ -420,7 +420,7 @@ describe("a run's read of another repository", () => {
     deps.githubApp = async () => {
       throw new Error("GitHub is down");
     };
-    expect(bodyOf(await readRepo(deps, { name: "backend", why: "the roster" }))).toEqual({ refused: `backend ${NOT_NOW}` });
+    expect(bodyOf(await readRepo(deps, { name: "backend", why: "the members list" }))).toEqual({ refused: `backend ${NOT_NOW}` });
   });
 });
 
@@ -534,9 +534,9 @@ describe("the tickets linked to a run's own, in its input", () => {
   it("lists what it is a part of, what blocks it, what it starts after, and what is related, each once, the team's only, with where each stands", async () => {
     const { deps, bucket } = world([]);
     linking(deps, {
-      parent: blocking("ENG-10", "Rosters"),
-      blockedBy: [blocking("ENG-12", "Roster endpoint"), { ...blocking("OPS-4", "Elsewhere"), teamKey: "OPS" }],
-      related: [blocking("ENG-12", "Roster endpoint"), blocking("ENG-9", "Group roles")],
+      parent: blocking("ENG-10", "Groups"),
+      blockedBy: [blocking("ENG-12", "Members endpoint"), { ...blocking("OPS-4", "Elsewhere"), teamKey: "OPS" }],
+      related: [blocking("ENG-12", "Members endpoint"), blocking("ENG-9", "Group roles")],
     });
     await deps.ui.ops.writes!.putJsonIf(WAITS_KEY, {
       v: 1,
@@ -545,14 +545,14 @@ describe("the tickets linked to a run's own, in its input", () => {
     bucket.saved.set(INSIGHTS_TICKETS_KEY, {
       v: 1,
       rows: [
-        { key: "ENG-12", title: "Roster endpoint", runs: [{ runId: OTHER_RUN, startedAt: NOW - 9000, pr: { url: `https://github.com/${BACKEND}/pull/31` } }], merges: [{ url: `https://github.com/${BACKEND}/pull/31`, at: NOW - 100, how: "autopilot" }], at: NOW },
+        { key: "ENG-12", title: "Members endpoint", runs: [{ runId: OTHER_RUN, startedAt: NOW - 9000, pr: { url: `https://github.com/${BACKEND}/pull/31` } }], merges: [{ url: `https://github.com/${BACKEND}/pull/31`, at: NOW - 100, how: "autopilot" }], at: NOW },
         { key: "ENG-30", title: "Group page", runs: [{ runId: "cccc11112222", startedAt: NOW - 5000, pr: { url: "https://github.com/acme/site/pull/50" } }], merges: [], at: NOW },
       ],
     });
     const input = bodyOf<RunInput>(await http(asWorker("/runs/input", undefined), deps));
     expect(input.linked).toEqual([
-      { key: "ENG-10", title: "Rosters", how: "parent", stands: "not_worked" },
-      { key: "ENG-12", title: "Roster endpoint", how: "blocked_by", stands: "merged" },
+      { key: "ENG-10", title: "Groups", how: "parent", stands: "not_worked" },
+      { key: "ENG-12", title: "Members endpoint", how: "blocked_by", stands: "merged" },
       { key: "ENG-30", title: "Group page", how: "started_after", stands: "pull_open" },
       { key: "ENG-9", title: "Group roles", how: "related", stands: "not_worked" },
     ]);
@@ -594,7 +594,7 @@ describe("a ticket's pictures and files, for the run's runner to fetch", () => {
   const file = (name: string, kind: "picture" | "file" = "picture", from: "text" | "attachment" = "text", id = name.replace(/\W/g, "")): TicketFile => ({ name, kind, from, url: signed(id) });
   const FILES: Record<string, TicketFile[]> = {
     [ISSUE.id]: [file("home.png"), file("home-dark.png"), file("design.zip", "file", "attachment")],
-    "ENG-12": [file("design-concept.zip", "file", "attachment"), file("roster.png")],
+    "ENG-12": [file("design-concept.zip", "file", "attachment"), file("members.png")],
   };
 
   /** Linear, made up, with each ticket's files; `asked` records each read and whether it was signed. */
@@ -679,7 +679,7 @@ describe("a ticket's pictures and files, for the run's runner to fetch", () => {
     const { deps } = world();
     const asked = filing(deps);
     const { card } = bodyOf<{ card: string }>(await lookUp(deps, "ENG-12"));
-    expect(card).toContain("Its pictures and files, 2 (from its text and its attachments):\n- design-concept.zip (file, attached)\n- roster.png (picture)");
+    expect(card).toContain("Its pictures and files, 2 (from its text and its attachments):\n- design-concept.zip (file, attached)\n- members.png (picture)");
     expect(card).toContain("call the ticket tool again with this key and files: true");
     expect(card).not.toContain("uploads.linear.app");
     // Read without signed addresses: none is needed for a name.

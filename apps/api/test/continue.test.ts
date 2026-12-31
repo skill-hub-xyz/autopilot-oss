@@ -223,10 +223,10 @@ describe("two passes of one run that read different pull request heads", () => {
 });
 
 describe("a planned ticket, labelled again while its pull request is open", () => {
-  const PLAIN: LinearIssue = { ...ISSUE, title: "[Feature] Phone invites for teams" };
-  const PLAN_BRANCH = "autopilot/eng-42-phone-invites-for-teams";
+  const PLAIN: LinearIssue = { ...ISSUE, title: "[Feature] CSV export for teams" };
+  const PLAN_BRANCH = "autopilot/eng-42-csv-export-for-teams";
   const plan = (repos: string[]): Plan => ({
-    summary: "Invites by phone.",
+    summary: "A CSV export.",
     parts: repos.map((repo) => ({ repo: repo as Plan["parts"][number]["repo"], task: `Do the ${repo} part.` })),
     outside: [],
   });

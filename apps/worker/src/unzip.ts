@@ -8,8 +8,9 @@ import { crc32, inflateRawSync } from "node:zlib";
  * zlib and nothing else. Every entry is checked from the archive's central directory before
  * anything is written: no absolute path, no `..`, no link, nothing but plain files and folders,
  * no entry named twice or both a file and a folder, no encryption, only stored or deflated data,
- * and at most `entries` entries and `bytes` bytes unpacked. An archive that breaks a rule is not
- * unpacked, and the answer says which rule, in words.
+ * no two entries on the same bytes of the archive, at most `entries` files and folders (every
+ * folder unpacking would make, those a path only implies too) and `bytes` bytes unpacked. An
+ * archive that breaks a rule is not unpacked, and the answer says which rule, in words.
  *
  * Then each file is inflated no larger than the size its entry gives and checked against its CRC,
  * into a folder of its own that only becomes the archive's folder when every entry is in it: an
@@ -101,6 +102,11 @@ function readDirectory(data: Buffer, limits: ZipLimits): ZipRead {
 
   const entries: ZipEntry[] = [];
   const seen = new Set<string>();
+  /** Every folder unpacking would make: those entries name, and every parent their paths imply. */
+  const folders = new Set<string>();
+  let files = 0;
+  /** Each entry's record in the archive: from its local header to the end of its packed data. */
+  const records: { from: number; to: number }[] = [];
   let bytes = 0;
   let at = cdAt;
   for (let i = 0; i < count; i++) {
@@ -142,17 +148,33 @@ function readDirectory(data: Buffer, limits: ZipLimits): ZipRead {
     const kept = parts.join("/");
     if (seen.has(kept)) return refuse(`it names one entry twice (${kept.slice(0, 80)})`);
     seen.add(kept);
+    // A path may be a thousand characters long: a few files could make hundreds of folders each.
+    // Every folder counts toward the limit as a file does, once. A folder in the set has all its
+    // parents in it already, so the walk up stops at the first one known.
+    if (folder) folders.add(kept);
+    else files += 1;
+    for (let cut = kept.lastIndexOf("/"); cut > 0 && !folders.has(kept.slice(0, cut)); cut = kept.lastIndexOf("/", cut - 1)) folders.add(kept.slice(0, cut));
+    if (files + folders.size > limits.entries) return refuse(`unpacked, it would make more than ${limits.entries.toLocaleString("en-US")} files and folders`);
 
     // Where its data is: after its local header, which must be there, before the directory.
     if (local + 30 > cdAt || data.readUInt32LE(local) !== LOCAL) return refuse("its entries are damaged");
     if ((data.readUInt16LE(local + 6) & 0x1) !== 0) return refuse("it is encrypted");
     const start = local + 30 + data.readUInt16LE(local + 26) + data.readUInt16LE(local + 28);
     if (start + compressed > cdAt) return refuse("its entries are damaged");
+    records.push({ from: local, to: start + compressed });
     if (!folder) {
       bytes += size;
       if (bytes > limits.bytes) return refuse(`unpacked, it would be larger than ${Math.round(limits.bytes / (1024 * 1024))} MB`);
     }
     entries.push({ path: kept, folder, method: method as 0 | 8, compressed, size, crc, data: start });
+  }
+  // Each entry on bytes of its own: names that share a record, or a record inside another's data,
+  // would inflate the same bytes again for each name while the archive stays small. Records that
+  // only touch, end to start, are an archive as it should be.
+  let reach = 0;
+  for (const one of records.sort((a, b) => a.from - b.from)) {
+    if (one.from < reach) return refuse("its entries overlap");
+    reach = one.to;
   }
   // A path that is a file and also holds entries, as a folder would.
   const filePaths = new Set(entries.filter((one) => !one.folder).map((one) => one.path));
@@ -162,7 +184,7 @@ function readDirectory(data: Buffer, limits: ZipLimits): ZipRead {
       if (filePaths.has(parts.slice(0, i).join("/"))) return refuse(`it names one path both as a file and as a folder (${parts.slice(0, i).join("/").slice(0, 80)})`);
     }
   }
-  return { entries, files: entries.filter((one) => !one.folder).length, bytes };
+  return { entries, files, bytes };
 }
 
 /** An entry's data, inflated no larger than its entry says, and checked against its CRC. Throws when it is not what the directory says. */

@@ -3,6 +3,7 @@ import {
   CHECK_ASKS,
   REPO_QUESTION,
   repoAskOf,
+  setRepositories,
   INSIGHTS_DAYS_KEY,
   INSIGHTS_TICKETS_KEY,
   signRunToken,
@@ -813,9 +814,9 @@ describe("Development's features", () => {
 // --- What GitHub and Linear say, where a ticket shows ---------------------------------------
 
 /**
- * ENG-634 as it was on 2026-12-11, a minute after its run was stopped: its title names the
- * backend, a run opened #120, a person asked for changes, the run that started on that was
- * stopped, and meanwhile the person had merged #120 on GitHub, which moved the ticket to Done.
+ * ENG-634 a minute after its run was stopped: its title names the backend, a run opened #120,
+ * a person asked for changes, the run that started on that was stopped, and meanwhile the
+ * person had merged #120 on GitHub, which moved the ticket to Done.
  */
 const RUN_634 = "5f002803be2a";
 const BRANCH_634 = "autopilot/eng-634-x";
@@ -843,14 +844,14 @@ const stopped634 = () => [
   ),
 ];
 const T634 = (notes: BoardNote[], change: Partial<BoardIssue> = {}): BoardIssue => ({
-  ...ticket("ENG-634", "[BE] Every writer saves a sales lead through one path", notes),
+  ...ticket("ENG-634", "[BE] Orders import: the three importers share one save step", notes),
   ...change,
 });
 /** Merged on GitHub by a person a minute ago, after the run on it began. */
 const MERGED_120: PullState = { ...pullState(BACKEND, 120, "merged"), endedAt: at(1), mergedBy: "monalisa" };
 const DONE = { stateType: "completed" };
 const merged120 = () =>
-  detailOf(openPull(BACKEND, 120, { title: "[BE] Every writer saves a sales lead through one path", branch: BRANCH_634 }), {
+  detailOf(openPull(BACKEND, 120, { title: "[BE] Orders import: the three importers share one save step", branch: BRANCH_634 }), {
     state: "merged",
     mergedAt: at(1),
     closedAt: at(1),
@@ -1218,8 +1219,8 @@ describe("Development's pull requests", () => {
           "api": [openPull(BACKEND, 31, { comments: [codexSays("approve", "Looks right.")], updatedAt: at(10) })],
           app: [
             openPull(MOBILE, 98, {
-              title: "xcodegen-migration",
-              branch: "xcodegen",
+              title: "build-tool-upgrade",
+              branch: "build-tool",
               author: { login: "Octo-Cat", bot: false },
               reviewsAsked: 1,
               updatedAt: at(2),
@@ -1428,6 +1429,7 @@ describe("Feature detail", () => {
     const [backend, web] = detail.repos;
     expect(backend).toMatchObject({
       repo: "backend",
+      prefix: "[BE]",
       stage: "ready_to_merge",
       pull: { repo: BACKEND, number: 31, state: "open", headSha: sha(31), files: 6 },
       checks: "passed",
@@ -1444,6 +1446,7 @@ describe("Feature detail", () => {
     });
     expect(web).toMatchObject({
       repo: "web",
+      prefix: "[FE-web]",
       stage: "checks_running",
       checks: "running",
       checksNote: "1 of 2 passed, 1 running",
@@ -1463,6 +1466,21 @@ describe("Feature detail", () => {
       startOver: false,
       startOverWait: null,
     });
+  });
+
+  it("names each row's repository by its own title prefix from Settings, and by none when it has none", async () => {
+    // The backend's prefix is [API] here, and the web app has none.
+    setRepositories(
+      TEST_REPOS.map((target) =>
+        target.key === "backend" ? { ...target, prefix: "[API]" } : target.key === "web" ? { ...target, prefix: null } : target,
+      ),
+    );
+    const { deps } = world({}, { details: fullPulls() }, [issue310()]);
+    const detail = bodyOf(await http(asApp("GET", "/api/features/ENG-310"), deps)) as FeatureDetail;
+    const [backend, web] = detail.repos;
+    expect(backend).toMatchObject({ repo: "backend", prefix: "[API]" });
+    expect(web?.repo).toBe("web");
+    expect(web).not.toHaveProperty("prefix");
   });
 
   it("offers the merge, in the plan's order at the commits shown, once every part may be merged", async () => {

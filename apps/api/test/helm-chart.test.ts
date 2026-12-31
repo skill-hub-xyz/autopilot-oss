@@ -43,9 +43,9 @@ const valueOf = (deployment: K8sObject, name: string) => envOf(deployment).find(
 const APP_VERSION = /appVersion:\s*"([^"]+)"/.exec(readFileSync(path.join(CHART, "Chart.yaml"), "utf8"))![1]!;
 
 describe.skipIf(!HAS_HELM)("the Helm chart", () => {
-  it("passes helm lint, at version 0.2.0", () => {
+  it("passes helm lint, at version 0.2.1", () => {
     expect(() => execFileSync("helm", ["lint", CHART], { encoding: "utf8" })).not.toThrow();
-    expect(readFileSync(path.join(CHART, "Chart.yaml"), "utf8")).toMatch(/^version: 0\.2\.0$/m);
+    expect(readFileSync(path.join(CHART, "Chart.yaml"), "utf8")).toMatch(/^version: 0\.2\.1$/m);
   });
 
   it("with its defaults: the API, the web app, their services, the data claim, the key, and the runner's account", () => {

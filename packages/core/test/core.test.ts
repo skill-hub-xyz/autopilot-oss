@@ -282,10 +282,10 @@ describe("a plan", () => {
   const plan: Plan = {
     summary: "The API gets a route and the web app a form.",
     parts: [
-      { repo: "backend", task: "Add POST /circles/:id/invites." },
-      { repo: "web", task: "Add the invite form." },
+      { repo: "backend", task: "Add POST /teams/:id/exports." },
+      { repo: "web", task: "Add the export button." },
     ],
-    outside: ["A sender id for text messages."],
+    outside: ["A storage bucket for the export files."],
   };
   const record: PlanRecord = { v: 1, issueId: "uuid-1", runId: "a".repeat(12), plan };
 
@@ -661,7 +661,7 @@ describe("repository mapping", () => {
     // The backend: every module of its go.work, one package at a time, against a database with
     // its migrations applied.
     const backend = suiteOf("api");
-    expect(backend).toMatchObject({ runner: "go", flags: "-p 2", database: { migrations: "pkg/auth/migrations" } });
+    expect(backend).toMatchObject({ runner: "go", flags: "-p 2", database: { migrations: "sql/migrations" } });
     expect(suiteCommand(backend!)).toBe(`go test -p 2 $(go list -m -f '{{.Path}}/...')`);
     expect(suiteCommand(suiteOf("site")!)).toBe("CI=true npm test");
     // Each fits in a run's 45 minutes with Claude Code's work and a fix.
@@ -689,13 +689,13 @@ describe("repository mapping", () => {
   });
 
   it("takes the tags off the front of a title that names no repository", () => {
-    expect(withoutLeadingTags("[Feature] Phone invites")).toBe("Phone invites");
-    expect(withoutLeadingTags("  [Design][FE]  Phone invites [beta] ")).toBe("Phone invites [beta]");
-    expect(withoutLeadingTags("Phone invites")).toBe("Phone invites");
+    expect(withoutLeadingTags("[Feature] CSV export")).toBe("CSV export");
+    expect(withoutLeadingTags("  [Design][FE]  CSV export [beta] ")).toBe("CSV export [beta]");
+    expect(withoutLeadingTags("CSV export")).toBe("CSV export");
     expect(withoutLeadingTags("[Feature]")).toBe("[Feature]");
     // The branch of a planned ticket is named after what is left.
-    expect(branchName("ENG-7", withoutLeadingTags("[Feature] Phone invites"))).toBe(
-      "autopilot/eng-7-phone-invites",
+    expect(branchName("ENG-7", withoutLeadingTags("[Feature] CSV export"))).toBe(
+      "autopilot/eng-7-csv-export",
     );
   });
 });
@@ -802,7 +802,7 @@ describe("protected paths", () => {
       "deployment/**",
       "**/Dockerfile",
       ".dockerignore",
-      ".LLMREADME",
+      ".agent-notes",
     ]);
     expect(protectedPatternsFor("app")).toEqual([
       ...everywhere,
@@ -846,27 +846,27 @@ describe("protected paths", () => {
   });
 
   it("stops the files that build, release or deploy the backend and the mobile app", () => {
-    // Real paths, read from the two repositories on 2026-12-04.
+    // Paths of the kind a Go backend and a React Native app hold.
     const stoppedInBackend = [
       "Dockerfile",
-      "tools/migrate/Dockerfile",
-      "tools/fix-migration/Dockerfile",
+      "tools/seed/Dockerfile",
+      "tools/fix-seed/Dockerfile",
       ".dockerignore",
-      "deployment/task-definition-template.json",
-      "deployment/reset-production-database.sh",
-      ".github/workflows/ecs-deployment.yaml",
-      ".claude/skills/team-task/SKILL.md",
-      ".LLMREADME",
+      "deployment/task.json",
+      "deployment/reset-database.sh",
+      ".github/workflows/deploy-api.yaml",
+      ".claude/skills/task-flow/SKILL.md",
+      ".agent-notes",
       "CLAUDE.md",
     ];
     const allowedInBackend = [
-      "services/scheduler/service/rsvp_rules.go",
-      "pkg/rsvp/rsvp.go",
-      "tools/migrate/main.go",
+      "services/billing/service/tax_rules.go",
+      "pkg/tax/tax.go",
+      "tools/seed/main.go",
       "openapi.yaml",
       "go.mod",
-      "docs/scheduler.md",
-      "services/gateway/Dockerfile.md",
+      "docs/billing.md",
+      "services/api/Dockerfile.md",
       "docs/deployment/notes.md",
     ];
     expect(
@@ -879,12 +879,12 @@ describe("protected paths", () => {
     const stoppedInMobile = [
       "codemagic.yaml",
       "fastlane/Fastfile",
-      "fastlane/devices.txt",
+      "fastlane/testers.txt",
       "Gemfile",
       "Gemfile.lock",
       ".bundle/config",
       ".husky/pre-commit",
-      ".github/workflows/android-release.yml",
+      ".github/workflows/release-android.yml",
       ".claude/memory.md",
     ];
     const allowedInMobile = [
@@ -893,7 +893,7 @@ describe("protected paths", () => {
       "package.json",
       "android/app/build.gradle",
       "ios/Podfile",
-      "scripts/fast-pod-install.sh",
+      "scripts/install-pods.sh",
       "docs/fastlane/notes.md",
       "src/Gemfile",
       ".ruby-version",

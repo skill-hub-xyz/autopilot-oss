@@ -35,7 +35,7 @@ const leftOut = (why: "relay" | "copy" | "repository") => ({ given: [], leftOut:
 
 describe("a picked imported skill", () => {
   it("is loaded first when it was staged, owned as imported, and judged by the default skill of Autopilot's", () => {
-    expect(chooseSkill(settings("safe-migrations", { defaultSkill: "ap-bugfix" }), ["team-task"], library, staged)).toEqual({
+    expect(chooseSkill(settings("safe-migrations", { defaultSkill: "ap-bugfix" }), ["task-flow"], library, staged)).toEqual({
       skill: "safe-migrations",
       owner: "imported",
       why: "picked",
@@ -95,7 +95,7 @@ describe("a default imported skill", () => {
   });
 
   it("is the fallback after the repository's own skills, or else Autopilot's", () => {
-    expect(chooseSkill(settings(null, { defaultImport: "safe-migrations" }), ["team-task"], library, staged)).toEqual({
+    expect(chooseSkill(settings(null, { defaultImport: "safe-migrations" }), ["task-flow"], library, staged)).toEqual({
       skill: null,
       owner: "repository",
       why: "repository",
@@ -103,7 +103,7 @@ describe("a default imported skill", () => {
       fallbackImported: true,
       rubric: "ap-feature",
     });
-    const left = chooseSkill(settings(null, { defaultImport: "safe-migrations" }), ["team-task"], library, leftOut("copy"));
+    const left = chooseSkill(settings(null, { defaultImport: "safe-migrations" }), ["task-flow"], library, leftOut("copy"));
     expect(left).toMatchObject({ fallback: "ap-feature" });
     expect(left).not.toHaveProperty("fallbackImported");
   });

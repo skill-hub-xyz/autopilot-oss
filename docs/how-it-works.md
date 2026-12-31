@@ -567,7 +567,9 @@ tools for it, beside `ask` and `plan`:
   the agent's, never inside its repository. A copy is made where only the runner can look, and
   moved to its place once those files are out: Claude Code can read nothing of a copy half made.
   Claude is told the folder and the commit, never the token. One copy for each repository and
-  ref, at most 6 a run, 5 minutes to clone, and none larger than 1.5 GB. The copies are never
+  ref, at most 6 a run (each holds its place from the moment it is asked for, so reads asked at
+  once cannot pass it), 5 minutes to clone, and none larger than 1.5 GB. A default branch named as
+  a pull request's folder would be (`pull-31`) is copied into `branch-pull-31`. The copies are never
   saved with the session, and are removed when it ends: a run that picks the session up is told
   they are gone, makes them again when it needs them, and each read is kept again.
 
@@ -611,9 +613,11 @@ read; Figma keeps its own way.
   start of a worker fetches them again.
 - **Archives.** Only `.zip`, unpacked by the runner's own reader on Node's zlib into a folder of
   its name beside it, after every entry is checked and before anything is written: no absolute
-  path, no path that climbs out, no link, only plain files and folders, no name twice, at most
-  2,000 entries and 200 MB unpacked, each entry's size and checksum held to what it says. An
-  archive that breaks a rule stays packed, with why; an archive inside it stays packed.
+  path, no path that climbs out, no link, only plain files and folders, no name twice, no two
+  entries on the same bytes of the archive, at most 2,000 files and folders (every folder
+  unpacking would make counts, those a long path only implies too) and 200 MB unpacked, each
+  entry's size and checksum held to what it says. An archive that breaks a rule stays packed,
+  with why; an archive inside it stays packed.
 - **What Claude is told.** After the ticket's text: the folder, each file by the ticket's own
   name with its path, pictures marked (it opens them with Read), an unpacked archive by its
   folder and first entries, and each file not fetched with why. They are the ticket's content,
@@ -622,7 +626,8 @@ read; Figma keeps its own way.
   of, the first in the linked list.
 - **Another ticket's.** The `ticket` tool names a ticket's pictures and files on its card, and
   fetches them with `files: true`, into `tickets/<KEY>/`, answering with the folder and the
-  files. At most 5 other tickets a run, and 300 MB of tickets' files a run in all.
+  files. At most 5 other tickets a run, and 300 MB of tickets' files a run in all: tickets' files
+  are fetched one ticket at a time, so fetches asked at once are counted exactly.
 - **What the person sees.** Steps on the ticket's page: "Fetched 9 pictures and 1 file from the
   ticket", "Fetched 1 file from ENG-12: design-concept.zip, unpacked, 214 files", "Could not
   fetch design.zip from the ticket: larger than 25 MB".

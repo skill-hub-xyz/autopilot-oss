@@ -487,7 +487,7 @@ describe("the read-only role", () => {
                 {
                   status: "PRIMARY",
                   rolloutState: "COMPLETED",
-                  taskDefinition: "arn:aws:ecs:us-east-1:1:task-definition/gateway:57",
+                  taskDefinition: "arn:aws:ecs:us-east-1:1:task-definition/api:57",
                   desiredCount: 2,
                   runningCount: 2,
                   failedTasks: 0,
@@ -503,13 +503,13 @@ describe("the read-only role", () => {
       if (command instanceof DescribeTasksCommand) {
         return {
           tasks: [
-            { containers: [{ image: "1.dkr.ecr.us-east-1.amazonaws.com/acme-services:gateway-service-abc1234-1764900000" }] },
+            { containers: [{ image: "1.dkr.ecr.us-east-1.amazonaws.com/acme-services:api-service-abc1234-1764900000" }] },
             { containers: [{ image: "1.dkr.ecr.us-east-1.amazonaws.com/acme-services@sha256:ff", imageDigest: "sha256:ff" }] },
           ],
         };
       }
       if (command instanceof DescribeImagesCommand) {
-        return { imageDetails: [{ imageTags: ["gateway-service-abc1234-1764900000"] }] };
+        return { imageDetails: [{ imageTags: ["api-service-abc1234-1764900000"] }] };
       }
       throw new Error("not expected");
     });
@@ -532,7 +532,7 @@ describe("the read-only role", () => {
           updatedAt: "2026-12-05T10:04:00.000Z",
         },
       ],
-      tags: ["gateway-service-abc1234-1764900000"],
+      tags: ["api-service-abc1234-1764900000"],
     });
     const images = sent.find((command) => command instanceof DescribeImagesCommand) as DescribeImagesCommand;
     expect(images.input).toEqual({ repositoryName: "acme-services", imageIds: [{ imageDigest: "sha256:ff" }] });
@@ -634,9 +634,9 @@ describe("the read-only role", () => {
   });
 
   it("reads a task definition's revision and an image's tag", () => {
-    expect(revisionOf("arn:aws:ecs:us-east-1:1:task-definition/gateway:57")).toBe(57);
+    expect(revisionOf("arn:aws:ecs:us-east-1:1:task-definition/api:57")).toBe(57);
     expect(revisionOf(undefined)).toBeNull();
-    expect(tagOf("host:5000/repo/name:gateway-service-abc1234-1")).toBe("gateway-service-abc1234-1");
+    expect(tagOf("host:5000/repo/name:api-service-abc1234-1")).toBe("api-service-abc1234-1");
     expect(tagOf("host:5000/repo/name@sha256:ff")).toBeNull();
   });
 });

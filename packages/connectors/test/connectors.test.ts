@@ -1035,7 +1035,7 @@ describe("a GitHub repository", () => {
   });
 
   it("reads what a pull request changes, as a diff", async () => {
-    const diff = "diff --git a/routes.go b/routes.go\n+\tr.Post(\"/invites\", invite)\n";
+    const diff = "diff --git a/routes.go b/routes.go\n+\tr.Post(\"/exports\", exportOrders)\n";
     const found = fakeFetch(() => ({ text: diff }));
     expect(await repoWith(found.fetchImpl).pullDiff(48)).toBe(diff);
     expect(found.calls[0]!.method).toBe("GET");

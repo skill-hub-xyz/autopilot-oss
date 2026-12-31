@@ -201,7 +201,7 @@ describe("what Claude asks, for the browser's alerts", () => {
       activity: [],
       gates: [
         { ...base, id: "ENG-1:aaaaaaaaaaaa", kind: "questions", ticketKey: "ENG-1", ticketTitle: "Export orders", detail: "2 questions from Claude", action },
-        { ...base, id: "session:bbbbbbbbbbbb:ask-1", kind: "session", ticketKey: "ENG-2", ticketTitle: "Phone invites", detail: "Plan ready for your OK", action, runId: "bbbbbbbbbbbb", ask: { askId: "ask-1", kind: "plan", plan: { summary: "Add an invites table, then the screen.", steps: [] } } },
+        { ...base, id: "session:bbbbbbbbbbbb:ask-1", kind: "session", ticketKey: "ENG-2", ticketTitle: "CSV export", detail: "Plan ready for your OK", action, runId: "bbbbbbbbbbbb", ask: { askId: "ask-1", kind: "plan", plan: { summary: "Add an exports table, then the screen.", steps: [] } } },
         { ...base, id: "ENG-3:cccccccccccc", kind: "blocked", ticketKey: "ENG-3", ticketTitle: "Mac test", detail: "The run ended without pushing anything.", action },
         { ...base, id: "ENG-4:dddddddddddd", kind: "ready_to_merge", ticketKey: "ENG-4", ticketTitle: "Cover picture", detail: "Pull request #9 is open.", action },
       ],
@@ -209,7 +209,7 @@ describe("what Claude asks, for the browser's alerts", () => {
     } as unknown as Parameters<typeof asksOf>[0];
     expect(asksOf(home)).toEqual([
       { id: "ENG-1:aaaaaaaaaaaa", ticketKey: "ENG-1", ticketTitle: "Export orders", kind: "questions", line: "Which columns?", page: "feature" },
-      { id: "session:bbbbbbbbbbbb:ask-1", ticketKey: "ENG-2", ticketTitle: "Phone invites", kind: "plan", line: "Add an invites table, then the screen.", page: "feature" },
+      { id: "session:bbbbbbbbbbbb:ask-1", ticketKey: "ENG-2", ticketTitle: "CSV export", kind: "plan", line: "Add an exports table, then the screen.", page: "feature" },
     ]);
   });
 });
@@ -426,7 +426,7 @@ describe("a repository's skills, for the Send sheet's skill pill", () => {
       files: {
         site: {
           ".claude/skills/team-ticket/SKILL.md": SKILL("team-ticket", "Turn a request into a ticket."),
-          ".claude/skills/team-task/SKILL.md": "---\nname: team-task\ndescription: >\n  Work a ticket\n  end to end.\n---\nBody\n",
+          ".claude/skills/task-flow/SKILL.md": "---\nname: task-flow\ndescription: >\n  Work a ticket\n  end to end.\n---\nBody\n",
           // Not a skill Claude Code would load: no description, or not where skills are.
           ".claude/skills/notes/SKILL.md": "---\nname: notes\n---\n",
           ".claude/skills/deep/inner/SKILL.md": SKILL("deep", "Too deep."),
@@ -442,7 +442,7 @@ describe("a repository's skills, for the Send sheet's skill pill", () => {
     expect(bodyOf(response)).toEqual({
       repo: "web",
       skills: [
-        { name: "team-task", description: "Work a ticket end to end." },
+        { name: "task-flow", description: "Work a ticket end to end." },
         { name: "team-ticket", description: "Turn a request into a ticket." },
       ],
       // Autopilot's own, in their group: see skill-list.test.ts.

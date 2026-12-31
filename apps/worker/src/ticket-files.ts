@@ -113,6 +113,12 @@ export class TicketFiles {
   private others = 0;
   /** Bytes of tickets' files on disk in this run, downloaded and unpacked. */
   private used = 0;
+  /**
+   * The fetches asked for so far, one after another: a ticket's fetch starts once the one before
+   * it is over. Each counts its bytes against the run's limit after a wait, so two at once could
+   * both pass it; one at a time, each sees all that the ones before it hold.
+   */
+  private turn: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: TicketFilesOptions) {
     this.limits = { ...TICKET_FILE_LIMITS, ...options.limits };
@@ -123,9 +129,16 @@ export class TicketFiles {
     const key = this.options.own;
     const before = this.tickets.get(key);
     if (before) return await before;
-    const fetching = this.fetchTicket(key, true);
+    const fetching = this.inTurn(key, true);
     this.tickets.set(key, fetching);
     return await fetching;
+  }
+
+  /** A ticket's fetch, once every fetch asked for before it is over: see `turn`. */
+  private inTurn(key: string, own: boolean): Promise<TicketFetch> {
+    const fetching = this.turn.then(() => this.fetchTicket(key, own));
+    this.turn = fetching.catch(() => undefined);
+    return fetching;
   }
 
   /** The `ticket` tool with `files: true`: the ticket's files, fetched once, named in words. Never throws. */
@@ -143,7 +156,7 @@ export class TicketFiles {
         return { text: `You have had the files of ${this.limits.otherTickets} other tickets in this run, the most one run may: use those you have, or ask the person.`, isError: true };
       }
       if (!own) this.others += 1;
-      before = own ? this.fetchOwnAgain() : this.fetchTicket(key, false);
+      before = this.inTurn(key, own);
       this.tickets.set(key, before);
     }
     const fetched = await before;
@@ -157,10 +170,6 @@ export class TicketFiles {
       return { text: fetched.failed, isError: true };
     }
     return { text: toolText(fetched, mark) };
-  }
-
-  private async fetchOwnAgain(): Promise<TicketFetch> {
-    return await this.fetchTicket(this.options.own, true);
   }
 
   /**
@@ -234,6 +243,8 @@ export class TicketFiles {
     }
     const taken = new Set<string>();
     let ticketBytes = 0;
+    // One fetch at a time (turn): all that is counted from here on is this ticket's.
+    const usedBefore = this.used;
     for (const file of answer.files) {
       const room = [
         { most: this.limits.fileBytes, why: `larger than ${mbWords(this.limits.fileBytes)}` },
@@ -276,6 +287,8 @@ export class TicketFiles {
         await unlock(folder).catch(() => undefined);
         await rm(folder, { recursive: true, force: true }).catch(() => undefined);
       }
+      // Nothing of it is on disk: what it counted is the run's again.
+      this.used = usedBefore;
       return empty(notNow);
     }
     this.say(fetched, where);

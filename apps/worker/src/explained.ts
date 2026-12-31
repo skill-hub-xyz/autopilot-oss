@@ -95,7 +95,7 @@ export const WRITE_RULES = `How to write it
 The person who reads this runs the product. They know what it does for its users, not how its code is built. In under a minute they want to know what the change does, and whether anything needs a look before they merge.
 
 - Write about behaviour: what a person can now do, or will now see. Not how the code does it.
-- In summary, problem, now, flow and check: no function, method, type, variable, table, column, field or file names, no status codes, no code, and no backticks. Name a screen or a route the way a person would say it ("the admin upload", "the invite sheet").
+- In summary, problem, now, flow and check: no function, method, type, variable, table, column, field or file names, no status codes, no code, and no backticks. Name a screen or a route the way a person would say it ("the admin upload", "the export sheet").
 - Short sentences and everyday words. Where a plain word exists, use it instead of jargon.
 - No praise, no hedging, and nothing the reader would not miss. Shorter is better.
 - An everyday comparison only when it makes the point clearer in fewer words. Usually leave it out.`;
@@ -107,7 +107,7 @@ export function fieldsWords(files: string): string {
 - summary: in one line, what the change does, for a person using the product. One sentence, at most ${w.summary} words.
 - problem: before this change, what a person could not do, or what went wrong for them. At most ${w.problem} short sentences.
 - now: what it does now: ${w.nowMin} to ${EXPLAIN_LIMITS.now} lines, each one plain sentence of at most ${w.nowItem} words, about behaviour.
-- flow: a small picture in plain text of the path through the change: three to seven steps, a few plain words each, joined by " → ". Leave out formats and limits; those belong in now. For example: "number as typed → tidy it → is the sender a member? → keep the invite, once per circle". One line, or up to ${w.flowLines} short lines when it branches; at most ${w.flowLine} characters a line. Leave it empty when there is no path worth drawing.
+- flow: a small picture in plain text of the path through the change: three to seven steps, a few plain words each, joined by " → ". Leave out formats and limits; those belong in now. For example: "file as uploaded → read its rows → is the order new? → keep it, once per order". One line, or up to ${w.flowLines} short lines when it branches; at most ${w.flowLine} characters a line. Leave it empty when there is no path worth drawing.
 - check: up to ${EXPLAIN_LIMITS.check} things to do before merging, each one sentence of at most ${w.checkItem} words: what a reviewer should try by hand, or the one choice in the change that could surprise them. Where the change leaves undone something the ticket asks for, say so here. Only what matters before this merge, not work planned for after it. Leave it empty when there is nothing.
 - files: one entry for each file the diff changes, in the order a reviewer should read them, each with a note of at most ${w.note} words on what that file is for in this change. Give each file's path exactly as the diff names it after the change. The path goes in path, never in the note.${files}`;
 }

@@ -33,7 +33,7 @@ export const SCREENSHOT_PAGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
 export interface Screenshot {
   /** Its number in the run, from 1: the object is transcripts/screenshots/<run id>/<n>.png. */
   n: number;
-  /** The page, as the file's name says it: "invite-landing" for invite-landing-375.png. */
+  /** The page, as the file's name says it: "pricing-page" for pricing-page-375.png. */
   page: string;
   /** The width the page was shown at, in CSS pixels: the number its file's name ends with, or else the picture's width. */
   width: number;

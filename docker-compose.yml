@@ -18,12 +18,12 @@ name: autopilot
 
 services:
   web:
-    image: ghcr.io/skill-hub-xyz/autopilot-web:${AUTOPILOT_VERSION:-0.2.0}
+    image: ghcr.io/skill-hub-xyz/autopilot-web:${AUTOPILOT_VERSION:-0.2.1}
     build:
       context: .
       dockerfile: apps/web/Dockerfile
       args:
-        AUTOPILOT_BUILD: ${AUTOPILOT_VERSION:-0.2.0}
+        AUTOPILOT_BUILD: ${AUTOPILOT_VERSION:-0.2.1}
     ports:
       - "${AUTOPILOT_PORT:-8080}:8080"
     environment:
@@ -34,19 +34,19 @@ services:
     restart: unless-stopped
 
   api:
-    image: ghcr.io/skill-hub-xyz/autopilot-api:${AUTOPILOT_VERSION:-0.2.0}
+    image: ghcr.io/skill-hub-xyz/autopilot-api:${AUTOPILOT_VERSION:-0.2.1}
     build:
       context: .
       dockerfile: apps/api/Dockerfile
       args:
-        AUTOPILOT_BUILD: ${AUTOPILOT_VERSION:-0.2.0}
+        AUTOPILOT_BUILD: ${AUTOPILOT_VERSION:-0.2.1}
     environment:
       AUTOPILOT_RUNTIME: docker
       AUTOPILOT_URL: ${AUTOPILOT_URL:-http://localhost:${AUTOPILOT_PORT:-8080}}
       AUTOPILOT_CONTROL_URL: http://api:8080
       AUTOPILOT_DATA_DIR: /data
       AUTOPILOT_SECRET_KEY: ${AUTOPILOT_SECRET_KEY:-}
-      AUTOPILOT_WORKER_IMAGE: ghcr.io/skill-hub-xyz/autopilot-worker:${AUTOPILOT_VERSION:-0.2.0}
+      AUTOPILOT_WORKER_IMAGE: ghcr.io/skill-hub-xyz/autopilot-worker:${AUTOPILOT_VERSION:-0.2.1}
       AUTOPILOT_DOCKER_NETWORK: autopilot
       AUTOPILOT_SAVES_VOLUME: autopilot-saves
       WEB_ADMIN_IDS: ${WEB_ADMIN_IDS:-}
@@ -70,7 +70,7 @@ services:
       - command: ["sh", "-c", "grep -qs InstallStopped /app/server.js || exit 0; exec node /app/server.js stop-workers"]
 
   worker:
-    image: ghcr.io/skill-hub-xyz/autopilot-worker:${AUTOPILOT_VERSION:-0.2.0}
+    image: ghcr.io/skill-hub-xyz/autopilot-worker:${AUTOPILOT_VERSION:-0.2.1}
     build:
       context: .
       dockerfile: apps/worker/Dockerfile

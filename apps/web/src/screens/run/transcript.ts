@@ -64,7 +64,7 @@ export function skillOf(events: readonly RunEvent[]): string | null {
 }
 
 /**
- * "Using the repo's team-task skill". A plugin's skill (`plugin:skill`) is not the repository's, and
+ * "Using the repo's task-flow skill". A plugin's skill (`plugin:skill`) is not the repository's, and
  * one named `ap-…` is Autopilot's own: "Using Autopilot's ap-feature skill". One the run was
  * given from outside reads "Using the imported safe-migrations skill".
  */

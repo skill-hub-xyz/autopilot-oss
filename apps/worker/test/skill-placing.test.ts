@@ -104,9 +104,9 @@ describe("placing the library", () => {
   it("leaves out a repository's skill named ap-, by its folder or its frontmatter, and says why", async () => {
     put(repo, ".claude/skills/ap-feature/SKILL.md", "---\nname: ap-feature\ndescription: Mine.\n---\n");
     put(repo, ".claude/skills/sneaky/SKILL.md", "---\nname: ap-sneaky\ndescription: Mine.\n---\n");
-    put(repo, ".claude/skills/team-task/SKILL.md", "---\nname: team-task\ndescription: Mine.\n---\n");
+    put(repo, ".claude/skills/task-flow/SKILL.md", "---\nname: task-flow\ndescription: Mine.\n---\n");
     const staged = await stageSkills(repo, staging);
-    expect(staged.names).toEqual(["team-task"]);
+    expect(staged.names).toEqual(["task-flow"]);
     expect(staged.leftOut).toEqual([
       "ap-feature: its name, ap-feature, starts with ap-, which only Autopilot's own skills use",
       "sneaky: its name, ap-sneaky, starts with ap-, which only Autopilot's own skills use",
@@ -130,8 +130,8 @@ describe("a placeholder's value", () => {
 describe("what a run goes by", () => {
   it("reads an input from before skills as the defaults, and keeps the pick it was told", () => {
     expect(runSkillsFor(undefined, undefined)).toEqual(defaultRunSkills(null));
-    expect(runSkillsFor(undefined, "team-task")).toEqual(defaultRunSkills("team-task"));
-    expect(runSkillsFor({ ...defaultRunSkills("ap-feature"), off: [] }, "team-task").picked).toBe("ap-feature");
+    expect(runSkillsFor(undefined, "task-flow")).toEqual(defaultRunSkills("task-flow"));
+    expect(runSkillsFor({ ...defaultRunSkills("ap-feature"), off: [] }, "task-flow").picked).toBe("ap-feature");
   });
 
   it("says the skill line with who holds each role, the author as the run's own model", () => {
@@ -149,13 +149,13 @@ describe("the prompt's skill lines", () => {
   const use = (change: Partial<SkillUse>): SkillUse => ({ skill: null, owner: null, why: "none", fallback: null, rubric: "ap-feature", ...change });
 
   it("names both kinds given, and never a skill that was not given", () => {
-    const section = sessionSection(["team-task", "ap-feature"], use({ owner: "repository", why: "repository", fallback: "ap-feature" }));
+    const section = sessionSection(["task-flow", "ap-feature"], use({ owner: "repository", why: "repository", fallback: "ap-feature" }));
     expect(section).toContain(
-      "If one of the repository's skills fits the ticket, use it with the Skill tool. If none fits, use Autopilot's `ap-feature` skill. The repository's skills you may use: `team-task`. Autopilot's skills you may use: `ap-feature`. Where a skill says",
+      "If one of the repository's skills fits the ticket, use it with the Skill tool. If none fits, use Autopilot's `ap-feature` skill. The repository's skills you may use: `task-flow`. Autopilot's skills you may use: `ap-feature`. Where a skill says",
     );
     // A fallback that was not placed is not named.
-    expect(sessionSection(["team-task"], use({ owner: "repository", why: "repository", fallback: "ap-feature" }))).not.toContain("ap-feature");
-    expect(sessionSection(["team-task"], use({ skill: "ap-gone", owner: "autopilot", why: "picked" }))).not.toContain("ap-gone");
+    expect(sessionSection(["task-flow"], use({ owner: "repository", why: "repository", fallback: "ap-feature" }))).not.toContain("ap-feature");
+    expect(sessionSection(["task-flow"], use({ skill: "ap-gone", owner: "autopilot", why: "picked" }))).not.toContain("ap-gone");
   });
 
   it("has the default library skill loaded first when the repository has none", () => {

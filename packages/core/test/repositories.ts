@@ -16,8 +16,8 @@ export const TEST_REPOS: readonly RepoTarget[] = [
     key: "backend",
     kind: "backend",
     what: "the backend: the API and the services behind both apps",
-    tests: { runner: "go", flags: "-p 2", database: { migrations: "pkg/auth/migrations" }, minutes: 15 },
-    protected: ["infra/**", "deployment/**", "**/Dockerfile", ".dockerignore", ".LLMREADME"],
+    tests: { runner: "go", flags: "-p 2", database: { migrations: "sql/migrations" }, minutes: 15 },
+    protected: ["infra/**", "deployment/**", "**/Dockerfile", ".dockerignore", ".agent-notes"],
   },
   {
     prefix: "[FE-RN]",

@@ -27,8 +27,6 @@ import { FILES_ANCHOR, jumpToFiles } from "./FilesChanged";
 
 /** Feature detail's regions. */
 
-const PREFIX: Record<string, string> = { backend: "[BE]", mobile: "[FE-RN]", web: "[FE-web]" };
-
 function PullCell({ row }: { row: FeatureRepoRow }) {
   if (row.pull === null) {
     const mark = stageMark(row.stage);
@@ -110,11 +108,8 @@ function repoColumns(detail: FeatureDetail): Column<FeatureRepoRow>[] {
     {
       key: "ticket",
       header: "Ticket",
-      cell: (row) => (
-        <ExternalLink href={detail.url}>
-          {detail.key} {PREFIX[row.repo] ?? ""}
-        </ExternalLink>
-      ),
+      // The repository's own title prefix, as Settings has it; the key alone when it has none.
+      cell: (row) => <ExternalLink href={detail.url}>{row.prefix ? `${detail.key} ${row.prefix}` : detail.key}</ExternalLink>,
     },
     { key: "pull", header: "Pull request", width: "fill", cell: (row) => <PullCell row={row} /> },
     { key: "checks", header: "Checks", cell: (row) => <ChecksCell row={row} /> },

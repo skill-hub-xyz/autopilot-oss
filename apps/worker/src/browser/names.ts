@@ -3,7 +3,7 @@ import { SCREENSHOT_LIMITS, SCREENSHOT_PAGE } from "@autopilot/core";
 /**
  * How screenshots are named, between the one who saves them (autopilot-browser, or the agent's
  * own script) and the runner, which uploads them: `<page>-<width>.png`, such as
- * `invite-landing-375.png`. The run page labels each picture with its page and width from it.
+ * `pricing-page-375.png`. The run page labels each picture with its page and width from it.
  */
 
 /** A file the runner takes: plain characters, ending in .png. Any other file in the folder is left out. */
